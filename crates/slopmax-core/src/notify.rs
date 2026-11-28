@@ -453,9 +453,9 @@ pub struct Watcher {
     primed: bool,
     /// The keys of the nudges told already.
     told: std::collections::HashSet<String>,
-    /// How many of its shares each window has crossed, by `pool:…` or
-    /// `account:…` key.
-    levels: HashMap<String, usize>,
+    /// The highest share each window has crossed (0 for none), by
+    /// `pool:…` or `account:…` key.
+    levels: HashMap<String, u8>,
     /// Whether [`Watcher::usage`] has taken stock.
     levels_primed: bool,
 }
@@ -647,8 +647,11 @@ impl Watcher {
                 .iter()
                 .find(|p| p.provider == account.provider)
                 .map_or(0, |p| p.accounts);
-            // Limited, signed out or off: other notices tell of it.
-            let quiet = pooled < 2
+            // A lone account is told of by its pool, when pool notices
+            // are sent; limited, signed out or off, by other notices.
+            let lone =
+                pooled < 2 && settings.wants(Kind::PoolUsage) && !settings.pool_usage.is_empty();
+            let quiet = lone
                 || account.disabled
                 || account.auth_error.is_some()
                 || account.state.is_blocked(now);
@@ -693,23 +696,30 @@ impl Watcher {
 
     /// The share `used` has newly crossed, the highest of them; `None`
     /// when it crossed none, or this is the first look. Falling back
-    /// below a share counts only once it is [`HYSTERESIS`] below.
+    /// below a share counts only once it is [`HYSTERESIS`] below, or the
+    /// window is unused again (it reset).
     fn crossed(&mut self, key: String, used: f64, shares: &[u8]) -> Option<u8> {
-        let mut shares = shares.to_vec();
-        shares.sort_unstable();
-        shares.dedup();
-        let level = |used: f64| shares.iter().filter(|s| used >= f64::from(**s)).count();
-        let now = level(used);
+        let highest = |used: f64| {
+            shares
+                .iter()
+                .copied()
+                .filter(|s| used >= f64::from(*s))
+                .max()
+                .unwrap_or(0)
+        };
+        let now = highest(used);
         let primed = self.levels_primed;
-        let before = self.levels.insert(key.clone(), now);
-        match before {
+        match self.levels.insert(key.clone(), now) {
             // A window first seen after stock was taken: an account just
             // added, or read for the first time, is news.
             None if !primed => None,
-            None => now.checked_sub(1).map(|i| shares[i]),
-            Some(before) if now > before => Some(shares[now - 1]),
+            None => (now > 0).then_some(now),
+            Some(before) if now > before => Some(now),
             Some(before) if now < before => {
-                let kept = level(used + HYSTERESIS).min(before).max(now);
+                let kept = match used <= 0.0 {
+                    true => 0,
+                    false => highest(used + HYSTERESIS).min(before).max(now),
+                };
                 self.levels.insert(key, kept);
                 None
             }
@@ -726,15 +736,35 @@ pub struct Move {
     /// The accounts it left and went to, by id.
     pub from: String,
     pub to: String,
+    pub why: Why,
+}
+
+/// Why a session's account couldn't serve it, as the move found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// Out of quota until then.
+    Limited(Timestamp),
+    /// Held back by the provider (throttled), or its model capped, until
+    /// then.
+    HeldBack(Timestamp),
+    /// It failed this request, with the error it showed.
+    Failed(Option<String>),
+    /// Signed out, turned off, removed, or not one the request may use.
+    Unusable,
 }
 
 /// One event for each pair of accounts sessions moved between, saying why
 /// they left, from the report taken after.
 pub fn switched(moves: &[Move], report: &crate::report::Report, now: Timestamp) -> Vec<Event> {
+    // The latest move of each pair says why.
     let mut pairs: Vec<(&Move, u64)> = Vec::new();
     for m in moves {
-        match pairs.iter_mut().find(|(p, _)| *p == m) {
-            Some((_, n)) => *n += 1,
+        let same = |p: &Move| p.provider == m.provider && p.from == m.from && p.to == m.to;
+        match pairs.iter_mut().find(|(p, _)| same(p)) {
+            Some((p, n)) => {
+                *p = m;
+                *n += 1;
+            }
             None => pairs.push((m, 1)),
         }
     }
@@ -745,17 +775,19 @@ pub fn switched(moves: &[Move], report: &crate::report::Report, now: Timestamp) 
         .map(|(m, n)| {
             let title = m.provider.spec().title;
             let (from, to) = (name(&m.from), name(&m.to));
-            let why = match find(&m.from) {
-                Some(a) if a.auth_error.is_some() => format!("{from} is signed out"),
-                Some(a) if a.disabled => format!("{from} was turned off"),
-                Some(a) => match (a.state.limited_until(now), &a.state.last_error) {
-                    (Some(at), _) => {
-                        format!("{from} hit a usage limit and is back {}", when(at, now))
-                    }
-                    (None, Some(error)) => format!("{from} failed ({error})"),
-                    (None, None) => format!("{from} couldn't serve"),
+            let why = match &m.why {
+                Why::Limited(at) => {
+                    format!("{from} hit a usage limit and is back {}", when(*at, now))
+                }
+                Why::HeldBack(at) => format!("the provider held {from} back until {}", clock(*at)),
+                Why::Failed(Some(error)) => format!("{from} failed ({error})"),
+                Why::Failed(None) => format!("{from} failed the request"),
+                Why::Unusable => match find(&m.from) {
+                    Some(a) if a.auth_error.is_some() => format!("{from} is signed out"),
+                    Some(a) if a.disabled => format!("{from} was turned off"),
+                    Some(_) => format!("{from} couldn't take the request"),
+                    None => format!("{from} was removed"),
                 },
-                None => format!("{from} was removed"),
             };
             let sessions = match n {
                 1 => format!("A {title} session"),
@@ -804,9 +836,13 @@ fn back(until: Option<Timestamp>, now: Timestamp) -> String {
 
 /// `in 2h05m (14:00)`, in local time.
 fn when(at: Timestamp, now: Timestamp) -> String {
-    let local = at.local_offset();
-    let (hour, minute) = at.time_of_day(local);
-    format!("in {} ({hour:02}:{minute:02})", human::until(at, now))
+    format!("in {} ({})", human::until(at, now), clock(at))
+}
+
+/// `14:00`, in local time.
+fn clock(at: Timestamp) -> String {
+    let (hour, minute) = at.time_of_day(at.local_offset());
+    format!("{hour:02}:{minute:02}")
 }
 
 #[cfg(test)]
@@ -989,6 +1025,26 @@ mod tests {
     }
 
     #[test]
+    fn shares_rearm_at_a_reset_and_follow_a_changed_list() {
+        let mut watcher = Watcher {
+            levels_primed: true,
+            ..Watcher::default()
+        };
+        let key = || "account:a:5h".to_owned();
+        // A share at 5% stays latched through readings just under it, but
+        // a reset (nothing used) lets it be told again.
+        assert_eq!(watcher.crossed(key(), 6.0, &[5]), Some(5));
+        assert_eq!(watcher.crossed(key(), 2.0, &[5]), None);
+        assert_eq!(watcher.crossed(key(), 6.0, &[5]), None);
+        assert_eq!(watcher.crossed(key(), 0.0, &[5]), None);
+        assert_eq!(watcher.crossed(key(), 6.0, &[5]), Some(5));
+        // Past 50 under [50]; the list becomes [90]: 91 is news.
+        assert_eq!(watcher.crossed(key(), 70.0, &[50]), Some(50));
+        assert_eq!(watcher.crossed(key(), 70.0, &[90]), None);
+        assert_eq!(watcher.crossed(key(), 91.0, &[90]), Some(90));
+    }
+
+    #[test]
     fn a_lone_account_is_told_of_by_its_pool() {
         let now = Timestamp::from_second(1_800_000_000).unwrap();
         let resets = now + SignedDuration::from_hours(3);
@@ -1008,6 +1064,19 @@ mod tests {
         assert_eq!(told[0].title, "ChatGPT pool at 50%");
         assert_eq!(told[0].used, Some(95.0));
         assert_eq!(told[0].span.as_deref(), Some("5h"));
+
+        // With no pool notices, the account itself is told of.
+        let quiet_pool = Settings {
+            pool_usage: Vec::new(),
+            ..Settings::default()
+        };
+        let mut watcher = Watcher::default();
+        states.insert(a.id.clone(), using(10.0, resets, now));
+        watcher.usage(&report_of(&[&a], &states, now), &quiet_pool, now);
+        states.insert(a.id.clone(), using(95.0, resets, now));
+        let told = watcher.usage(&report_of(&[&a], &states, now), &quiet_pool, now);
+        let kinds: Vec<Kind> = told.iter().map(|e| e.event).collect();
+        assert_eq!(kinds, [Kind::RunningLow]);
     }
 
     #[test]
@@ -1020,13 +1089,20 @@ mod tests {
         let mut states = HashMap::new();
         states.insert(a.id.clone(), limited(now + SignedDuration::from_hours(1)));
         let report = report_of(&[&a, &b, &gone], &states, now);
-        let moved = |from: &Account, to: &Account| Move {
+        let moved = |from: &Account, to: &Account, why| Move {
             provider: ProviderId::Claude,
             from: from.id.clone(),
             to: to.id.clone(),
+            why,
         };
+        let back = now + SignedDuration::from_hours(1);
         let told = switched(
-            &[moved(&a, &b), moved(&gone, &b), moved(&a, &b)],
+            &[
+                moved(&a, &b, Why::Failed(Some("boom".into()))),
+                moved(&gone, &b, Why::Unusable),
+                // The latest move of a pair says why.
+                moved(&a, &b, Why::Limited(back)),
+            ],
             &report,
             now,
         );

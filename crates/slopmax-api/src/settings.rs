@@ -301,9 +301,12 @@ pub struct NotifySettings {
     pub command: Option<String>,
     /// The kinds sent: those `[notify] events` names, or the defaults.
     pub events: Vec<NoticeKind>,
-    /// The percents of a provider's pooled window that send `pool-usage`.
+    /// The percents of a provider's pooled window that send `pool-usage`;
+    /// none from a proxy older than them.
+    #[serde(default)]
     pub pool_usage: Vec<u8>,
     /// The percents of an account's window that send `running-low`.
+    #[serde(default)]
     pub account_usage: Vec<u8>,
 }
 

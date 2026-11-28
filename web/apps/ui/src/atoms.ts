@@ -272,9 +272,15 @@ const onEvent = (event: Event, store: Store, later: FiberHandle.FiberHandle) =>
         )
         return
       }
-      case "Notice":
-        yield* notifyOnce([event.notice], store.read(prefsAtom).hideEmails)
+      // Every live notice shows as a toast; the kinds `[notify] events`
+      // sends are posted as browser notifications too.
+      case "Notice": {
+        const hide = store.read(prefsAtom).hideEmails
+        const body = noticeBody(event.notice)
+        say(store, hide ? maskEmails(body) : body, event.notice.tone === "bad")
+        yield* notifyOnce([event.notice], hide)
         return
+      }
       case "Login":
         yield* onLogin(store, event.id, event.event)
         return

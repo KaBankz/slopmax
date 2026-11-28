@@ -392,12 +392,17 @@ pub struct Notice {
     pub kind: NoticeKind,
     /// The same for the same occasion, so a notice is told once.
     pub key: String,
-    /// A headline for a notification: `Claude pool at 90%`.
+    /// A headline for a notification: `Claude pool at 90%`. Empty from a
+    /// proxy older than titles.
+    #[serde(default)]
     pub title: String,
     /// How to color it.
+    #[serde(default = "warn")]
     pub tone: Tone,
     /// Whether `[notify] events` names its kind: front ends post it as a
-    /// notification then, and otherwise only show it.
+    /// notification then, and otherwise only show it. An older proxy,
+    /// which marks none, had every one posted.
+    #[serde(default = "yes")]
     pub notify: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<Provider>,
@@ -422,6 +427,14 @@ pub struct Notice {
     pub from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<u64>,
+}
+
+fn warn() -> Tone {
+    Tone::Warn
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

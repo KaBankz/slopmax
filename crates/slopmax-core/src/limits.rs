@@ -359,7 +359,7 @@ where
                 continue;
             };
             // Blocked, with no full window to say why.
-            let unexplained = blocked && !limits.shared().any(|w| w.used_at(now) >= 100.0);
+            let unexplained = blocked && !limits.is_exhausted(now);
             let (used, reset) = match limits.shared().find(|w| w.span == span) {
                 Some(window) => {
                     measured = true;
