@@ -5,17 +5,26 @@
 //!
 //! - OSC 99 (kitty's protocol, which foot also speaks): a title and a
 //!   body, and kitty itself holds it back while the window has focus;
-//! - OSC 777 `notify` (rxvt-unicode's, taken up by Ghostty, WezTerm, foot
-//!   and VTE terminals such as GNOME Terminal): a title and a body;
+//! - OSC 777 `notify` (rxvt-unicode's, taken up by Rex, Ghostty, WezTerm,
+//!   foot and VTE terminals such as GNOME Terminal): a title and a body;
 //! - OSC 9 (iTerm2's, which Ghostty, WezTerm, kitty and others read too):
 //!   one line of text. Terminals that don't know it drop it, so it is the
 //!   guess for a terminal not recognized.
+//!
+//! Rex speaks the Program Status Protocol (OSC 7501) as well, which says
+//! what holds slopmax up for as long as it does (see [`crate::status`]).
+//! There the notices that a status record stands for are left to it,
+//! which notifies by itself, rather than said twice.
 //!
 //! Under tmux the sequence is passed through to the terminal outside,
 //! which takes `set -g allow-passthrough on`. `SLOPMAX_TUI_NOTIFY` picks
 //! the protocol (`osc9`, `osc777`, `osc99`, `bell`) or turns them `off`.
 
+use std::collections::BTreeMap;
+
 use slopmax_client::api::NoticeKind;
+
+use crate::status::{self, Record};
 
 /// The variable that picks the protocol, or turns notifications off.
 pub const VARIABLE: &str = "SLOPMAX_TUI_NOTIFY";
@@ -38,6 +47,7 @@ pub enum Protocol {
 /// A notification to post.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
+    pub kind: NoticeKind,
     pub title: String,
     pub body: String,
 }
@@ -47,6 +57,7 @@ impl Notification {
     /// it, with the backticks around commands dropped.
     pub fn of(kind: NoticeKind, message: &str) -> Self {
         Self {
+            kind,
             title: title(kind).to_owned(),
             body: message.replace('`', ""),
         }
@@ -79,6 +90,10 @@ pub struct Notifier {
     focused: Option<bool>,
     /// Numbers OSC 99's notifications, whose parts are tied by it.
     sent: u64,
+    /// Whether the terminal takes status records (OSC 7501).
+    status: bool,
+    /// The records the terminal holds, by id, as last sent.
+    records: BTreeMap<String, String>,
 }
 
 impl Notifier {
@@ -88,12 +103,50 @@ impl Notifier {
     }
 
     pub fn from_env(var: impl Fn(&str) -> Option<String>) -> Self {
+        let protocol = protocol(&var);
+        let rex = var("TERM_PROGRAM").is_some_and(|v| v.eq_ignore_ascii_case("rex"));
         Self {
-            protocol: protocol(&var),
+            protocol,
             tmux: var("TMUX").is_some_and(|v| !v.is_empty()),
             focused: None,
             sent: 0,
+            status: rex && protocol != Protocol::Off,
+            records: BTreeMap::new(),
         }
+    }
+
+    /// Whether the terminal takes status records.
+    pub fn takes_status(&self) -> bool {
+        self.status
+    }
+
+    /// What to write to the terminal so it holds `records`: each that is
+    /// new or changed, and a clear for each it holds no longer. Nothing
+    /// when that is what it holds already. `&[]` clears them all, as on
+    /// quitting, since a terminal keeps an `error` past the program.
+    pub fn status(&mut self, records: &[Record]) -> Option<String> {
+        if !self.status {
+            return None;
+        }
+        let mut out = String::new();
+        let wanted: BTreeMap<String, String> =
+            records.iter().map(|r| (r.id(), r.sequence())).collect();
+        for id in self.records.keys() {
+            if !wanted.contains_key(id) {
+                out.push_str(&status::clear(id));
+            }
+        }
+        for (id, sequence) in &wanted {
+            if self.records.get(id) != Some(sequence) {
+                out.push_str(sequence);
+            }
+        }
+        self.records = wanted;
+        (!out.is_empty()).then(|| self.wrap(out))
+    }
+
+    fn wrap(&self, out: String) -> String {
+        if self.tmux { tmux(&out) } else { out }
     }
 
     /// Notes the terminal gaining or losing focus.
@@ -105,6 +158,11 @@ impl Notifier {
     /// as the toast says it there.
     pub fn sequence(&mut self, n: &Notification) -> Option<String> {
         if self.focused == Some(true) {
+            return None;
+        }
+        // A status record stands for these, and the terminal notifies of
+        // it by itself.
+        if self.status && matches!(n.kind, NoticeKind::Exhausted | NoticeKind::SignedOut) {
             return None;
         }
         let title = clean(&n.title);
@@ -128,17 +186,16 @@ impl Notifier {
                 )
             }
         };
-        Some(if self.tmux { tmux(&out) } else { out })
+        Some(self.wrap(out))
     }
 }
 
 /// The protocol `SLOPMAX_TUI_NOTIFY` names, or else the one the terminal
-/// is known to speak, from the variables it sets. Many survive into tmux
-/// and over SSH (`LC_TERMINAL`), so they are read before `TERM`, which
-/// tmux and SSH replace.
+/// is known to speak, from the variables it sets. Some survive into tmux,
+/// which replaces `TERM` and `TERM_PROGRAM`, so they tell the terminal
+/// outside it.
 fn protocol(var: &impl Fn(&str) -> Option<String>) -> Protocol {
     let set = |name: &str| var(name).is_some_and(|v| !v.is_empty());
-    let is = |name: &str, value: &str| var(name).is_some_and(|v| v.eq_ignore_ascii_case(value));
     let term = var("TERM").unwrap_or_default();
     match var(VARIABLE)
         .unwrap_or_default()
@@ -153,24 +210,33 @@ fn protocol(var: &impl Fn(&str) -> Option<String>) -> Protocol {
         "bell" => return Protocol::Bell,
         _ => {}
     }
+    // The terminal slopmax runs in names itself first; tmux and screen
+    // put their own name there, and the variables below tell what is
+    // outside them.
+    match var("TERM_PROGRAM")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "rex" | "ghostty" | "wezterm" => return Protocol::Osc777,
+        "iterm.app" => return Protocol::Osc9,
+        // Terminal.app posts none of them.
+        "apple_terminal" => return Protocol::Off,
+        _ => {}
+    }
     if set("KITTY_WINDOW_ID") || term == "xterm-kitty" {
         Protocol::Osc99
     } else if set("GHOSTTY_RESOURCES_DIR")
-        || is("TERM_PROGRAM", "ghostty")
         || term == "xterm-ghostty"
         || set("WEZTERM_PANE")
-        || is("TERM_PROGRAM", "WezTerm")
         || term.starts_with("foot")
         || term.starts_with("rxvt-unicode")
         || set("VTE_VERSION")
     {
         Protocol::Osc777
-    } else if is("LC_TERMINAL", "iTerm2") || is("TERM_PROGRAM", "iTerm.app") {
-        Protocol::Osc9
-    } else if is("TERM_PROGRAM", "Apple_Terminal") {
-        // Terminal.app posts none of them.
-        Protocol::Off
     } else {
+        // iTerm2's name survives tmux and SSH here; anything else not
+        // recognized drops OSC 9 if it doesn't take it.
         Protocol::Osc9
     }
 }
@@ -227,6 +293,7 @@ mod tests {
 
     fn note(title: &str, body: &str) -> Notification {
         Notification {
+            kind: NoticeKind::Test,
             title: title.into(),
             body: body.into(),
         }
@@ -239,6 +306,12 @@ mod tests {
             (
                 &[("KITTY_WINDOW_ID", "1"), ("TERM", "tmux-256color")],
                 Protocol::Osc99,
+            ),
+            (&[("TERM_PROGRAM", "rex")], Protocol::Osc777),
+            // Rex started from kitty: the terminal that names itself wins.
+            (
+                &[("TERM_PROGRAM", "rex"), ("KITTY_WINDOW_ID", "3")],
+                Protocol::Osc777,
             ),
             (&[("TERM_PROGRAM", "ghostty")], Protocol::Osc777),
             (&[("TERM", "xterm-ghostty")], Protocol::Osc777),
@@ -345,6 +418,50 @@ mod tests {
         assert_eq!(n.sequence(&it), None);
         n.focus(false);
         assert!(n.sequence(&it).is_some());
+    }
+
+    #[test]
+    fn rex_holds_status_records_and_is_told_only_what_changed() {
+        let mut rex = notifier(&[("TERM_PROGRAM", "rex")]);
+        assert_eq!(rex.protocol, Protocol::Osc777);
+        assert!(rex.takes_status());
+        let limited = Record {
+            provider: slopmax_client::api::Provider::Claude,
+            state: status::State::Error,
+            msg: "x".into(),
+        };
+        let first = rex.status(std::slice::from_ref(&limited)).unwrap();
+        assert_eq!(first, limited.sequence());
+        // The same again says nothing.
+        assert_eq!(rex.status(std::slice::from_ref(&limited)), None);
+        // Gone: cleared.
+        assert_eq!(
+            rex.status(&[]).unwrap(),
+            "\x1b]7501;state=clear:id=slopmax/claude\x1b\\"
+        );
+        assert_eq!(rex.status(&[]), None);
+        // Elsewhere, or with notifications off, there are none.
+        assert!(!notifier(&[("TERM_PROGRAM", "ghostty")]).takes_status());
+        let mut off = notifier(&[("TERM_PROGRAM", "rex"), (VARIABLE, "off")]);
+        assert_eq!(off.status(std::slice::from_ref(&limited)), None);
+    }
+
+    #[test]
+    fn rex_leaves_to_status_records_the_notices_they_stand_for() {
+        let mut rex = notifier(&[("TERM_PROGRAM", "rex")]);
+        let exhausted = Notification::of(NoticeKind::Exhausted, "Every Claude account is limited.");
+        let signed_out = Notification::of(NoticeKind::SignedOut, "a is signed out.");
+        let recovered = Notification::of(NoticeKind::Recovered, "Claude is back.");
+        assert_eq!(rex.sequence(&exhausted), None);
+        assert_eq!(rex.sequence(&signed_out), None);
+        assert!(
+            rex.sequence(&recovered)
+                .unwrap()
+                .starts_with("\x1b]777;notify;")
+        );
+        // A terminal without them is told every one.
+        let mut ghostty = notifier(&[("TERM_PROGRAM", "ghostty")]);
+        assert!(ghostty.sequence(&exhausted).is_some());
     }
 
     #[test]
