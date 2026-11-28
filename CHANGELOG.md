@@ -4,10 +4,6 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
-### Changed
-
-- The terminal UI and the dashboard post only the kinds in `[notify] events` as desktop notifications, and show the rest without posting them. Until now they posted every notice, including each account's `limited` and `available`, whatever `events` said.
-
 ### Added
 
 - New notifications for running low and moving on:
@@ -18,6 +14,14 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
   All four are sent by default. Each notice now has a title (`Claude pool at 90%`) and the window, share and accounts it is about. Webhooks get these as fields, and commands get them as `SLOPMAX_TITLE`, `SLOPMAX_SPAN`, `SLOPMAX_USED`, `SLOPMAX_FROM` and `SLOPMAX_SESSIONS`. `slopmax notify` lists every kind and marks the ones sent.
 - The terminal UI posts slopmax's notifications on the desktop through the terminal, as well as showing them as toasts: when every account of a provider is limited and when it recovers, when an account needs signing in again, and the nudges about limit resets and unused quota. It speaks each terminal's protocol (OSC 99 in kitty; OSC 777 in Rex, Ghostty, WezTerm, foot, rxvt-unicode and VTE terminals; OSC 9 in iTerm2 and elsewhere), passes it through tmux, and posts nothing while the terminal has focus. In Rex it also reports what holds slopmax up with the Program Status Protocol (OSC 7501): an error while every account of a provider is limited, and a sign-in to do while an account is signed out, shown on the tab until it is fixed. `SLOPMAX_TUI_NOTIFY` picks the protocol or turns it off.
+
+### Changed
+
+- The terminal UI and the dashboard post only the kinds in `[notify] events` as desktop notifications, and show the rest without posting them. Until now they posted every notice, including each account's `limited` and `available`, whatever `events` said.
+
+### Fixed
+
+- A pool's 5-hour window no longer counts an account without a 5-hour limit (Claude's Ultra, ChatGPT's Pro) as full while that account's week is spent. Beside an account 20% into its 5 hours, the pool's 5 hours read 60% instead of 10%, and could never fall below half, even after they reset. A blocked account now counts once, in the window that blocked it. Only a block that no window explains still counts as full in the account's shortest window.
 
 ## [0.20.3] - 2026-11-27
 
