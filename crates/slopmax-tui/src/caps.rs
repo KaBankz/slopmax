@@ -39,6 +39,14 @@ impl Caps {
         ask(&query).map_or_else(Self::default, |reply| parse(&reply))
     }
 
+    /// Whether the logo can be shown through Unicode placeholders, which
+    /// the graphics query doesn't ask about: only where they are known to
+    /// work. WezTerm's stable build answers the query but draws the
+    /// placeholders as missing glyphs.
+    pub fn placeholders(&self) -> bool {
+        self.graphics && matches!(self.name().as_deref(), Some("kitty" | "ghostty" | "rex"))
+    }
+
     /// The terminal's name, lowercased, without its version.
     pub fn name(&self) -> Option<String> {
         let version = self.version.as_deref()?;
@@ -201,7 +209,10 @@ mod tests {
         assert!(!refused.graphics);
         let kitty = parse(b"\x1bP>|kitty(0.44.0)\x1b\\\x1b_Gi=7501;OK\x1b\\\x1b[?62;c");
         assert_eq!(kitty.name().as_deref(), Some("kitty"));
-        assert!(kitty.graphics && !kitty.status);
+        assert!(kitty.graphics && !kitty.status && kitty.placeholders());
+        let wezterm =
+            parse(b"\x1bP>|WezTerm 20240203-110809-5046fc22\x1b\\\x1b_Gi=7501;OK\x1b\\\x1b[?62c");
+        assert!(wezterm.graphics && !wezterm.placeholders());
     }
 
     #[test]

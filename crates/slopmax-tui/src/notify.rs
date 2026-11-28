@@ -26,7 +26,7 @@
 //! which takes `set -g allow-passthrough on`. `SLOPMAX_TUI_NOTIFY` picks
 //! the protocol (`osc9`, `osc777`, `osc99`, `bell`) or turns them `off`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use slopmax_client::api::report::Notice;
 use slopmax_client::api::{NoticeKind, Provider};
@@ -96,9 +96,10 @@ pub struct Notifier {
     status: bool,
     /// The records the terminal holds, by id, as last sent.
     records: BTreeMap<String, String>,
-    /// Records ended as `done`: not sent again while a report that came
-    /// before the notice still calls for them.
-    done: BTreeSet<String>,
+    /// Records ended as `done`, by id, with the report they replaced: that
+    /// one isn't sent again while a report from before the notice still
+    /// calls for it. Any other (an account still to sign in) is.
+    done: BTreeMap<String, String>,
 }
 
 impl Notifier {
@@ -121,7 +122,7 @@ impl Notifier {
             sent: 0,
             status: (caps.status || rex) && protocol != Protocol::Off,
             records: BTreeMap::new(),
-            done: BTreeSet::new(),
+            done: BTreeMap::new(),
         }
     }
 
@@ -139,13 +140,16 @@ impl Notifier {
             return None;
         }
         let mut out = String::new();
-        // A record that ended as `done` stays ended until a report stops
-        // calling for it; one that calls for it again after that is new.
-        self.done.retain(|id| records.iter().any(|r| r.id() == *id));
-        let wanted: BTreeMap<String, String> = records
-            .iter()
-            .filter(|r| !self.done.contains(&r.id()))
-            .map(|r| (r.id(), r.sequence()))
+        // A record that ended as `done` stays ended while reports still
+        // call for just what it was; a report that calls for anything else
+        // there is told.
+        let wanted: BTreeMap<String, String> =
+            records.iter().map(|r| (r.id(), r.sequence())).collect();
+        self.done
+            .retain(|id, ended| wanted.get(id).is_some_and(|now| now == ended));
+        let wanted: BTreeMap<String, String> = wanted
+            .into_iter()
+            .filter(|(id, _)| !self.done.contains_key(id))
             .collect();
         for id in self.records.keys() {
             if !wanted.contains_key(id) {
@@ -205,8 +209,9 @@ impl Notifier {
             && let Some(provider) = n.provider
         {
             let (id, done) = status::done(provider, &n.body);
-            self.records.remove(&id);
-            self.done.insert(id);
+            if let Some(ended) = self.records.remove(&id) {
+                self.done.insert(id, ended);
+            }
             return Some(self.wrap(done));
         }
         let title = clean(&n.title);
@@ -634,6 +639,19 @@ mod tests {
             rex.status(std::slice::from_ref(&claude)).unwrap(),
             claude.sequence()
         );
+        // An account still to sign in, which the ended record outranked,
+        // is told at once rather than hidden behind the `done`.
+        rex.sequence(&back).unwrap();
+        let sign_in = Record {
+            provider: Provider::Claude,
+            state: status::State::SignIn,
+            msg: "sign in".into(),
+        };
+        assert_eq!(
+            rex.status(std::slice::from_ref(&sign_in)).unwrap(),
+            sign_in.sequence()
+        );
+        rex.status(std::slice::from_ref(&claude)).unwrap();
         // While the terminal has focus, the toast says it and the record
         // is just cleared.
         rex.focus(true);
