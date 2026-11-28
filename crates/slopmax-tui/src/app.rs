@@ -15,7 +15,7 @@ use slopmax_client::api::ledger::{
 };
 use slopmax_client::api::report::{AccountView, Condition, Note};
 use slopmax_client::api::settings::{LIVE, LiveKind, LivePatch, LiveValue};
-use slopmax_client::api::{Instant, NoticeKind, Provider, Strategy, Tone};
+use slopmax_client::api::{Instant, Provider, Strategy, Tone};
 use slopmax_common::time::SignedDuration;
 
 use crate::attention::{Attention, Remedy, attention};
@@ -430,17 +430,12 @@ impl App {
                     }
                 }
                 Event::Request { record, cost } => self.arrive(&record, cost),
+                // Every notice is toasted; the kinds `[notify] events`
+                // sends are posted on the desktop too.
                 Event::Notice { notice } => {
-                    let tone = match notice.kind {
-                        NoticeKind::Limited | NoticeKind::Exhausted | NoticeKind::SignedOut => {
-                            Tone::Bad
-                        }
-                        NoticeKind::Available | NoticeKind::Recovered => Tone::Good,
-                        _ => Tone::Warn,
-                    };
-                    let posted = Notification::of(notice.kind, &notice.message);
-                    self.toast(notice.message, tone);
-                    return vec![Cmd::Notify(posted)];
+                    let posted = notice.notify.then(|| Notification::of(&notice));
+                    self.toast(notice.message, notice.tone);
+                    return posted.map(Cmd::Notify).into_iter().collect();
                 }
                 Event::Hello { .. } | Event::Login { .. } | Event::Ping {} => {}
             },

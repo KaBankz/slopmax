@@ -846,10 +846,10 @@ async fn shutdown(app: Arc<App>) -> server::Stop {
     }
 }
 
-/// Watches the accounts' conditions, telling each change: in the log, on
-/// the API's event stream (which the dashboard posts as notifications),
-/// and to the configured webhook or command. The nudges told are kept with
-/// the state, so a restart does not tell them again.
+/// Watches the accounts and pools, telling each change: in the log, on the
+/// API's event stream (which the dashboard and the terminal UI post), and
+/// to the configured webhook or command. The nudges told are kept with the
+/// state, so a restart does not tell them again.
 struct Watch {
     watcher: notify::Watcher,
 }
@@ -864,19 +864,27 @@ impl Watch {
     async fn step(&mut self, app: &App) {
         let now = Timestamp::now();
         let accounts = app.pool.accounts();
+        let config = app.config();
         let mut events = self
             .watcher
             .changes(&accounts, |id| app.pool.state(id), now);
-        let config = app.config();
+        // Taken first, so a move made while the report is built waits for
+        // the next step rather than being lost.
+        let moves = app.pool.take_moves();
         let report = app.report();
+        events.extend(notify::switched(&moves, &report, now));
+        events.extend(self.watcher.usage(&report, &config.notify, now));
         let subjects: Vec<notify::Subject> =
             report.accounts.iter().map(notify::Subject::of).collect();
-        let nudges = notify::nudges(
+        let mut nudges = notify::nudges(
             &subjects,
             config.redeem_expiring_credits,
             &config.plan_prices,
             now,
         );
+        if let Some(update) = app.newer_release() {
+            nudges.push(notify::update(&update.version, &update.command, now));
+        }
         let fresh = self.watcher.new_nudges(nudges);
         if !fresh.is_empty() {
             app.pool.set_told(self.watcher.told());
@@ -885,14 +893,17 @@ impl Watch {
         for event in events {
             log::info!("{}", event.message);
             if app.api_events.receiver_count() > 0 {
+                // Names the occasion: a pool's 90% is another than its 75%.
                 let key = format!(
-                    "{}:{}:{}",
+                    "{}:{}:{}:{}:{}",
                     event.event.as_str(),
                     event.account.as_deref().unwrap_or("-"),
-                    event.until.map_or(0, |at| at.as_second())
+                    event.span.as_deref().unwrap_or("-"),
+                    event.until.map_or(0, |at| at.as_second()),
+                    event.title,
                 );
                 let notice = slopmax_api::events::Event::Notice {
-                    notice: crate::api::notice(&key, &event),
+                    notice: crate::api::notice(&key, &event, &config.notify),
                 };
                 let _ = app.api_events.send(notice.frame().into());
             }

@@ -186,9 +186,12 @@ export const anyWired = (agents: ReadonlyArray<AgentWiring>): boolean => agents.
 /** How many notices a browser remembers having shown. */
 export const toldSize = 200
 
-/** What names a notice for telling it once: its kind, account and moment. */
-export const toldId = (notice: Notice): string =>
-  `${notice.kind}|${notice.account ?? ""}|${notice.until === undefined ? "" : DateTime.formatIso(notice.until)}`
+/** What names a notice for telling it once: its kind, account and moment, and for a share of a window crossed, which window and share. */
+export const toldId = (notice: Notice): string => {
+  const id = `${notice.kind}|${notice.account ?? ""}|${notice.until === undefined ? "" : DateTime.formatIso(notice.until)}`
+  const shared = notice.kind === "pool-usage" || notice.kind === "running-low"
+  return shared ? `${id}|${notice.span ?? ""}|${notice.title ?? ""}` : id
+}
 
 /** The notices not yet told, and the told list with them added (newest kept). */
 export const tell = (

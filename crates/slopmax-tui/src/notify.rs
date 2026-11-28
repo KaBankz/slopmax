@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 
 use slopmax_client::api::NoticeKind;
+use slopmax_client::api::report::Notice;
 
 use crate::status::{self, Record};
 
@@ -53,28 +54,14 @@ pub struct Notification {
 }
 
 impl Notification {
-    /// A daemon notice as a notification, titled as the dashboard titles
-    /// it, with the backticks around commands dropped.
-    pub fn of(kind: NoticeKind, message: &str) -> Self {
+    /// A daemon notice as a notification, under its own title, with the
+    /// backticks around commands dropped.
+    pub fn of(notice: &Notice) -> Self {
         Self {
-            kind,
-            title: title(kind).to_owned(),
-            body: message.replace('`', ""),
+            kind: notice.kind,
+            title: notice.title.clone(),
+            body: notice.message.replace('`', ""),
         }
-    }
-}
-
-/// A notification's title for a kind of notice.
-pub fn title(kind: NoticeKind) -> &'static str {
-    match kind {
-        NoticeKind::ResetExpiring => "Limit reset expiring",
-        NoticeKind::QuotaUnused => "Quota going unused",
-        NoticeKind::Exhausted => "Every account is limited",
-        NoticeKind::Recovered => "Accounts are back",
-        NoticeKind::SignedOut => "Sign in again",
-        NoticeKind::Limited => "Account limited",
-        NoticeKind::Available => "Account available",
-        NoticeKind::Test => "slopmax",
     }
 }
 
@@ -449,9 +436,14 @@ mod tests {
     #[test]
     fn rex_leaves_to_status_records_the_notices_they_stand_for() {
         let mut rex = notifier(&[("TERM_PROGRAM", "rex")]);
-        let exhausted = Notification::of(NoticeKind::Exhausted, "Every Claude account is limited.");
-        let signed_out = Notification::of(NoticeKind::SignedOut, "a is signed out.");
-        let recovered = Notification::of(NoticeKind::Recovered, "Claude is back.");
+        let of = |kind| Notification {
+            kind,
+            title: "T".into(),
+            body: "b".into(),
+        };
+        let exhausted = of(NoticeKind::Exhausted);
+        let signed_out = of(NoticeKind::SignedOut);
+        let recovered = of(NoticeKind::Recovered);
         assert_eq!(rex.sequence(&exhausted), None);
         assert_eq!(rex.sequence(&signed_out), None);
         assert!(
@@ -465,12 +457,19 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_is_titled_as_the_dashboard_titles_it() {
-        let n = Notification::of(
-            NoticeKind::ResetExpiring,
-            "Redeem it with `slopmax account redeem a`.",
-        );
-        assert_eq!(n.title, "Limit reset expiring");
+    fn a_notice_keeps_its_title_and_loses_its_backticks() {
+        let notice: Notice = serde_json::from_value(serde_json::json!({
+            "kind": "reset-expiring",
+            "key": "k",
+            "title": "Limit reset on a expiring",
+            "tone": "warn",
+            "notify": true,
+            "message": "Redeem it with `slopmax account redeem a`.",
+            "at": "2026-11-01T09:30:00Z",
+        }))
+        .unwrap();
+        let n = Notification::of(&notice);
+        assert_eq!(n.title, "Limit reset on a expiring");
         assert_eq!(n.body, "Redeem it with slopmax account redeem a.");
     }
 }

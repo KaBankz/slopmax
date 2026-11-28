@@ -22,8 +22,19 @@
           "exhausted",
           "recovered",
           "signed-out",
+          "pool-usage",
+          "running-low",
+          "switched",
           "reset-expiring",
-          "quota-unused"
+          "quota-unused",
+          "update"
+        ],
+        "poolUsage": [
+          75,
+          90
+        ],
+        "accountUsage": [
+          90
         ]
       },
       "keys": [

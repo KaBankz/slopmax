@@ -930,19 +930,29 @@ api_key = "{api_key}"
 #   [fallbacks]
 #   "gpt-6-sol" = ["openai/gpt-6-sol"]
 
-# Notifications, sent when every account of a kind is limited (so requests
-# fail), when it recovers, when an account needs `slopmax login` again, when
-# a limit reset would expire unused (with redeem_expiring_credits off), and
-# when a week is about to reset with much of its quota unused.
+# Notifications. Every notice shows in the terminal UI and the dashboard;
+# the kinds in events are also posted as notifications there, and sent to
+# the webhook or command. The kinds (`slopmax notify` lists them):
+#   exhausted, recovered   every account of a provider limited, and back
+#   signed-out             an account needs `slopmax login` again
+#   pool-usage             a provider's pooled window reaches pool_usage
+#   running-low            an account's window reaches account_usage
+#   switched               sessions moved to another account, and why
+#   reset-expiring         a limit reset would expire unused
+#   quota-unused           a week resets soon with much of it unused
+#   update                 a newer slopmax is out
+#   limited, available     each account's limits (not sent by default)
 # A webhook gets a JSON POST (with "text" and "content", so Slack and
 # Discord show it); a command runs in the shell with SLOPMAX_EVENT,
-# SLOPMAX_PROVIDER, SLOPMAX_ACCOUNT, SLOPMAX_UNTIL, and SLOPMAX_MESSAGE set.
-# Add "limited" and "available" to events to hear about each account too.
-# Check the setup with `slopmax notify test`.
+# SLOPMAX_TITLE, SLOPMAX_MESSAGE, SLOPMAX_PROVIDER, SLOPMAX_ACCOUNT,
+# SLOPMAX_UNTIL, SLOPMAX_SPAN, SLOPMAX_USED, SLOPMAX_FROM, and
+# SLOPMAX_SESSIONS set. Check the setup with `slopmax notify test`.
 #   [notify]
 #   webhook = "https://hooks.slack.com/services/..."
-#   command = 'notify-send slopmax "$SLOPMAX_MESSAGE"'
-#   events = ["exhausted", "recovered", "signed-out", "reset-expiring", "quota-unused"]
+#   command = 'notify-send "$SLOPMAX_TITLE" "$SLOPMAX_MESSAGE"'
+#   events = ["exhausted", "recovered", "signed-out", "pool-usage", "running-low", "switched"]
+#   pool_usage = [75, 90]
+#   account_usage = [90]
 
 # More keys, for other machines and tools, made with `slopmax key add`. A
 # key may be limited to some models; only api_key reaches slopmax's own API.

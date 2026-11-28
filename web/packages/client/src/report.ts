@@ -2,7 +2,7 @@
 // accounts read as one pool. The engine builds it; `slopmax status` and the
 // dashboard read the same one, so they never disagree about an account.
 import { Schema } from "effect"
-import { AccountId, Instant, NonNegativeInt, ProviderId, Strategy } from "./ids.ts"
+import { AccountId, Instant, NonNegativeInt, ProviderId, Strategy, Tone } from "./ids.ts"
 import { Usage } from "./ledger.ts"
 import { LimitReset, PoolWindow, Window } from "./limits.ts"
 import { Notice } from "./notice.ts"
@@ -36,10 +36,6 @@ export const Note = Schema.TaggedUnion({
   LastError: { text: Schema.String },
 })
 export type Note = typeof Note.Type
-
-/** How a front end colors a condition, a note, or a window's use, so every one colors them alike. */
-export const Tone = Schema.Literals(["good", "muted", "accent", "warn", "bad"])
-export type Tone = typeof Tone.Type
 
 export class AccountView extends Schema.Class<AccountView>("AccountView")({
   id: AccountId,

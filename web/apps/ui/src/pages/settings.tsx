@@ -154,7 +154,8 @@ function ReminderRows({ notify }: { readonly notify: NotifySettings }) {
         layout="fullDetail"
         detail={
           <>
-            Expiring resets and unused weekly quota.
+            The kinds sent under <code className="font-mono">[notify]</code>: pools and accounts running low, sessions
+            switched, sign-ins, limits and resets.
             {permission === "denied" && (
               <span className="block">Allow notifications in your browser’s site settings.</span>
             )}
