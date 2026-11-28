@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Added
+
+- The terminal UI posts slopmax's notifications on the desktop through the terminal, as well as showing them as toasts: when every account of a provider is limited and when it recovers, when an account needs signing in again, and the nudges about limit resets and unused quota. It speaks each terminal's protocol (OSC 99 in kitty; OSC 777 in Ghostty, WezTerm, foot, rxvt-unicode and VTE terminals; OSC 9 in iTerm2 and elsewhere), passes it through tmux, and posts nothing while the terminal has focus. `SLOPMAX_TUI_NOTIFY` picks the protocol or turns it off.
+
 ## [0.20.3] - 2026-11-27
 
 ### Fixed

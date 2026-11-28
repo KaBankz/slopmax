@@ -55,6 +55,8 @@ Left on the table: $39.74, 20% unused on average, across 16 weekly windows
 
 Move between pages with Tab, the arrow keys, the number keys, or the mouse; `?` lists the keys. On a provider's page, Space turns the selected account on or off, `p` prefers it for new sessions, `c` checks it, and `R` redeems one of its limit resets; Agents connects and disconnects them, Access makes and revokes client keys, and Settings changes the live settings. Whatever can't be taken back asks first. It draws in your terminal's own colors and honors `NO_COLOR`.
 
+Each [notification](#notifications) the proxy tells shows as a toast, and while the terminal doesn't have focus the terminal posts it on the desktop too. It speaks the protocol your terminal knows: OSC 99 in kitty, OSC 777 in Ghostty, WezTerm, foot, rxvt-unicode and GNOME Terminal and other VTE terminals, and OSC 9 in iTerm2 and terminals it doesn't recognize, which ignore it if they don't take it. In tmux, `set -g allow-passthrough on` lets the notification out to the terminal, and `set -g focus-events on` keeps it from being posted while you are looking at slopmax. `SLOPMAX_TUI_NOTIFY` names the protocol (`osc9`, `osc777`, `osc99`, or `bell` for the terminal bell) or turns the notifications `off`.
+
 ## Dashboard
 
 `slopmax dashboard` opens a page that shows every account's windows and reset countdowns, usage and cost by day, model, account, or machine, and a live feed of answered requests. It can enable, disable, pin, reprioritize, and redeem. The page is built into the binary and loads nothing from elsewhere. It takes the slopmax key from its address's `#fragment`, which browsers never send to a server.
@@ -100,7 +102,7 @@ A webhook or a command hears when every account of a kind is limited (so request
 - `reset-expiring`: a limit reset lapses within the day, and slopmax won't redeem it by itself (`redeem_expiring_credits` is off);
 - `quota-unused`: a week resets within the day with a quarter or more of it unused, and what that is worth.
 
-Add `limited` and `available` to `events` to hear about each account too. `slopmax status` and the dashboard list the current nudges.
+The terminal UI and the dashboard post every notice, whether or not a webhook or command is set, and `events` doesn't apply to them. Add `limited` and `available` to `events` for the webhook and command to hear about each account too. `slopmax status` and the dashboard list the current nudges.
 
 ```toml
 [notify]

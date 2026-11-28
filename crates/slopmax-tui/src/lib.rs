@@ -14,6 +14,7 @@ mod attention;
 mod data;
 mod format;
 mod fx;
+mod notify;
 mod terminal;
 mod theme;
 mod ui;
@@ -31,6 +32,7 @@ use crate::app::{App, Cmd, Modal};
 use crate::data::{Msg, act, fetch, follow};
 use crate::format::Now;
 use crate::fx::Effects;
+use crate::notify::Notifier;
 use crate::terminal::Screen;
 use crate::theme::Theme;
 
@@ -66,16 +68,22 @@ async fn event_loop(
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut app = App::new(options.hub);
     let mut fx = Effects::default();
-    let run = |cmds: Vec<Cmd>, screen: &mut Screen| {
+    let mut notifier = Notifier::detect();
+    let run = |cmds: Vec<Cmd>, screen: &mut Screen, notifier: &mut Notifier| {
         for cmd in cmds {
             match cmd {
                 Cmd::Fetch(what) => fetch(&client, what, &tx),
                 Cmd::Act(action) => act(&client, action, &tx),
                 Cmd::Copy(text) => screen.copy(&text),
+                Cmd::Notify(n) => {
+                    if let Some(sequence) = notifier.sequence(&n) {
+                        screen.send(&sequence);
+                    }
+                }
             }
         }
     };
-    run(app.load(), &mut *screen);
+    run(app.load(), &mut *screen, &mut notifier);
     let mut terminated = terminated();
     // Whether anything may have changed on screen since the last frame.
     let mut changed = true;
@@ -121,6 +129,18 @@ async fn event_loop(
                     Vec::new()
                 }
                 Some(Ok(Input::Mouse(mouse))) => app.mouse(mouse),
+                // Notifications are posted only while the terminal is
+                // looked away from; the screen doesn't change.
+                Some(Ok(Input::FocusGained)) => {
+                    notifier.focus(true);
+                    changed = false;
+                    Vec::new()
+                }
+                Some(Ok(Input::FocusLost)) => {
+                    notifier.focus(false);
+                    changed = false;
+                    Vec::new()
+                }
                 Some(Ok(Input::Paste(text))) => {
                     app.paste(&text);
                     Vec::new()
@@ -141,7 +161,7 @@ async fn event_loop(
             () = frame => Vec::new(),
             () = &mut terminated => break Ok(()),
         };
-        run(cmds, &mut *screen);
+        run(cmds, &mut *screen, &mut notifier);
         if app.quit {
             break Ok(());
         }

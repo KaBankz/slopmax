@@ -8,8 +8,9 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
     self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
@@ -112,6 +113,14 @@ impl Screen {
         let _ = out.flush();
     }
 
+    /// Writes a sequence that draws nothing, such as a notification's,
+    /// between frames. A terminal that doesn't take it ignores it.
+    pub fn send(&mut self, sequence: &str) {
+        let out = self.terminal.backend_mut();
+        let _ = out.write_all(sequence.as_bytes());
+        let _ = out.flush();
+    }
+
     /// Gives the terminal back and stops, as Ctrl-Z does in a shell; takes
     /// it again and draws everything anew once the shell resumes it.
     #[cfg(unix)]
@@ -150,6 +159,9 @@ fn enter() -> io::Result<()> {
         EnterAlternateScreen,
         EnableMouseCapture,
         EnableBracketedPaste,
+        // Focus is reported so notifications are posted only while the
+        // terminal doesn't have it.
+        EnableFocusChange,
         cursor::Hide
     );
     if let Err(e) = entered {
@@ -184,6 +196,7 @@ pub fn give_back() {
     let _ = execute!(
         out,
         EndSynchronizedUpdate,
+        DisableFocusChange,
         DisableBracketedPaste,
         DisableMouseCapture,
         LeaveAlternateScreen,
@@ -193,7 +206,7 @@ pub fn give_back() {
 }
 
 /// `bytes` in standard base64, as OSC 52 takes them.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
