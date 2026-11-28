@@ -64,7 +64,9 @@ pub struct Screen {
     /// input stream, which reads the same terminal, for the answer.
     #[cfg_attr(not(unix), allow(dead_code))]
     keyboard: bool,
-    /// Whether the terminal shows kitty graphics, so the logo is sent.
+    /// Whether the terminal shows kitty graphics, so the logo is sent (again
+    /// after a suspend).
+    #[cfg_attr(not(unix), allow(dead_code))]
     graphics: bool,
     /// Inside tmux, which takes OSC 52 itself only with `set-clipboard on`.
     tmux: bool,
