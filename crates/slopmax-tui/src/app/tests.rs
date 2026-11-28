@@ -905,6 +905,7 @@ fn a_notice_is_toasted_and_posted_when_its_kind_is_sent() {
         cmds,
         [Cmd::Notify(Notification {
             kind: NoticeKind::Exhausted,
+            provider: Some(Provider::Claude),
             title: "Every Claude account is limited".into(),
             body: "Every Claude account is limited; run slopmax status.".into(),
         })]

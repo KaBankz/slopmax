@@ -57,6 +57,18 @@ fn id(provider: Provider) -> String {
     format!("slopmax/{}", provider.as_str())
 }
 
+/// The id and report of `provider`'s record ended as `done`: it serves
+/// again, which the terminal keeps on show until it is seen.
+pub fn done(provider: Provider, msg: &str) -> (String, String) {
+    let id = id(provider);
+    let sequence = format!(
+        "\x1b]7501;state=done:id={id}:app=slopmax:title={}:msg={}\x1b\\",
+        encode(provider.title()),
+        encode(msg),
+    );
+    (id, sequence)
+}
+
 /// The report that takes away the record at `id`.
 pub fn clear(id: &str) -> String {
     format!("\x1b]7501;state=clear:id={id}\x1b\\")

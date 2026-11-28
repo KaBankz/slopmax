@@ -800,5 +800,28 @@ async fn every_endpoint_answers_as_its_fixture_says() {
         Value::Array(events),
         &home.dir,
     );
+
+    // A test notice reaches whoever watches, with no webhook or command.
+    let answer = call
+        .client
+        .request(Method::POST, format!("{base}/notify/test"))
+        .header("authorization", format!("Bearer {KEY}"))
+        .send()
+        .await
+        .unwrap();
+    assert!(answer.status().is_success(), "{}", answer.status());
+    let mut more = String::new();
+    while !more.contains("\"_tag\":\"Notice\"") {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stream.frame())
+            .await
+            .expect("the test notice in time")
+            .unwrap()
+            .unwrap();
+        if let Ok(chunk) = frame.into_data() {
+            more.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    }
+    assert!(more.contains("\"kind\":\"test\""), "{more}");
+    assert!(more.contains("\"notify\":true"), "{more}");
     app.stop.cancel();
 }

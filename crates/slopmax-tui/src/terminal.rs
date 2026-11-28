@@ -1,11 +1,14 @@
 //! Taking the terminal over, and always giving it back: on quitting, on an
 //! error, on a panic, and around a suspend. Every frame is drawn inside a
 //! synchronized update, so a terminal that supports one never shows half a
-//! frame.
+//! frame. The window title is pushed on the way in and popped on the way
+//! out, and what else was set outside the screen (status records, the
+//! progress indicator, the pointer's shape, the logo) is put back by the
+//! farewell the event loop keeps current.
 
 use std::io::{self, Stdout, Write};
-use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, Once};
 
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -28,6 +31,24 @@ static KEYBOARD: AtomicBool = AtomicBool::new(false);
 /// Whether something panicked, on any thread: the terminal is given back
 /// then, and nothing more is drawn.
 static PANICKED: AtomicBool = AtomicBool::new(false);
+/// What puts back what was set outside the screen, written as it is given
+/// back, however that happens.
+static FAREWELL: Mutex<String> = Mutex::new(String::new());
+/// Whether the logo was uploaded, so it is deleted on the way out.
+static LOGO: AtomicBool = AtomicBool::new(false);
+
+/// Pushes the window title (XTWINOPS 22), so popping it (23) on the way
+/// out gives the shell's back.
+const PUSH_TITLE: &str = "\x1b[22;2t";
+const POP_TITLE: &str = "\x1b[23;2t";
+
+/// Keeps what `give_back` writes to put back what was set outside the
+/// screen.
+pub fn farewell(sequence: String) {
+    if let Ok(mut farewell) = FAREWELL.lock() {
+        *farewell = sequence;
+    }
+}
 
 /// Whether a panic has given the terminal back.
 pub fn panicked() -> bool {
@@ -43,10 +64,14 @@ pub struct Screen {
     /// input stream, which reads the same terminal, for the answer.
     #[cfg_attr(not(unix), allow(dead_code))]
     keyboard: bool,
+    /// Whether the terminal shows kitty graphics, so the logo is sent.
+    graphics: bool,
+    /// Inside tmux, which takes OSC 52 itself only with `set-clipboard on`.
+    tmux: bool,
 }
 
 impl Screen {
-    pub fn take() -> io::Result<Self> {
+    pub fn take(graphics: bool) -> io::Result<Self> {
         static HOOK: Once = Once::new();
         HOOK.call_once(|| {
             let previous = std::panic::take_hook();
@@ -63,11 +88,16 @@ impl Screen {
         if keyboard {
             push_keyboard();
         }
+        if graphics {
+            upload_logo();
+        }
         match Terminal::new(CrosstermBackend::new(io::stdout())) {
             Ok(terminal) => Ok(Self {
                 terminal,
                 mouse: true,
                 keyboard,
+                graphics,
+                tmux: std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()),
             }),
             Err(e) => {
                 give_back();
@@ -106,10 +136,17 @@ impl Screen {
     }
 
     /// Asks the terminal to put `text` on the clipboard (OSC 52). A
-    /// terminal that doesn't take it ignores it.
+    /// terminal that doesn't take it ignores it. Under tmux it is also
+    /// passed through to the terminal outside, as tmux takes it itself
+    /// only with `set-clipboard on`, which isn't its default.
     pub fn copy(&mut self, text: &str) {
+        let sequence = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
+        let wrapped = self.tmux.then(|| crate::notify::tmux(&sequence));
         let out = self.terminal.backend_mut();
-        let _ = write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()));
+        let _ = out.write_all(sequence.as_bytes());
+        if let Some(wrapped) = wrapped {
+            let _ = out.write_all(wrapped.as_bytes());
+        }
         let _ = out.flush();
     }
 
@@ -131,6 +168,9 @@ impl Screen {
         enter()?;
         if self.keyboard {
             push_keyboard();
+        }
+        if self.graphics {
+            upload_logo();
         }
         if !self.mouse {
             execute!(self.terminal.backend_mut(), DisableMouseCapture)?;
@@ -154,6 +194,7 @@ fn enter() -> io::Result<()> {
     terminal::enable_raw_mode()?;
     TAKEN.store(true, Ordering::SeqCst);
     let mut out = io::stdout();
+    let _ = out.write_all(PUSH_TITLE.as_bytes());
     let entered = execute!(
         out,
         EnterAlternateScreen,
@@ -169,6 +210,14 @@ fn enter() -> io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// Sends the logo, which the sidebar shows through placeholders.
+fn upload_logo() {
+    let mut out = io::stdout();
+    if out.write_all(crate::logo::upload().as_bytes()).is_ok() && out.flush().is_ok() {
+        LOGO.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Has keys reported with the Kitty protocol's flags, so Esc comes at once
@@ -190,6 +239,13 @@ pub fn give_back() {
         return;
     }
     let mut out = io::stdout();
+    // Taken without waiting: a panic while it is held must not hang here.
+    if let Ok(farewell) = FAREWELL.try_lock() {
+        let _ = out.write_all(farewell.as_bytes());
+    }
+    if LOGO.swap(false, Ordering::SeqCst) {
+        let _ = out.write_all(crate::logo::delete().as_bytes());
+    }
     if KEYBOARD.swap(false, Ordering::SeqCst) {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
@@ -202,6 +258,8 @@ pub fn give_back() {
         LeaveAlternateScreen,
         cursor::Show
     );
+    let _ = out.write_all(POP_TITLE.as_bytes());
+    let _ = out.flush();
     let _ = terminal::disable_raw_mode();
 }
 

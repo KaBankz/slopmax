@@ -4,6 +4,25 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Added
+
+- The terminal UI makes more of the terminal it runs in:
+  - The window title names slopmax and what holds it up, such as `slopmax · Claude limited`, and the shell's own title comes back on quitting.
+  - In Ghostty 1.2+, iTerm2 3.6.6+, kitty 0.47+, Windows Terminal and ConEmu, the progress indicator (OSC 9;4) turns red while a provider's requests fail and shows paused while an account waits to be signed in.
+  - The pointer turns into a hand over what can be clicked (OSC 22).
+  - Where the terminal shows kitty graphics (Rex, Ghostty, kitty, WezTerm), the sidebar shows slopmax's mark.
+  - Its colors are read again when the terminal comes back into focus, so a switch between light and dark shows without restarting.
+  - Rex can bring it back after a restart (the Program Resume Protocol, OSC 7577) once `rex.set("resume.trust.slopmax", { command = { "slopmax", "tui" } })` is in Rex's config. Quitting takes that back.
+  - In Rex, a provider serving again is marked done on the tab until you've seen it, in place of a one-off notification.
+- The terminal UI asks the terminal what it is (XTVERSION) and whether it keeps program status (OSC 7501), so notifications use the right protocol and Rex's status marks work over SSH, where the terminal's variables don't reach.
+
+### Fixed
+
+- `slopmax notify test` reaches the terminal UI and the dashboard, which show it and post it on the desktop, so a terminal's notifications can be checked. It went only to a webhook or command, and failed without one.
+- After Ctrl-Z and `fg` in the terminal UI, Rex shows its sign-in mark again. The shell's prompt had cleared it, and slopmax didn't send it again.
+- A terminal UI that crashes no longer leaves a stale error mark on Rex's tab.
+- Copying in the terminal UI under tmux reaches the terminal's clipboard without `set-clipboard on`, when `allow-passthrough` is on.
+
 ## [0.21.1] - 2026-11-28
 
 ### Fixed

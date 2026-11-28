@@ -11,20 +11,27 @@
 //!   one line of text. Terminals that don't know it drop it, so it is the
 //!   guess for a terminal not recognized.
 //!
-//! Rex speaks the Program Status Protocol (OSC 7501) as well, which says
-//! what holds slopmax up for as long as it does (see [`crate::status`]).
-//! There the notices that a status record stands for are left to it,
-//! which notifies by itself, rather than said twice.
+//! The terminal is told by the variables it sets, and else by the name it
+//! gives when asked (XTVERSION, see [`crate::caps`]), which also works
+//! over SSH.
+//!
+//! A terminal that speaks the Program Status Protocol (OSC 7501), such as
+//! Rex, is told what holds slopmax up for as long as it does (see
+//! [`crate::status`]). There the notices that a status record stands for
+//! are left to it, which notifies by itself, rather than said twice, and
+//! a provider serving again is a `done` record, which the terminal shows
+//! until it is seen.
 //!
 //! Under tmux the sequence is passed through to the terminal outside,
 //! which takes `set -g allow-passthrough on`. `SLOPMAX_TUI_NOTIFY` picks
 //! the protocol (`osc9`, `osc777`, `osc99`, `bell`) or turns them `off`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use slopmax_client::api::NoticeKind;
 use slopmax_client::api::report::Notice;
+use slopmax_client::api::{NoticeKind, Provider};
 
+use crate::caps::Caps;
 use crate::status::{self, Record};
 
 /// The variable that picks the protocol, or turns notifications off.
@@ -49,6 +56,8 @@ pub enum Protocol {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
     pub kind: NoticeKind,
+    /// The provider it is about, if one.
+    pub provider: Option<Provider>,
     pub title: String,
     pub body: String,
 }
@@ -64,6 +73,7 @@ impl Notification {
         };
         Self {
             kind: notice.kind,
+            provider: notice.provider,
             title: title.to_owned(),
             body: notice.message.replace('`', ""),
         }
@@ -86,24 +96,32 @@ pub struct Notifier {
     status: bool,
     /// The records the terminal holds, by id, as last sent.
     records: BTreeMap<String, String>,
+    /// Records ended as `done`: not sent again while a report that came
+    /// before the notice still calls for them.
+    done: BTreeSet<String>,
 }
 
 impl Notifier {
-    /// The notifier for the terminal the environment describes.
-    pub fn detect() -> Self {
-        Self::from_env(|name| std::env::var(name).ok())
+    /// The notifier for the terminal the environment and `caps` describe.
+    pub fn detect(caps: &Caps) -> Self {
+        Self::from_env(|name| std::env::var(name).ok(), caps)
     }
 
-    pub fn from_env(var: impl Fn(&str) -> Option<String>) -> Self {
-        let protocol = protocol(&var);
-        let rex = var("TERM_PROGRAM").is_some_and(|v| v.eq_ignore_ascii_case("rex"));
+    pub fn from_env(var: impl Fn(&str) -> Option<String>, caps: &Caps) -> Self {
+        let protocol = protocol(&var, caps);
+        let tmux = var("TMUX").is_some_and(|v| !v.is_empty());
+        let rex = var("TERM_PROGRAM").is_some_and(|v| v.eq_ignore_ascii_case("rex"))
+            || var("TERM").is_some_and(|v| v == "xterm-rex")
+            // tmux keeps the variables of the Rex pane it was started in.
+            || (tmux && var("REX_BLOCK").is_some_and(|v| !v.is_empty()));
         Self {
             protocol,
-            tmux: var("TMUX").is_some_and(|v| !v.is_empty()),
+            tmux,
             focused: None,
             sent: 0,
-            status: rex && protocol != Protocol::Off,
+            status: (caps.status || rex) && protocol != Protocol::Off,
             records: BTreeMap::new(),
+            done: BTreeSet::new(),
         }
     }
 
@@ -121,8 +139,14 @@ impl Notifier {
             return None;
         }
         let mut out = String::new();
-        let wanted: BTreeMap<String, String> =
-            records.iter().map(|r| (r.id(), r.sequence())).collect();
+        // A record that ended as `done` stays ended until a report stops
+        // calling for it; one that calls for it again after that is new.
+        self.done.retain(|id| records.iter().any(|r| r.id() == *id));
+        let wanted: BTreeMap<String, String> = records
+            .iter()
+            .filter(|r| !self.done.contains(&r.id()))
+            .map(|r| (r.id(), r.sequence()))
+            .collect();
         for id in self.records.keys() {
             if !wanted.contains_key(id) {
                 out.push_str(&status::clear(id));
@@ -135,6 +159,23 @@ impl Notifier {
         }
         self.records = wanted;
         (!out.is_empty()).then(|| self.wrap(out))
+    }
+
+    /// The clears for the records the terminal holds, as the screen is
+    /// given back: by quitting, a suspend or a panic. A `done` record
+    /// isn't held, so it stays for the user to see.
+    pub fn farewell(&self) -> String {
+        if self.records.is_empty() {
+            return String::new();
+        }
+        let out: String = self.records.keys().map(|id| status::clear(id)).collect();
+        self.wrap(out)
+    }
+
+    /// Forgets the records sent, as after a suspend, whose farewell
+    /// cleared them: the next status sends them all again.
+    pub fn forget(&mut self) {
+        self.records.clear();
     }
 
     fn wrap(&self, out: String) -> String {
@@ -156,6 +197,17 @@ impl Notifier {
         // it by itself.
         if self.status && matches!(n.kind, NoticeKind::Exhausted | NoticeKind::SignedOut) {
             return None;
+        }
+        // A provider serving again ends its record as `done`, which the
+        // terminal keeps until it is seen. Not held, so nothing clears it.
+        if self.status
+            && n.kind == NoticeKind::Recovered
+            && let Some(provider) = n.provider
+        {
+            let (id, done) = status::done(provider, &n.body);
+            self.records.remove(&id);
+            self.done.insert(id);
+            return Some(self.wrap(done));
         }
         let title = clean(&n.title);
         let body = clean(&n.body);
@@ -186,7 +238,7 @@ impl Notifier {
 /// is known to speak, from the variables it sets. Some survive into tmux,
 /// which replaces `TERM` and `TERM_PROGRAM`, so they tell the terminal
 /// outside it.
-fn protocol(var: &impl Fn(&str) -> Option<String>) -> Protocol {
+fn protocol(var: &impl Fn(&str) -> Option<String>, caps: &Caps) -> Protocol {
     let set = |name: &str| var(name).is_some_and(|v| !v.is_empty());
     let term = var("TERM").unwrap_or_default();
     match var(VARIABLE)
@@ -217,19 +269,26 @@ fn protocol(var: &impl Fn(&str) -> Option<String>) -> Protocol {
         _ => {}
     }
     if set("KITTY_WINDOW_ID") || term == "xterm-kitty" {
-        Protocol::Osc99
-    } else if set("GHOSTTY_RESOURCES_DIR")
+        return Protocol::Osc99;
+    }
+    if set("GHOSTTY_RESOURCES_DIR")
         || term == "xterm-ghostty"
+        || term == "xterm-rex"
         || set("WEZTERM_PANE")
         || term.starts_with("foot")
         || term.starts_with("rxvt-unicode")
         || set("VTE_VERSION")
     {
-        Protocol::Osc777
-    } else {
+        return Protocol::Osc777;
+    }
+    // The name the terminal gives when asked, which reaches over SSH where
+    // its variables don't. tmux answers for itself, so it tells nothing.
+    match caps.name().as_deref() {
+        Some("kitty") => Protocol::Osc99,
+        Some("rex" | "ghostty" | "wezterm" | "foot") => Protocol::Osc777,
         // iTerm2's name survives tmux and SSH here; anything else not
         // recognized drops OSC 9 if it doesn't take it.
-        Protocol::Osc9
+        _ => Protocol::Osc9,
     }
 }
 
@@ -267,7 +326,7 @@ fn clean(text: &str) -> String {
 
 /// `sequence` wrapped for tmux to pass through to the terminal outside:
 /// in a DCS, with each escape doubled.
-fn tmux(sequence: &str) -> String {
+pub fn tmux(sequence: &str) -> String {
     format!("\x1bPtmux;{}\x1b\\", sequence.replace('\x1b', "\x1b\x1b"))
 }
 
@@ -280,12 +339,26 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        Notifier::from_env(move |name| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()))
+        notifier_with(&[], &vars)
+    }
+
+    fn notifier_with(caps: &[&str], vars: &[(String, String)]) -> Notifier {
+        let vars = vars.to_vec();
+        let caps = Caps {
+            version: caps.first().map(|v| (*v).to_owned()),
+            status: caps.contains(&"status"),
+            graphics: false,
+        };
+        Notifier::from_env(
+            move |name| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()),
+            &caps,
+        )
     }
 
     fn note(title: &str, body: &str) -> Notification {
         Notification {
             kind: NoticeKind::Test,
+            provider: None,
             title: title.into(),
             body: body.into(),
         }
@@ -443,6 +516,7 @@ mod tests {
         let mut rex = notifier(&[("TERM_PROGRAM", "rex")]);
         let of = |kind| Notification {
             kind,
+            provider: None,
             title: "T".into(),
             body: "b".into(),
         };
@@ -487,5 +561,100 @@ mod tests {
         .unwrap();
         assert!(old.notify);
         assert_eq!(Notification::of(&old).title, "slopmax");
+    }
+
+    fn owned(vars: &[(&str, &str)]) -> Vec<(String, String)> {
+        vars.iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_name_the_terminal_gives_picks_the_protocol_over_ssh() {
+        let pick = |version: &str| {
+            notifier_with(&[version], &owned(&[("TERM", "xterm-256color")])).protocol
+        };
+        assert_eq!(pick("kitty(0.44.0)"), Protocol::Osc99);
+        assert_eq!(pick("ghostty 1.2.3"), Protocol::Osc777);
+        assert_eq!(pick("rex 0.1.0"), Protocol::Osc777);
+        assert_eq!(pick("WezTerm 20240203-110809-5046fc22"), Protocol::Osc777);
+        assert_eq!(pick("iTerm2 3.6.6"), Protocol::Osc9);
+        // tmux answers for itself.
+        assert_eq!(pick("tmux 3.4"), Protocol::Osc9);
+        // Rex's TERM survives SSH where TERM_PROGRAM doesn't.
+        let over_ssh = notifier(&[("TERM", "xterm-rex")]);
+        assert_eq!(over_ssh.protocol, Protocol::Osc777);
+        assert!(over_ssh.takes_status());
+    }
+
+    #[test]
+    fn status_records_go_to_any_terminal_that_answers_for_them() {
+        // Over SSH from Rex, with nothing in the environment to say so.
+        assert!(notifier_with(&["rex 0.1.0", "status"], &[]).takes_status());
+        assert!(!notifier_with(&["ghostty 1.2.3"], &[]).takes_status());
+        // tmux started in a Rex pane keeps its variables.
+        let tmux = owned(&[
+            ("TMUX", "/t,1,0"),
+            ("REX_BLOCK", "block:1"),
+            ("TERM_PROGRAM", "tmux"),
+        ]);
+        assert!(notifier_with(&[], &tmux).takes_status());
+    }
+
+    fn limited(provider: slopmax_client::api::Provider) -> Record {
+        Record {
+            provider,
+            state: status::State::Error,
+            msg: "limited".into(),
+        }
+    }
+
+    #[test]
+    fn a_recovery_ends_the_record_as_done_and_it_isnt_cleared() {
+        use slopmax_client::api::Provider;
+        let mut rex = notifier(&[("TERM_PROGRAM", "rex")]);
+        let claude = limited(Provider::Claude);
+        rex.status(std::slice::from_ref(&claude)).unwrap();
+        let back = Notification {
+            kind: NoticeKind::Recovered,
+            provider: Some(Provider::Claude),
+            title: "Claude is back".into(),
+            body: "Claude serves again.".into(),
+        };
+        let sent = rex.sequence(&back).unwrap();
+        assert!(sent.starts_with("\x1b]7501;state=done:id=slopmax/claude:app=slopmax:"));
+        // The report from before the notice still calls for the record:
+        // it isn't sent again over the `done`.
+        assert_eq!(rex.status(std::slice::from_ref(&claude)), None);
+        // Gone from the report: nothing to clear, the `done` stays.
+        assert_eq!(rex.status(&[]), None);
+        assert_eq!(rex.farewell(), "");
+        // Limited again later: a new record.
+        assert_eq!(
+            rex.status(std::slice::from_ref(&claude)).unwrap(),
+            claude.sequence()
+        );
+        // While the terminal has focus, the toast says it and the record
+        // is just cleared.
+        rex.focus(true);
+        assert_eq!(rex.sequence(&back), None);
+        assert!(rex.status(&[]).unwrap().contains("state=clear"));
+    }
+
+    #[test]
+    fn the_farewell_clears_held_records_and_forget_sends_them_again() {
+        use slopmax_client::api::Provider;
+        let mut rex = notifier(&[("TERM_PROGRAM", "rex"), ("TMUX", "/t,1,0")]);
+        assert_eq!(rex.farewell(), "");
+        let codex = limited(Provider::Codex);
+        rex.status(std::slice::from_ref(&codex)).unwrap();
+        assert_eq!(
+            rex.farewell(),
+            "\x1bPtmux;\x1b\x1b]7501;state=clear:id=slopmax/codex\x1b\x1b\\\x1b\\"
+        );
+        // After a suspend, which gave everything back, the next status
+        // tells it all again, as the shell's prompt dropped `blocked`.
+        rex.forget();
+        assert!(rex.status(std::slice::from_ref(&codex)).is_some());
     }
 }

@@ -4,7 +4,7 @@
  *
  *   bun assets/icon/build.ts draft    a quick 512 px look, written to the OS temp dir
  *   bun assets/icon/build.ts render   the 1024 px master, icon.png (about 20 min on 8 CPU cores)
- *   bun assets/icon/build.ts derive   the web UI's copies and slopmax.exe's icon.ico, from icon.png and mark.svg
+ *   bun assets/icon/build.ts derive   the web UI's and terminal UI's copies and slopmax.exe's icon.ico, from icon.png and mark.svg
  *
  * Run from the repository's root.
  *
@@ -52,9 +52,12 @@ const derive = async (): Promise<void> => {
   // The UI: the flat mark for the favicon and the small logo, the app icon for the large one.
   await Bun.write(path.join(ui, "logo.svg"), Bun.file(path.join(here, "mark.svg")))
   await resize(128, path.join(ui, "icon-128.png"))
+  // The terminal UI's sidebar mark, sent to terminals that show images.
+  const tui = path.join(root, "crates/slopmax-tui/src/mark.png")
+  await $`${magick} -background none -density 576 ${path.join(here, "mark.svg")} -filter Lanczos -resize 96x96 -depth 8 -strip ${tui}`
   // Windows shows the tile as it is.
   await $`${magick} ${master} -filter Lanczos -define icon:auto-resize=256,128,64,48,32,24,16 ${path.join(here, "icon.ico")}`
-  console.log("wrote icon.ico and the UI's logo.svg and icon-128.png")
+  console.log("wrote icon.ico, the UI's logo.svg and icon-128.png, and the terminal UI's mark.png")
 }
 
 const command = process.argv[2]

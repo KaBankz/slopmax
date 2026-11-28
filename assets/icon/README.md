@@ -26,6 +26,7 @@ is unlit.
 | `README.md`                                              | `icon.png` at the top.                                                                           |
 | `web/apps/ui/src/{logo.svg,icon-128.png}` (copies)       | The web UI's favicon and small logo, and its large logo.                                         |
 | `crates/slopmax/build.rs`                                | `icon.ico` in `slopmax.exe`, for Explorer and the taskbar.                                       |
+| `crates/slopmax-tui/src/mark.png` (copy)                 | `mark.svg` at 96 px: the terminal UI's sidebar mark, in terminals that show kitty graphics.      |
 
 ## Colors
 
