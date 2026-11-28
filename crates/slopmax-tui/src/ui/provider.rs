@@ -78,7 +78,7 @@ pub fn pool_lines(report: &Report, provider: Provider, now: &Now) -> Vec<PoolLin
                         .windows
                         .iter()
                         .find(|w| holds(w, &slot))
-                        .map_or(0.0, |w| w.used_at(now.at)),
+                        .map(|w| w.used_at(now.at)),
                     idle: !serving(a),
                 })
                 .collect();

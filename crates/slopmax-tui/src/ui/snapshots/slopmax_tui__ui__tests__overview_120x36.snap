@@ -18,7 +18,7 @@ expression: screen
 "                           Claude                                                                        2 of 2 ready┃  "
 "  Agents             5       5-hour          ━╸───────── ━━━━━━━━━━━━━━━━━━────  59%   resets in 2h30m · 12:00       ┃  "
 "  Access             6       Weekly          ━━━╸─────── ━━━━━━━━━━╸───────────  41%   resets in 2h30m · 12:00       ┃  "
-"  Diagnostics        7       Weekly · Fable  ─────────── ━━━━━━━━━━━━━━────────  64%   resets in 2h30m · 12:00       ┃  "
+"  Diagnostics        7       Weekly · Fable      n/a     ━━━━━━━━━━━━━━────────  64%   resets in 2h30m · 12:00       ┃  "
 "  Settings           8       → New sessions go to Spare · the only account ready                                     ┃  "
 "                                                                                                                     ┃  "
 "                           ChatGPT                                                                       0 of 1 ready┃  "

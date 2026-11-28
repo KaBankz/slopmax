@@ -328,8 +328,8 @@ impl PartialEq for PoolWindows {
 /// account counts once, in the window that blocked it, which is full
 /// already. Only a block no window accounts for (a refusal that came
 /// before the reading did) counts as full in the account's shortest
-/// window. Accounts without a reading for a window are left out of its
-/// mean.
+/// window. Accounts without a window, by plan or for want of a reading,
+/// are left out of its mean.
 pub fn pooled<'a, I>(accounts: I, now: Timestamp) -> PoolWindows
 where
     I: IntoIterator<Item = (&'a Limits, bool)>,
@@ -349,7 +349,6 @@ where
     let accounts = accounts.into_iter();
     let mut windows = PoolWindows::default();
     for span in SPANS {
-        let mut measured = false;
         // Sums start from -0.0, as `Iterator::sum` does.
         let mut weight = -0.0;
         let mut weighted = -0.0;
@@ -362,19 +361,16 @@ where
             let unexplained = blocked && !limits.is_exhausted(now);
             let (used, reset) = match limits.shared().find(|w| w.span == span) {
                 Some(window) => {
-                    measured = true;
                     let used = match unexplained {
                         true if shortest == span_rank(span) => 100.0,
                         _ => window.used_at(now),
                     };
                     (used, window.upcoming_reset(now))
                 }
-                // A plan with no window this short has no such limit:
-                // Claude's Ultra and ChatGPT's Pro have no 5-hour one.
-                // Nothing of it is used, blocked or not: a block shows in
-                // the window that holds it, and counting it here too would
-                // keep the pool's 5 hours half full past their reset.
-                None if span_rank(span) < shortest => (0.0, None),
+                // A plan without the window has no such limit (Claude's
+                // Ultra and ChatGPT's Pro have no 5-hour one), so it has
+                // no part in the window: the pool's 5 hours are those of
+                // the accounts that have them.
                 None => continue,
             };
             weight += share;
@@ -384,7 +380,7 @@ where
                 resets_at = Some(resets_at.map_or(reset, |at| at.min(reset)));
             }
         }
-        if !measured || weight <= 0.0 {
+        if weight <= 0.0 {
             continue;
         }
         windows.push(PoolWindow {
@@ -594,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_without_a_five_hour_limit_adds_room_to_the_pools() {
+    fn a_plan_without_a_five_hour_limit_has_no_part_in_the_pools_five_hours() {
         let now = ts(1000);
         let weekly_only = |week: f64| Limits {
             windows: vec![Window::new("7d", week, Some(ts(90_000)))],
@@ -610,22 +606,22 @@ mod tests {
             reset_credits: None,
         };
         let ultra = weekly_only(20.0);
-        // The capped account's 5 hours are spent, but the other has none to
-        // spend: the pool's 5-hour window is half used, not full.
+        // The capped account's 5 hours are spent, and they are the only 5
+        // hours the pool has: they read full, not half.
         let pool = pooled([(&capped, false), (&ultra, false)], now);
         assert_eq!(pool[0].span, "5h");
-        assert_eq!(pool[0].used, 50.0);
+        assert_eq!(pool[0].used, 100.0);
         assert_eq!(pool[0].resets_at, Some(ts(4000)));
         assert_eq!(pool[1].used, 30.0);
         // Blocked by a refusal its week doesn't show, the week counts as
-        // full; it still has no 5 hours to use.
+        // full; the 5 hours are still the capped account's alone.
         let pool = pooled([(&capped, false), (&ultra, true)], now);
-        assert_eq!(pool[0].used, 50.0);
+        assert_eq!(pool[0].used, 100.0);
         assert_eq!(pool[1].used, 70.0);
-        // Blocked by its spent week, beside an account with 5 hours mostly
-        // left: the pool's 5 hours are a tenth used, and its week shows the
-        // block. Before, the 5 hours read 60% and could not fall below
-        // half at their reset.
+        // Blocked by its spent week, beside an account a fifth into its 5
+        // hours: the pool's 5 hours read that fifth, and its week shows the
+        // block. Before, the 5 hours read a tenth, as if the weekly-only
+        // plan had 5 hours to spare.
         let fresh = Limits {
             windows: vec![
                 Window::new("5h", 20.0, Some(ts(4000))),
@@ -635,8 +631,11 @@ mod tests {
             reset_credits: None,
         };
         let pool = pooled([(&weekly_only(100.0), true), (&fresh, false)], now);
-        assert_eq!((pool[0].span, pool[0].used), ("5h", 10.0));
+        assert_eq!((pool[0].span, pool[0].used), ("5h", 20.0));
         assert_eq!((pool[1].span, pool[1].used), ("7d", 60.0));
+        // Weighted, the 5 hours still read the capped account's alone.
+        let pool = pooled_by([(&fresh, false, 0.2), (&ultra, false, 0.8)], now);
+        assert_eq!((pool[0].span, pool[0].used), ("5h", 20.0));
         // With no account limited over 5 hours, the pool has no such window.
         let pool = pooled([(&ultra, false), (&weekly_only(60.0), false)], now);
         assert_eq!(pool.len(), 1);

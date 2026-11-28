@@ -118,7 +118,7 @@ const segmentVariants = cva("min-w-1 grow-(--weight) basis-0", {
 
 /**
  * The pool's bar: one segment per account, as wide as its share, each filled
- * to its balance. Past {@link segmentsShown} accounts it shows the whole pool's balance.
+ * to its balance. An account without the window keeps its place, marked n/a. Past {@link segmentsShown} accounts it shows the whole pool's balance.
  */
 export function SegmentedBar({ window, weighted }: { readonly window: Overview; readonly weighted: boolean }) {
   const segments = window.shares
@@ -141,7 +141,11 @@ export function SegmentedBar({ window, weighted }: { readonly window: Overview; 
             "--weight": String(total > 0 ? Math.max(0.0001, segment.weight / total) : 1),
           }}
         >
-          <RemainingMeter used={segment.fraction} tone={segment.tone} />
+          {segment.held ? (
+            <RemainingMeter used={segment.fraction} tone={segment.tone} />
+          ) : (
+            <span className="block text-center text-xs leading-none text-muted-foreground">n/a</span>
+          )}
         </div>
       ))}
     </div>
@@ -153,10 +157,10 @@ export function PoolUsageLegend({ windows }: { readonly windows: ReadonlyArray<O
   const tones = windows.flatMap((window) =>
     window.shares.length > segmentsShown
       ? [window.gauge.tone]
-      : window.shares.filter((share) => !share.idle).map((share) => share.tone),
+      : window.shares.filter((share) => share.held && !share.idle).map((share) => share.tone),
   )
   const faded = windows.some(
-    (window) => window.shares.length <= segmentsShown && window.shares.some((share) => share.idle),
+    (window) => window.shares.length <= segmentsShown && window.shares.some((share) => share.held && share.idle),
   )
   if (!tones.includes("warn") && !tones.includes("bad") && !faded) return null
   return (

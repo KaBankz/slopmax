@@ -450,6 +450,17 @@ fn detail(
                 .find_map(|h| burns.iter().find(|b| b.hours == *h))
                 .map(|b| b.rate);
             let length = span_length(span)?;
+            // The window is read over the accounts that have it, so each
+            // gives back its part of those, not of the whole pool.
+            let has = |a: &&&AccountReport| {
+                a.state
+                    .limits
+                    .windows
+                    .iter()
+                    .any(|w| w.model.is_none() && w.span == *span)
+            };
+            let held: f64 = accounts.iter().filter(has).map(|a| share(&a.id)).sum();
+            let part = |id: &str| share(id) / held.max(f64::EPSILON);
             let marks: Vec<ResetMark> = {
                 let mut marks: Vec<ResetMark> = accounts
                     .iter()
@@ -465,7 +476,7 @@ fn detail(
                         (used > 0.0).then(|| ResetMark {
                             at,
                             account: a.id.clone(),
-                            gives_back: round(share(&a.id) * used),
+                            gives_back: round(part(&a.id) * used),
                         })
                     })
                     .collect();
@@ -789,6 +800,72 @@ mod tests {
         assert!(points.len() <= POINTS + 2, "{}", points.len());
         assert_eq!(points[0].used, 0.0);
         assert_eq!(points.last().unwrap().used, 9999.0);
+    }
+
+    #[test]
+    fn a_reset_gives_back_its_part_of_the_accounts_that_have_the_window() {
+        let now = ts("2026-11-28T18:00:00Z");
+        let reset = ts("2026-11-28T20:00:00Z");
+        let account = |id: &str, windows: Vec<Window>| AccountReport {
+            id: id.into(),
+            provider: ProviderId::Claude,
+            name: id.into(),
+            email: None,
+            plan: None,
+            disabled: false,
+            priority: 0,
+            pinned: false,
+            auth_error: None,
+            follows: None,
+            token_expires_at: None,
+            endpoint: None,
+            models: Vec::new(),
+            sessions: 0,
+            state: crate::pool::AccountState {
+                limits: crate::limits::Limits {
+                    windows,
+                    observed_at: Some(now),
+                    reset_credits: None,
+                },
+                ..Default::default()
+            },
+        };
+        // Ultra has no 5-hour window, so the pool's 5 hours are Team's
+        // alone, and Team's reset gives all of its use back, not half.
+        let ultra = account("ultra", vec![Window::new("7d", 100.0, None)]);
+        let team = account(
+            "team",
+            vec![
+                Window::new("5h", 62.0, Some(reset)),
+                Window::new("7d", 27.0, None),
+            ],
+        );
+        let windows = crate::limits::pooled(
+            [(&ultra.state.limits, false), (&team.state.limits, false)],
+            now,
+        )
+        .iter()
+        .map(|w| Window::new(w.span, w.used, w.resets_at))
+        .collect();
+        let report = Report {
+            version: String::new(),
+            strategy: Default::default(),
+            live: true,
+            generated_at: now,
+            accounts: vec![ultra, team],
+            pools: vec![crate::report::PoolReport {
+                provider: ProviderId::Claude,
+                accounts: 2,
+                windows,
+                next: None,
+                shares: BTreeMap::new(),
+            }],
+        };
+        let pool = detail(&Store::default(), ProviderId::Claude, &report, now).unwrap();
+        let hours = &pool.trends[0];
+        assert_eq!(hours.used, 62.0);
+        assert_eq!(hours.resets.len(), 1);
+        assert_eq!(hours.resets[0].gives_back, 62.0);
     }
 
     #[test]
