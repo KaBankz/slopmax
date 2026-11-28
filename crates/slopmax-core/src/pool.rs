@@ -367,7 +367,13 @@ struct Inner {
     /// The pool's windows as response headers, by provider, with the
     /// windows they were rendered from.
     shown: Vec<(ProviderId, PoolWindows, PoolHeaders)>,
+    /// Sessions moved off an account that couldn't serve them, since they
+    /// were last taken: the `switched` notice tells of them.
+    moves: Vec<crate::notify::Move>,
 }
+
+/// The most moves kept untaken; past it the oldest go.
+const MOVES_KEPT: usize = 256;
 
 /// Response headers that show a provider's pool as one account, as
 /// [`Provider::pool_headers`](crate::provider::Provider::pool_headers)
@@ -641,6 +647,9 @@ impl Pool {
         // are skipped, but their blocks still count toward when the pool
         // frees up again.
         let mut usable = false;
+        // Whether the session's account could take it, had affinity kept
+        // it there: a move off one that could is placement, not news.
+        let mut bound_ready = false;
         let mut ready: SmallVec<[&Arc<Account>; 8]> = SmallVec::new();
         let mut soonest: Option<Timestamp> = None;
         let (mut kept, mut pin) = (None, None);
@@ -658,6 +667,7 @@ impl Pool {
             };
             match blocked {
                 Ok(()) if !req.exclude.iter().any(|t| t.id == account.id) => {
+                    bound_ready |= bound == Some(account.id.as_str());
                     if sticky && kept.is_none() && bound == Some(account.id.as_str()) {
                         kept = Some(account);
                     }
@@ -705,6 +715,19 @@ impl Pool {
             });
         };
         let moved_from = bound.filter(|id| *id != account.id).map(str::to_owned);
+        if let Some(from) = moved_from
+            .as_ref()
+            .filter(|_| !bound_ready && !req.housekeeping)
+        {
+            if inner.moves.len() >= MOVES_KEPT {
+                inner.moves.remove(0);
+            }
+            inner.moves.push(crate::notify::Move {
+                provider: req.provider,
+                from: from.clone(),
+                to: account.id.clone(),
+            });
+        }
         if !req.housekeeping {
             inner.picks += 1;
             let picks = inner.picks;
@@ -863,6 +886,12 @@ impl Pool {
         let week_ago = now - SignedDuration::from_hours(24 * 8);
         inner.taken.retain(|(_, l)| l.ended_at > week_ago);
         taken
+    }
+
+    /// The sessions moved off an account that couldn't serve them since
+    /// the last call.
+    pub fn take_moves(&self) -> Vec<crate::notify::Move> {
+        std::mem::take(&mut self.lock().moves)
     }
 
     /// Sits an account out after a quota refusal. Deadlines only extend.
@@ -1588,6 +1617,43 @@ mod tests {
         let choice = pool.pick(&req, ts(1001)).unwrap();
         assert_eq!(choice.account.id, b.id);
         assert_eq!(choice.moved_from.as_deref(), Some(a.id.as_str()));
+    }
+
+    #[test]
+    fn only_moves_off_an_account_that_couldnt_serve_are_kept_for_telling() {
+        let a = account(ProviderId::Claude, "a", 1);
+        let b = account(ProviderId::Claude, "b", 2);
+        let fill = pool(Strategy::FillFirst, &[&a, &b]);
+        assert_eq!(pick(&fill, Some("s"), 1000).unwrap(), a.id);
+        assert_eq!(pick(&fill, Some("t"), 1000).unwrap(), a.id);
+        fill.block(&a.id, ts(5000), None, "limit");
+        assert_eq!(pick(&fill, Some("s"), 1001).unwrap(), b.id);
+        assert_eq!(pick(&fill, Some("t"), 1001).unwrap(), b.id);
+        let moved = crate::notify::Move {
+            provider: ProviderId::Claude,
+            from: a.id.clone(),
+            to: b.id.clone(),
+        };
+        assert_eq!(fill.take_moves(), [moved.clone(), moved]);
+        assert_eq!(fill.take_moves(), []);
+
+        // With affinity off, a session placed elsewhere while its account
+        // could serve is placement, not a move to tell of.
+        let turns = pool(Strategy::RoundRobin, &[&a, &b]);
+        let loose = |session| Pick {
+            provider: ProviderId::Claude,
+            affinity: Some(false),
+            housekeeping: false,
+            session: Some(session),
+            model: None,
+            candidates: None,
+            exclude: &[],
+        };
+        let first = turns.pick(&loose("s"), ts(1000)).unwrap();
+        let second = turns.pick(&loose("s"), ts(1001)).unwrap();
+        assert_ne!(first.account.id, second.account.id);
+        assert!(second.moved_from.is_some());
+        assert_eq!(turns.take_moves(), []);
     }
 
     #[test]

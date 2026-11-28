@@ -87,16 +87,20 @@ describe("errors", () => {
 describe("notices", () => {
   it("have one kind per thing worth telling, and send the ones someone must act on by default", () => {
     expect(NoticeKind.literals).toEqual([
-      "limited",
-      "available",
       "exhausted",
       "recovered",
       "signed-out",
+      "pool-usage",
+      "running-low",
+      "switched",
       "reset-expiring",
       "quota-unused",
+      "update",
+      "limited",
+      "available",
       "test",
     ])
-    expect(defaultNoticeKinds).toEqual(["exhausted", "recovered", "signed-out", "reset-expiring", "quota-unused"])
+    expect(defaultNoticeKinds).toEqual(NoticeKind.literals.filter((k) => !["limited", "available", "test"].includes(k)))
   })
 
   it("carry what they are about, and leave out what they do not know", () => {

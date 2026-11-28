@@ -118,7 +118,10 @@ describe("Settings", () => {
     expect(picked.wants("exhausted")).toBe(false)
     expect(picked.wants("test")).toBe(true)
     expect(load({ notify: { events: ["signed-out"] } }).notify.events).toEqual(["signed-out"])
-    expect(new NotifySettings({ events: [] }).wants("recovered")).toBe(true)
+    expect(new NotifySettings({ events: [], poolUsage: [75, 90], accountUsage: [90] }).wants("recovered")).toBe(true)
+    expect(NotifySettings.empty.wants("running-low")).toBe(true)
+    expect(NotifySettings.empty.poolUsage).toEqual([75, 90])
+    expect(NotifySettings.empty.accountUsage).toEqual([90])
   })
 })
 

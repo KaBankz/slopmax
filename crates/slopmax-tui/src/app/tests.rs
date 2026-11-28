@@ -7,7 +7,7 @@ use slopmax_client::api::ledger::{
     HistoryRange, LedgerRecord, RequestOutcome, RequestPage, RequestRecord, Summary,
 };
 use slopmax_client::api::settings::{LivePatch, NewKey};
-use slopmax_client::api::{AgentId, Provider};
+use slopmax_client::api::{AgentId, NoticeKind, Provider};
 
 use super::*;
 use crate::data::{Action, Fetched, Link, Msg, Outcome, What};
@@ -878,28 +878,44 @@ fn the_wheel_scrolls_a_request_s_details() {
 }
 
 #[test]
-fn a_notice_is_toasted_and_posted_through_the_terminal() {
+fn a_notice_is_toasted_and_posted_when_its_kind_is_sent() {
     let mut app = app(Page::Overview);
-    let notice = slopmax_client::api::report::Notice {
+    let at = app.now();
+    let notice = |notify| slopmax_client::api::report::Notice {
         kind: NoticeKind::Exhausted,
-        key: "exhausted:-:0".into(),
+        key: "exhausted:-:-:0".into(),
+        title: "Every Claude account is limited".into(),
+        tone: Tone::Bad,
+        notify,
         provider: Some(Provider::Claude),
         account: None,
         until: None,
         message: "Every Claude account is limited; run `slopmax status`.".into(),
-        at: app.now(),
+        at,
         worth: None,
+        span: None,
+        used: None,
+        from: None,
+        sessions: None,
     };
-    let cmds = app.apply(Msg::Event(Box::new(Event::Notice { notice })));
+    let cmds = app.apply(Msg::Event(Box::new(Event::Notice {
+        notice: notice(true),
+    })));
     assert_eq!(
         cmds,
         [Cmd::Notify(Notification {
             kind: NoticeKind::Exhausted,
-            title: "Every account is limited".into(),
+            title: "Every Claude account is limited".into(),
             body: "Every Claude account is limited; run slopmax status.".into(),
         })]
     );
     let toast = app.toasts.last().expect("a toast");
     assert_eq!(toast.tone, Tone::Bad);
     assert!(toast.text.contains("`slopmax status`"));
+    // A kind `[notify] events` leaves out is only toasted.
+    let cmds = app.apply(Msg::Event(Box::new(Event::Notice {
+        notice: notice(false),
+    })));
+    assert_eq!(cmds, []);
+    assert_eq!(app.toasts.len(), 2);
 }

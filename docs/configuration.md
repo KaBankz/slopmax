@@ -69,7 +69,7 @@ Things are nouns with verbs under them, and a noun alone shows its things: `slop
 | `[aliases]`, `[fallbacks]`      | none             | Model renames, and models to try once one is limited everywhere ([Models](models.md))                                                             |
 | `[prices]`                      | none             | API prices for `slopmax usage`, beyond the built-in lists                                                                                         |
 | `[plan_prices]`                 | list prices      | What each plan costs a month (`"claude/ultra" = 200`), for what unused quota is worth                                                             |
-| `[notify]`                      | none             | Webhook, command, and events for [notifications](monitoring.md#notifications)                                                                     |
+| `[notify]`                      | none             | Webhook, command, events, and usage shares for [notifications](monitoring.md#notifications)                                                       |
 | `[[keys]]`                      | none             | Client keys, made with `slopmax key add`, each possibly limited to some models                                                                    |
 | `[tailscale]` `users`, `admins` | none             | Tailnet logins whose machines use slopmax without a key, and machines that may also manage it (`slopmax tailscale user`, `slopmax tailscale admin`) |
 | `[hub]` `url`, `key`            | none             | On your other machines: the hub their agents use, and a key when the hub can't tell the machine by its tailnet login (`slopmax setup --hub`)       |

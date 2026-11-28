@@ -132,18 +132,109 @@ impl Span {
     }
 }
 
-/// What a notice is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// What a notice is about. Each kind says what it is, whether it is sent
+/// unless `[notify] events` says otherwise, and how front ends color it,
+/// so a new kind is one more variant here and its arms below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NoticeKind {
-    Limited,
-    Available,
+    /// Every account of a provider is limited or signed out, so its
+    /// requests fail.
     Exhausted,
+    /// A provider that was exhausted serves again.
     Recovered,
+    /// An account's sign-in stopped working.
     SignedOut,
+    /// A provider's pooled usage crossed one of `[notify] pool_usage`.
+    PoolUsage,
+    /// An account's usage crossed one of `[notify] account_usage`: it is
+    /// about to run dry.
+    RunningLow,
+    /// Sessions were moved to another account, as the one they were on
+    /// couldn't serve them.
+    Switched,
+    /// A limit reset expires within the day unredeemed.
     ResetExpiring,
+    /// A week or month resets within the day with much of it unused.
     QuotaUnused,
+    /// A newer slopmax is out.
+    Update,
+    /// One account hit a usage limit.
+    Limited,
+    /// A limited account serves again.
+    Available,
+    /// `slopmax notify test`'s check that notifications arrive.
     Test,
+}
+
+impl NoticeKind {
+    /// Every kind but `test`, in the order they are listed.
+    pub const ALL: [Self; 11] = [
+        Self::Exhausted,
+        Self::Recovered,
+        Self::SignedOut,
+        Self::PoolUsage,
+        Self::RunningLow,
+        Self::Switched,
+        Self::ResetExpiring,
+        Self::QuotaUnused,
+        Self::Update,
+        Self::Limited,
+        Self::Available,
+    ];
+
+    /// As config.toml and the wire name it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Exhausted => "exhausted",
+            Self::Recovered => "recovered",
+            Self::SignedOut => "signed-out",
+            Self::PoolUsage => "pool-usage",
+            Self::RunningLow => "running-low",
+            Self::Switched => "switched",
+            Self::ResetExpiring => "reset-expiring",
+            Self::QuotaUnused => "quota-unused",
+            Self::Update => "update",
+            Self::Limited => "limited",
+            Self::Available => "available",
+            Self::Test => "test",
+        }
+    }
+
+    /// When it is sent, in a phrase for people.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Exhausted => "every account of a provider is limited, so its requests fail",
+            Self::Recovered => "a provider's requests are served again",
+            Self::SignedOut => "an account needs signing in again",
+            Self::PoolUsage => "a provider's pooled usage reaches a pool_usage threshold",
+            Self::RunningLow => "an account's usage reaches an account_usage threshold",
+            Self::Switched => "sessions move to another account, as theirs can't serve",
+            Self::ResetExpiring => "a limit reset expires within the day unredeemed",
+            Self::QuotaUnused => "a week resets within the day with much of it unused",
+            Self::Update => "a newer slopmax is out",
+            Self::Limited => "an account hits a usage limit",
+            Self::Available => "a limited account serves again",
+            Self::Test => "`slopmax notify test` checks the setup",
+        }
+    }
+
+    /// Whether it is sent when `[notify] events` names none. Each
+    /// account's limits coming and going are slopmax's to work around, and
+    /// `running-low` and `switched` say what matters of them.
+    pub fn by_default(self) -> bool {
+        !matches!(self, Self::Limited | Self::Available)
+    }
+
+    /// How front ends color it.
+    pub fn tone(self) -> Tone {
+        match self {
+            Self::Exhausted | Self::SignedOut => Tone::Bad,
+            Self::Recovered | Self::Available | Self::Test => Tone::Good,
+            Self::PoolUsage | Self::RunningLow | Self::ResetExpiring | Self::Limited => Tone::Warn,
+            Self::Switched | Self::QuotaUnused | Self::Update => Tone::Accent,
+        }
+    }
 }
 
 /// How a front end colors a condition, a note or a window's use, so every

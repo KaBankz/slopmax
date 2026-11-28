@@ -288,10 +288,15 @@ const notifyOnce = (notices: Report["nudges"], hide: boolean) =>
   Effect.gen(function* () {
     const host = yield* Host
     if ((yield* host.permission) !== "granted") return
-    const { fresh, told } = tell(yield* host.told, notices)
+    // Only the kinds `[notify] events` sends; an older proxy marks none, and posted every one.
+    const { fresh, told } = tell(
+      yield* host.told,
+      notices.filter((notice) => notice.notify !== false),
+    )
     for (const notice of fresh) {
       const body = noticeBody(notice)
-      yield* host.notify(noticeTitle(notice.kind), hide ? maskEmails(body) : body, notice.key)
+      const title = noticeTitle(notice)
+      yield* host.notify(hide ? maskEmails(title) : title, hide ? maskEmails(body) : body, notice.key)
     }
     if (fresh.length > 0) yield* host.saveTold(told)
   })

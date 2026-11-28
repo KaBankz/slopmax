@@ -1,6 +1,15 @@
 //! Notifications: a webhook or command told when something needs the
-//! user's attention. A watcher compares each account's condition with the
-//! one it saw last, so every change is reported exactly once.
+//! user's attention, and the API's event stream, which the dashboard and
+//! the terminal UI post. A watcher compares what it sees with what it saw
+//! last, so every change is reported exactly once.
+//!
+//! What can be told is [`Kind`], one list the API, the config and every
+//! front end share. Each kind comes from one of three places:
+//!
+//! - [`Watcher::changes`]: accounts and providers going down and back;
+//! - [`Watcher::usage`]: a pool or an account crossing a share of a window;
+//! - [`switched`] and [`nudges`]: sessions moved, and things worth doing
+//!   before they are lost, each told once by its key.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -16,11 +25,23 @@ use crate::pool::AccountState;
 use crate::provider::ProviderId;
 use crate::time::Timestamp;
 
+pub use slopmax_api::NoticeKind as Kind;
+
 /// How long a notification command may run before it is killed.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The shares of a provider's pooled window, in percent, told unless
+/// `pool_usage` says otherwise.
+pub const POOL_USAGE: &[u8] = &[75, 90];
+/// The shares of one account's window told unless `account_usage` says
+/// otherwise: about to run dry.
+pub const ACCOUNT_USAGE: &[u8] = &[90];
+/// How far below a share a window must fall before crossing it again is
+/// news, so a reading that wavers around it isn't told twice.
+const HYSTERESIS: f64 = 5.0;
+
 /// Settings under `[notify]` in config.toml.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// Receives each event as a JSON POST.
@@ -29,64 +50,49 @@ pub struct Settings {
     /// Run by the shell, with the event in `SLOPMAX_*` variables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// The events to send; [`DEFAULT_EVENTS`] when empty.
+    /// The events to send; those [`Kind::by_default`] when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<Kind>,
+    /// The percents of a provider's pooled window that send `pool-usage`.
+    #[serde(skip_serializing_if = "is_pool_default")]
+    pub pool_usage: Vec<u8>,
+    /// The percents of an account's window that send `running-low`.
+    #[serde(skip_serializing_if = "is_account_default")]
+    pub account_usage: Vec<u8>,
 }
 
-/// What happened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Kind {
-    /// An account hit a usage limit.
-    Limited,
-    /// A limited account can serve again.
-    Available,
-    /// Every account of a provider is limited, so its requests fail.
-    Exhausted,
-    /// A provider that was exhausted can serve again.
-    Recovered,
-    /// An account's sign-in stopped working and needs `slopmax login`.
-    SignedOut,
-    /// A limit reset expires within the day, and slopmax won't redeem it
-    /// by itself (`redeem_expiring_credits` is off).
-    ResetExpiring,
-    /// A week (or month) resets within the day with much of its quota
-    /// unused: work put on the account now costs nothing extra.
-    QuotaUnused,
-    /// Sent by `slopmax notify test` to check the setup.
-    Test,
-}
-
-/// Sent unless `events` says otherwise: the ones that need action or
-/// explain failing requests. Per-account limits come and go all day.
-pub const DEFAULT_EVENTS: &[Kind] = &[
-    Kind::Exhausted,
-    Kind::Recovered,
-    Kind::SignedOut,
-    Kind::ResetExpiring,
-    Kind::QuotaUnused,
-];
-
-impl Kind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Limited => "limited",
-            Self::Available => "available",
-            Self::Exhausted => "exhausted",
-            Self::Recovered => "recovered",
-            Self::SignedOut => "signed-out",
-            Self::ResetExpiring => "reset-expiring",
-            Self::QuotaUnused => "quota-unused",
-            Self::Test => "test",
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            webhook: None,
+            command: None,
+            events: Vec::new(),
+            pool_usage: POOL_USAGE.to_vec(),
+            account_usage: ACCOUNT_USAGE.to_vec(),
         }
     }
+}
+
+fn is_pool_default(v: &[u8]) -> bool {
+    v == POOL_USAGE
+}
+
+fn is_account_default(v: &[u8]) -> bool {
+    v == ACCOUNT_USAGE
+}
+
+/// The kinds sent when `events` names none.
+pub fn default_events() -> Vec<Kind> {
+    Kind::ALL.into_iter().filter(|k| k.by_default()).collect()
 }
 
 /// One notification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub event: Kind,
+    /// A headline for it: `Claude pool at 90%`.
+    #[serde(default)]
+    pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<ProviderId>,
     /// The account's display name.
@@ -101,19 +107,58 @@ pub struct Event {
     /// the plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worth: Option<f64>,
+    /// The window it is about: `5h`, `7d`, or `30d`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<String>,
+    /// How much of that window is used, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<f64>,
+    /// For sessions moved: the account they were on (`account` is where
+    /// they went), and how many.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<u64>,
 }
 
 impl Event {
-    pub fn test(now: Timestamp) -> Self {
+    /// An event of `kind` and nothing more; the rest is filled in by its
+    /// maker.
+    pub fn new(kind: Kind, title: impl Into<String>, message: String, at: Timestamp) -> Self {
         Self {
-            event: Kind::Test,
+            event: kind,
+            title: title.into(),
             provider: None,
             account: None,
             until: None,
-            message: "slopmax notifications are working.".into(),
-            at: now,
+            message,
+            at,
             worth: None,
+            span: None,
+            used: None,
+            from: None,
+            sessions: None,
         }
+    }
+
+    pub fn test(now: Timestamp) -> Self {
+        Self::new(
+            Kind::Test,
+            "slopmax",
+            "slopmax notifications are working.".into(),
+            now,
+        )
+    }
+
+    fn about(mut self, provider: ProviderId, account: Option<&str>) -> Self {
+        self.provider = Some(provider);
+        self.account = account.map(str::to_owned);
+        self
+    }
+
+    fn until(mut self, until: Option<Timestamp>) -> Self {
+        self.until = until;
+        self
     }
 }
 
@@ -124,6 +169,15 @@ impl Settings {
 
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The kinds sent: those `events` names, or the defaults.
+    pub fn events(&self) -> Vec<Kind> {
+        if self.events.is_empty() {
+            default_events()
+        } else {
+            self.events.clone()
+        }
     }
 
     /// What is wrong with the settings, naming the one at fault, so a
@@ -140,16 +194,27 @@ impl Settings {
                 ));
             }
         }
+        for (name, shares) in [
+            ("pool_usage", &self.pool_usage),
+            ("account_usage", &self.account_usage),
+        ] {
+            if let Some(bad) = shares.iter().find(|p| !(1..=100).contains(*p)) {
+                return Err(format!(
+                    "[notify] {name} has {bad}; give percents from 1 to 100, such as [75, 90]"
+                ));
+            }
+        }
         Ok(())
     }
 
-    fn wants(&self, kind: Kind) -> bool {
-        let events = if self.events.is_empty() {
-            DEFAULT_EVENTS
-        } else {
-            &self.events
-        };
-        kind == Kind::Test || events.contains(&kind)
+    /// Whether `kind` is sent: `test` always, others as `events` says.
+    pub fn wants(&self, kind: Kind) -> bool {
+        kind == Kind::Test
+            || if self.events.is_empty() {
+                kind.by_default()
+            } else {
+                self.events.contains(&kind)
+            }
     }
 
     /// Delivers `event` everywhere it is configured to go, if wanted.
@@ -213,6 +278,17 @@ async fn run(command: &str, event: &Event) -> Result<()> {
             event.until.map(|t| t.to_string()).unwrap_or_default(),
         )
         .env("SLOPMAX_MESSAGE", &event.message)
+        .env("SLOPMAX_TITLE", &event.title)
+        .env("SLOPMAX_SPAN", event.span.as_deref().unwrap_or(""))
+        .env(
+            "SLOPMAX_USED",
+            event.used.map(|u| format!("{u:.0}")).unwrap_or_default(),
+        )
+        .env("SLOPMAX_FROM", event.from.as_deref().unwrap_or(""))
+        .env(
+            "SLOPMAX_SESSIONS",
+            event.sessions.map(|n| n.to_string()).unwrap_or_default(),
+        )
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let output = tokio::time::timeout(COMMAND_TIMEOUT, shell.output())
@@ -285,14 +361,10 @@ pub fn nudges(
     let horizon = now + NUDGE_AHEAD;
     let mut nudges = Vec::new();
     for account in accounts.iter().filter(|a| !a.off) {
-        let event = |kind, until: Timestamp, message| Event {
-            event: kind,
-            provider: Some(account.provider),
-            account: Some(account.name.to_owned()),
-            until: Some(until),
-            message,
-            at: now,
-            worth: None,
+        let event = |kind, title: String, until: Timestamp, message| {
+            Event::new(kind, title, message, now)
+                .about(account.provider, Some(account.name))
+                .until(Some(until))
         };
         if !auto_redeem {
             for credit in account.state.unexpired_credits(now) {
@@ -306,7 +378,8 @@ pub fn nudges(
                     when(expires, now),
                     account.name,
                 );
-                nudges.push((key, event(Kind::ResetExpiring, expires, message)));
+                let title = format!("Limit reset on {} expiring", account.name);
+                nudges.push((key, event(Kind::ResetExpiring, title, expires, message)));
             }
         }
         let long = account
@@ -351,8 +424,11 @@ pub fn nudges(
                 account.name,
                 when(resets, now),
             );
-            let mut nudge = event(Kind::QuotaUnused, resets, message);
+            let title = format!("{}'s {period}: {unused:.0}% unused", account.name);
+            let mut nudge = event(Kind::QuotaUnused, title, resets, message);
             nudge.worth = dollars;
+            nudge.span = Some(window.span.clone());
+            nudge.used = Some(100.0 - unused);
             nudges.push((key, nudge));
         }
     }
@@ -377,6 +453,11 @@ pub struct Watcher {
     primed: bool,
     /// The keys of the nudges told already.
     told: std::collections::HashSet<String>,
+    /// How many of its shares each window has crossed, by `pool:…` or
+    /// `account:…` key.
+    levels: HashMap<String, usize>,
+    /// Whether [`Watcher::usage`] has taken stock.
+    levels_primed: bool,
 }
 
 impl Watcher {
@@ -413,14 +494,11 @@ impl Watcher {
         state_of: impl Fn(&str) -> AccountState,
         now: Timestamp,
     ) -> Vec<Event> {
-        let event = |kind, provider, account: Option<&Account>, until, message| Event {
-            event: kind,
-            provider: Some(provider),
-            account: account.map(Account::name),
-            until,
-            message,
-            at: now,
-            worth: None,
+        let event = |kind, title: String, provider, account: Option<&Account>, until, message| {
+            let name = account.map(Account::name);
+            Event::new(kind, title, message, now)
+                .about(provider, name.as_deref())
+                .until(until)
         };
         let mut events = Vec::new();
         for provider in ProviderId::ALL {
@@ -454,6 +532,7 @@ impl Watcher {
                     // An exhausted pool is one event, not one per account.
                     Condition::Limited if !exhausted || was_exhausted => events.push(event(
                         Kind::Limited,
+                        format!("{name} hit a usage limit"),
                         provider,
                         Some(account),
                         until,
@@ -461,6 +540,7 @@ impl Watcher {
                     )),
                     Condition::Ready if before == Some(Condition::Limited) => events.push(event(
                         Kind::Available,
+                        format!("{name} is back"),
                         provider,
                         Some(account),
                         None,
@@ -468,6 +548,7 @@ impl Watcher {
                     )),
                     Condition::SignedOut => events.push(event(
                         Kind::SignedOut,
+                        format!("Sign in to {name} again"),
                         provider,
                         Some(account),
                         None,
@@ -486,6 +567,7 @@ impl Watcher {
             events.push(if exhausted {
                 event(
                     Kind::Exhausted,
+                    format!("Every {title} account is limited"),
                     provider,
                     None,
                     soonest,
@@ -501,6 +583,7 @@ impl Watcher {
             } else {
                 event(
                     Kind::Recovered,
+                    format!("{title} is back"),
                     provider,
                     None,
                     None,
@@ -513,6 +596,202 @@ impl Watcher {
             .retain(|id, _| accounts.iter().any(|a| &a.id == id));
         self.primed = true;
         events
+    }
+
+    /// The shares of a window crossed since the previous call: a pool's
+    /// (`pool_usage`), and an account's (`account_usage`), about to run
+    /// dry. The first call only takes stock. A provider with one working
+    /// account is told of by its pool alone, which is that account.
+    pub fn usage(
+        &mut self,
+        report: &crate::report::Report,
+        settings: &Settings,
+        now: Timestamp,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for pool in &report.pools {
+            let title = pool.provider.spec().title;
+            for window in pool.windows.iter().filter(|w| w.model.is_none()) {
+                let key = format!("pool:{}:{}", pool.provider, window.span);
+                let used = window.used_at(now);
+                seen.insert(key.clone());
+                let Some(share) = self.crossed(key, used, &settings.pool_usage) else {
+                    continue;
+                };
+                let period = period(&window.span);
+                let resets = window.upcoming_reset(now);
+                let back = resets
+                    .map(|at| format!(" Capacity starts coming back {}.", when(at, now)))
+                    .unwrap_or_default();
+                let across = match pool.accounts {
+                    1 => String::new(),
+                    n => format!(" across its {n} accounts"),
+                };
+                let mut event = Event::new(
+                    Kind::PoolUsage,
+                    format!("{title} pool at {share}%"),
+                    format!("{title} has used {used:.0}% of its {period}{across}.{back}"),
+                    now,
+                )
+                .about(pool.provider, None)
+                .until(resets);
+                event.span = Some(window.span.clone());
+                event.used = Some(used);
+                events.push(event);
+            }
+        }
+        for account in &report.accounts {
+            let pooled = report
+                .pools
+                .iter()
+                .find(|p| p.provider == account.provider)
+                .map_or(0, |p| p.accounts);
+            // Limited, signed out or off: other notices tell of it.
+            let quiet = pooled < 2
+                || account.disabled
+                || account.auth_error.is_some()
+                || account.state.is_blocked(now);
+            let windows =
+                account.state.limits.windows.iter().filter(|w| {
+                    w.model.is_none() && matches!(w.span.as_str(), "5h" | "7d" | "30d")
+                });
+            for window in windows {
+                let key = format!("account:{}:{}", account.id, window.span);
+                let used = window.used_at(now);
+                seen.insert(key.clone());
+                let crossed = self.crossed(key, used, &settings.account_usage);
+                let Some(share) = crossed.filter(|_| !quiet) else {
+                    continue;
+                };
+                let period = period(&window.span);
+                let resets = window.upcoming_reset(now);
+                let reset = resets
+                    .map(|at| format!(", which resets {}", when(at, now)))
+                    .unwrap_or_default();
+                let mut event = Event::new(
+                    Kind::RunningLow,
+                    format!("{} at {share}% of its {period}", account.name),
+                    format!(
+                        "{} has used {used:.0}% of its {period}{reset}. slopmax moves its \
+                         sessions to another account when it runs out.",
+                        account.name
+                    ),
+                    now,
+                )
+                .about(account.provider, Some(&account.name))
+                .until(resets);
+                event.span = Some(window.span.clone());
+                event.used = Some(used);
+                events.push(event);
+            }
+        }
+        self.levels.retain(|key, _| seen.contains(key));
+        self.levels_primed = true;
+        events
+    }
+
+    /// The share `used` has newly crossed, the highest of them; `None`
+    /// when it crossed none, or this is the first look. Falling back
+    /// below a share counts only once it is [`HYSTERESIS`] below.
+    fn crossed(&mut self, key: String, used: f64, shares: &[u8]) -> Option<u8> {
+        let mut shares = shares.to_vec();
+        shares.sort_unstable();
+        shares.dedup();
+        let level = |used: f64| shares.iter().filter(|s| used >= f64::from(**s)).count();
+        let now = level(used);
+        let primed = self.levels_primed;
+        let before = self.levels.insert(key.clone(), now);
+        match before {
+            // A window first seen after stock was taken: an account just
+            // added, or read for the first time, is news.
+            None if !primed => None,
+            None => now.checked_sub(1).map(|i| shares[i]),
+            Some(before) if now > before => Some(shares[now - 1]),
+            Some(before) if now < before => {
+                let kept = level(used + HYSTERESIS).min(before).max(now);
+                self.levels.insert(key, kept);
+                None
+            }
+            Some(_) => None,
+        }
+    }
+}
+
+/// A session moved to another account, as the one it was on couldn't
+/// serve it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Move {
+    pub provider: ProviderId,
+    /// The accounts it left and went to, by id.
+    pub from: String,
+    pub to: String,
+}
+
+/// One event for each pair of accounts sessions moved between, saying why
+/// they left, from the report taken after.
+pub fn switched(moves: &[Move], report: &crate::report::Report, now: Timestamp) -> Vec<Event> {
+    let mut pairs: Vec<(&Move, u64)> = Vec::new();
+    for m in moves {
+        match pairs.iter_mut().find(|(p, _)| *p == m) {
+            Some((_, n)) => *n += 1,
+            None => pairs.push((m, 1)),
+        }
+    }
+    let find = |id: &str| report.accounts.iter().find(|a| a.id == id);
+    let name = |id: &str| find(id).map_or_else(|| id.to_owned(), |a| a.name.clone());
+    pairs
+        .into_iter()
+        .map(|(m, n)| {
+            let title = m.provider.spec().title;
+            let (from, to) = (name(&m.from), name(&m.to));
+            let why = match find(&m.from) {
+                Some(a) if a.auth_error.is_some() => format!("{from} is signed out"),
+                Some(a) if a.disabled => format!("{from} was turned off"),
+                Some(a) => match (a.state.limited_until(now), &a.state.last_error) {
+                    (Some(at), _) => {
+                        format!("{from} hit a usage limit and is back {}", when(at, now))
+                    }
+                    (None, Some(error)) => format!("{from} failed ({error})"),
+                    (None, None) => format!("{from} couldn't serve"),
+                },
+                None => format!("{from} was removed"),
+            };
+            let sessions = match n {
+                1 => format!("A {title} session"),
+                n => format!("{n} {title} sessions"),
+            };
+            let mut event = Event::new(
+                Kind::Switched,
+                format!("{title} switched to {to}"),
+                format!("{sessions} moved from {from} to {to}: {why}."),
+                now,
+            )
+            .about(m.provider, Some(&to));
+            event.from = Some(from);
+            event.sessions = Some(n);
+            event
+        })
+        .collect()
+}
+
+/// A newer slopmax, told once a version, and how this install takes it.
+pub fn update(version: &str, command: &str, now: Timestamp) -> (String, Event) {
+    let event = Event::new(
+        Kind::Update,
+        format!("slopmax {version} is out"),
+        format!("slopmax {version} is out; `{command}` installs it."),
+        now,
+    );
+    (format!("update:{version}"), event)
+}
+
+/// A window's length in words: `5-hour window`, `week`, `month`.
+fn period(span: &str) -> &'static str {
+    match span {
+        "5h" => "5-hour window",
+        "30d" => "month",
+        _ => "week",
     }
 }
 
@@ -602,6 +881,208 @@ mod tests {
             "{}",
             events[0].message
         );
+    }
+
+    fn report_of(
+        accounts: &[&Account],
+        states: &HashMap<String, AccountState>,
+        now: Timestamp,
+    ) -> crate::report::Report {
+        crate::report::build(
+            accounts.iter().map(|a| (*a).clone()).collect(),
+            |id| states.get(id).cloned().unwrap_or_default(),
+            &crate::pool::Pins::new(),
+            &HashMap::new(),
+            crate::config::Strategy::default(),
+            true,
+            now,
+        )
+    }
+
+    fn using(used: f64, resets: Timestamp, now: Timestamp) -> AccountState {
+        AccountState {
+            limits: crate::limits::Limits {
+                windows: vec![crate::limits::Window {
+                    span: "5h".into(),
+                    model: None,
+                    used,
+                    resets_at: Some(resets),
+                }],
+                observed_at: Some(now),
+                reset_credits: None,
+            },
+            ..AccountState::default()
+        }
+    }
+
+    #[test]
+    fn usage_tells_each_share_crossed_once_for_accounts_and_pools() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let resets = now + SignedDuration::from_hours(3);
+        let a = account(ProviderId::Claude, "a@x.dev");
+        let b = account(ProviderId::Claude, "b@x.dev");
+        let settings = Settings::default();
+        let mut watcher = Watcher::default();
+        let mut states = HashMap::new();
+        let mut look = |states: &HashMap<String, AccountState>| {
+            let report = report_of(&[&a, &b], states, now);
+            watcher
+                .usage(&report, &settings, now)
+                .into_iter()
+                .map(|e| (e.event, e.title, e.message))
+                .collect::<Vec<_>>()
+        };
+        // The first look takes stock, even of a window past a share.
+        states.insert(a.id.clone(), using(80.0, resets, now));
+        states.insert(b.id.clone(), using(50.0, resets, now));
+        assert_eq!(look(&states), []);
+
+        // a about to run dry; the pool, at 71%, is not there yet.
+        states.insert(a.id.clone(), using(92.0, resets, now));
+        let told = look(&states);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, Kind::RunningLow);
+        assert_eq!(told[0].1, "a@x.dev at 90% of its 5-hour window");
+        assert!(
+            told[0]
+                .2
+                .starts_with("a@x.dev has used 92% of its 5-hour window, which resets in 3h"),
+            "{}",
+            told[0].2
+        );
+        assert_eq!(look(&states), []);
+
+        // b too, and the pool past both of its shares: told once, at 90.
+        states.insert(b.id.clone(), using(95.0, resets, now));
+        let told = look(&states);
+        let kinds: Vec<(Kind, &str)> = told.iter().map(|t| (t.0, t.1.as_str())).collect();
+        assert_eq!(
+            kinds,
+            [
+                (Kind::PoolUsage, "Claude pool at 90%"),
+                (Kind::RunningLow, "b@x.dev at 90% of its 5-hour window"),
+            ]
+        );
+        assert!(told[0].2.contains("across its 2 accounts"), "{}", told[0].2);
+
+        // Wavering just under a share isn't news; falling well under and
+        // coming back is.
+        states.insert(a.id.clone(), using(88.0, resets, now));
+        assert_eq!(look(&states), []);
+        states.insert(a.id.clone(), using(93.0, resets, now));
+        assert_eq!(look(&states), []);
+        states.insert(a.id.clone(), using(10.0, resets, now));
+        assert_eq!(look(&states), []);
+        states.insert(a.id.clone(), using(91.0, resets, now));
+        let kinds: Vec<Kind> = look(&states).iter().map(|t| t.0).collect();
+        // The pool fell back under its shares with it, and is back too.
+        assert_eq!(kinds, [Kind::PoolUsage, Kind::RunningLow]);
+
+        // A limited account is told of as limited, not as running low.
+        states.insert(a.id.clone(), using(10.0, resets, now));
+        look(&states);
+        let mut blocked = using(99.0, resets, now);
+        blocked.blocked_until = Some(resets);
+        states.insert(a.id.clone(), blocked);
+        let kinds: Vec<Kind> = look(&states).iter().map(|t| t.0).collect();
+        assert!(!kinds.contains(&Kind::RunningLow), "{kinds:?}");
+    }
+
+    #[test]
+    fn a_lone_account_is_told_of_by_its_pool() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let resets = now + SignedDuration::from_hours(3);
+        let a = account(ProviderId::Codex, "a@x.dev");
+        let settings = Settings {
+            pool_usage: vec![50],
+            ..Settings::default()
+        };
+        let mut watcher = Watcher::default();
+        let mut states = HashMap::new();
+        states.insert(a.id.clone(), using(10.0, resets, now));
+        watcher.usage(&report_of(&[&a], &states, now), &settings, now);
+        states.insert(a.id.clone(), using(95.0, resets, now));
+        let told = watcher.usage(&report_of(&[&a], &states, now), &settings, now);
+        let kinds: Vec<Kind> = told.iter().map(|e| e.event).collect();
+        assert_eq!(kinds, [Kind::PoolUsage]);
+        assert_eq!(told[0].title, "ChatGPT pool at 50%");
+        assert_eq!(told[0].used, Some(95.0));
+        assert_eq!(told[0].span.as_deref(), Some("5h"));
+    }
+
+    #[test]
+    fn moved_sessions_are_told_by_pair_with_why() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let a = account(ProviderId::Claude, "a@x.dev");
+        let b = account(ProviderId::Claude, "b@x.dev");
+        let mut gone = account(ProviderId::Claude, "c@x.dev");
+        gone.auth_error = Some("revoked".into());
+        let mut states = HashMap::new();
+        states.insert(a.id.clone(), limited(now + SignedDuration::from_hours(1)));
+        let report = report_of(&[&a, &b, &gone], &states, now);
+        let moved = |from: &Account, to: &Account| Move {
+            provider: ProviderId::Claude,
+            from: from.id.clone(),
+            to: to.id.clone(),
+        };
+        let told = switched(
+            &[moved(&a, &b), moved(&gone, &b), moved(&a, &b)],
+            &report,
+            now,
+        );
+        assert_eq!(told.len(), 2);
+        assert_eq!(told[0].title, "Claude switched to b@x.dev");
+        assert!(
+            told[0].message.starts_with(
+                "2 Claude sessions moved from a@x.dev to b@x.dev: a@x.dev hit a usage limit and is back in 1h"
+            ),
+            "{}",
+            told[0].message
+        );
+        assert_eq!(told[0].sessions, Some(2));
+        assert_eq!(told[0].from.as_deref(), Some("a@x.dev"));
+        assert_eq!(told[0].account.as_deref(), Some("b@x.dev"));
+        assert_eq!(
+            told[1].message,
+            "A Claude session moved from c@x.dev to b@x.dev: c@x.dev is signed out."
+        );
+    }
+
+    #[test]
+    fn an_update_is_told_once_a_version() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let mut watcher = Watcher::default();
+        let (key, event) = update("0.21.0", "slopmax update", now);
+        assert_eq!(key, "update:0.21.0");
+        assert_eq!(event.title, "slopmax 0.21.0 is out");
+        assert_eq!(
+            watcher.new_nudges(vec![(key.clone(), event.clone())]).len(),
+            1
+        );
+        assert!(watcher.new_nudges(vec![(key, event)]).is_empty());
+    }
+
+    #[test]
+    fn shares_must_be_percents() {
+        let with = |pool_usage: Vec<u8>| Settings {
+            pool_usage,
+            ..Settings::default()
+        };
+        assert!(with(vec![50, 100]).check().is_ok());
+        assert!(with(Vec::new()).check().is_ok());
+        assert_eq!(
+            with(vec![0]).check().unwrap_err(),
+            "[notify] pool_usage has 0; give percents from 1 to 100, such as [75, 90]"
+        );
+        let parsed: Settings =
+            toml_edit::de::from_str("pool_usage = [50]\naccount_usage = []").unwrap();
+        assert_eq!(
+            (parsed.pool_usage, parsed.account_usage),
+            (vec![50], vec![])
+        );
+        // The defaults stay out of a written config.
+        let written = toml_edit::ser::to_string(&Settings::default()).unwrap();
+        assert_eq!(written.trim(), "");
     }
 
     #[test]

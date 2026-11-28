@@ -115,23 +115,29 @@ describe("pace", () => {
 })
 
 describe("notifications", () => {
-  it("read plainly: a title for the kind, and the message without backticks", () => {
+  it("read plainly: the notice's own title, and the message without backticks", () => {
     const notice = new Notice({
       kind: "reset-expiring",
       key: "reset:a:1",
+      title: "Limit reset on codex0 expiring",
       account: "codex0",
       message: "A limit reset on codex0 expires; redeem it with `slopmax account redeem codex0`.",
       at: ts(1_000_000),
     })
-    expect(noticeTitle(notice.kind)).toBe("Limit reset expiring")
+    expect(noticeTitle(notice)).toBe("Limit reset on codex0 expiring")
     expect(noticeBody(notice)).toBe("A limit reset on codex0 expires; redeem it with slopmax account redeem codex0.")
-    const titles = Object.fromEntries(NoticeKind.literals.map((kind) => [kind, noticeTitle(kind)]))
+    // A proxy older than titles: one for the kind.
+    const titles = Object.fromEntries(NoticeKind.literals.map((kind) => [kind, noticeTitle({ kind })]))
     expect(titles).toEqual({
-      "reset-expiring": "Limit reset expiring",
-      "quota-unused": "Quota going unused",
       exhausted: "Every account is limited",
       recovered: "Accounts are back",
       "signed-out": "Sign in again",
+      "pool-usage": "Pool usage",
+      "running-low": "Account running low",
+      switched: "Switched accounts",
+      "reset-expiring": "Limit reset expiring",
+      "quota-unused": "Quota going unused",
+      update: "Update available",
       limited: "Account limited",
       available: "Account available",
       test: "slopmax",

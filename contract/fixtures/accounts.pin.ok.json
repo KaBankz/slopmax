@@ -263,6 +263,9 @@
       {
         "kind": "reset-expiring",
         "key": "reset:codex-fbfb76d8:credit-1",
+        "title": "Limit reset on codex@example.com expiring",
+        "tone": "warn",
+        "notify": true,
         "provider": "codex",
         "account": "codex@example.com",
         "until": "2026-11-01T12:00:00Z",

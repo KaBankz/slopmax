@@ -39,6 +39,10 @@ export const Dialect = Schema.Literals(["messages", "responses", "chat"])
 export type Dialect = typeof Dialect.Type
 
 /** A usage window's nominal length. */
+/** How a front end colors a condition, a note, a notice, or a window's use, so every one colors them alike. */
+export const Tone = Schema.Literals(["good", "muted", "accent", "warn", "bad"])
+export type Tone = typeof Tone.Type
+
 export const Span = Schema.Literals(["5h", "7d", "30d"])
 export type Span = typeof Span.Type
 
@@ -74,6 +78,8 @@ export type Instant = typeof Instant.Type
 
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0))
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+/** A whole percent, 1 to 100: a share of a window worth telling. */
+export const Percent = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))
 
 /** A field that takes `value` (in its encoded form) when a file or body leaves it out. */
 export const withDefault = <S extends Schema.Constraint>(value: S["Encoded"]) =>

@@ -101,7 +101,10 @@ pub fn report(report: &Report, config: &Config, now: Timestamp) -> api::report::
         strategy: strategy(report.strategy),
         accounts: report.accounts.iter().map(|a| account(a, now)).collect(),
         pools: report.pools.iter().map(pool).collect(),
-        nudges: nudges.iter().map(|(key, e)| notice(key, e)).collect(),
+        nudges: nudges
+            .iter()
+            .map(|(key, e)| notice(key, e, &config.notify))
+            .collect(),
         update: None,
     }
 }
@@ -201,30 +204,25 @@ fn pool(p: &PoolReport) -> PoolView {
     }
 }
 
-pub fn notice_kind(kind: notify::Kind) -> api::NoticeKind {
-    match kind {
-        notify::Kind::Limited => api::NoticeKind::Limited,
-        notify::Kind::Available => api::NoticeKind::Available,
-        notify::Kind::Exhausted => api::NoticeKind::Exhausted,
-        notify::Kind::Recovered => api::NoticeKind::Recovered,
-        notify::Kind::SignedOut => api::NoticeKind::SignedOut,
-        notify::Kind::ResetExpiring => api::NoticeKind::ResetExpiring,
-        notify::Kind::QuotaUnused => api::NoticeKind::QuotaUnused,
-        notify::Kind::Test => api::NoticeKind::Test,
-    }
-}
-
-/// A notice, under the key that tells it once.
-pub fn notice(key: &str, e: &notify::Event) -> api::report::Notice {
+/// A notice, under the key that tells it once, marked as a notification
+/// when `settings` send its kind.
+pub fn notice(key: &str, e: &notify::Event, settings: &notify::Settings) -> api::report::Notice {
     api::report::Notice {
-        kind: notice_kind(e.event),
+        kind: e.event,
         key: key.to_owned(),
+        title: e.title.clone(),
+        tone: e.event.tone(),
+        notify: settings.wants(e.event),
         provider: e.provider.map(provider),
         account: e.account.clone(),
         until: e.until,
         message: e.message.clone(),
         at: e.at,
         worth: e.worth,
+        span: e.span.as_deref().map(span),
+        used: e.used,
+        from: e.from.clone(),
+        sessions: e.sessions,
     }
 }
 
@@ -446,14 +444,9 @@ pub fn settings(config: &Config) -> api::settings::PublicSettings {
             webhook: config.notify.webhook.clone(),
             command: config.notify.command.clone(),
             // None named means the defaults.
-            events: match config.notify.events.as_slice() {
-                [] => notify::DEFAULT_EVENTS,
-                named => named,
-            }
-            .iter()
-            .copied()
-            .map(notice_kind)
-            .collect(),
+            events: config.notify.events(),
+            pool_usage: config.notify.pool_usage.clone(),
+            account_usage: config.notify.account_usage.clone(),
         },
         keys: config.keys.iter().map(key_info).collect(),
     }

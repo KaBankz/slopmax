@@ -276,7 +276,9 @@ describe("the web dashboard", () => {
     expect(fallbackDetail?.textContent).toContain("incur charges")
     expect(fallbackDetail?.textContent).toContain("names its API provider or no subscription matches")
     expect(shows("Proxy switches and steppers autosave to config.toml. Strategy saves on Apply.")).toBe(true)
-    expect(shows("Expiring resets and unused weekly quota.")).toBe(true)
+    expect(shows("[notify]: pools and accounts running low, sessions switched, sign-ins, limits and resets.")).toBe(
+      true,
+    )
     expect(shows("Blocked")).toBe(true)
     expect(() => control("Notify me")).toThrow()
     expect(shows("Reset first")).toBe(true)

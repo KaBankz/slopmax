@@ -7,7 +7,7 @@
 // rest need a restart.
 import { Result, Schema, SchemaAST, SchemaTransformation, Struct } from "effect"
 import { firstIssueText } from "./errors.ts"
-import { KeyName, NonNegativeInt, PositiveInt, Secret, Strategy, withDefault } from "./ids.ts"
+import { KeyName, NonNegativeInt, Percent, PositiveInt, Secret, Strategy, withDefault } from "./ids.ts"
 import { defaultNoticeKinds, NoticeKind } from "./notice.ts"
 import { matchesAny } from "./providers.ts"
 
@@ -97,7 +97,7 @@ export class NotifySettings extends Schema.Class<NotifySettings>("NotifySettings
   command: Schema.optionalKey(
     Schema.String.annotate({
       description:
-        "Runs in the shell with SLOPMAX_EVENT, SLOPMAX_PROVIDER, SLOPMAX_ACCOUNT, SLOPMAX_UNTIL and SLOPMAX_MESSAGE set.",
+        "Runs in the shell with SLOPMAX_EVENT, SLOPMAX_TITLE, SLOPMAX_MESSAGE, SLOPMAX_PROVIDER, SLOPMAX_ACCOUNT, SLOPMAX_UNTIL, SLOPMAX_SPAN, SLOPMAX_USED, SLOPMAX_FROM and SLOPMAX_SESSIONS set.",
     }),
   ),
   events: Schema.Array(NoticeKind)
@@ -106,6 +106,12 @@ export class NotifySettings extends Schema.Class<NotifySettings>("NotifySettings
       default: defaultNoticeKinds,
     })
     .pipe(withDefault(defaultNoticeKinds)),
+  poolUsage: Schema.Array(Percent)
+    .annotate({ description: "The percents of a provider's pooled window that send pool-usage.", default: [75, 90] })
+    .pipe(withDefault([75, 90])),
+  accountUsage: Schema.Array(Percent)
+    .annotate({ description: "The percents of an account's window that send running-low.", default: [90] })
+    .pipe(withDefault([90])),
 }) {
   /** Nothing set up: notices go nowhere, and the default kinds would be sent. */
   static readonly empty: NotifySettings = Schema.decodeUnknownSync(NotifySettings)({})

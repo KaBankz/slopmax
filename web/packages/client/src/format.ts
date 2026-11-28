@@ -6,7 +6,8 @@ import type { Window } from "./limits.ts"
 import { upcomingReset, usedAt } from "./limits.ts"
 import type { Notice, NoticeKind } from "./notice.ts"
 import { providerFacts } from "./providers.ts"
-import type { Condition, Note, Tone } from "./report.ts"
+import type { Tone } from "./ids.ts"
+import type { Condition, Note } from "./report.ts"
 
 const numbers = new Map<string, Intl.NumberFormat>()
 
@@ -205,18 +206,22 @@ export const noteText = (note: Note): string => {
 }
 
 const noticeTitles: { readonly [K in NoticeKind]: string } = {
-  "reset-expiring": "Limit reset expiring",
-  "quota-unused": "Quota going unused",
   exhausted: "Every account is limited",
   recovered: "Accounts are back",
   "signed-out": "Sign in again",
+  "pool-usage": "Pool usage",
+  "running-low": "Account running low",
+  switched: "Switched accounts",
+  "reset-expiring": "Limit reset expiring",
+  "quota-unused": "Quota going unused",
+  update: "Update available",
   limited: "Account limited",
   available: "Account available",
   test: "slopmax",
 }
 
-/** A notification's title for a kind of notice. */
-export const noticeTitle = (kind: NoticeKind): string => noticeTitles[kind]
+/** A notification's title: the notice's own, or one for its kind from a proxy older than titles. */
+export const noticeTitle = (notice: Pick<Notice, "kind" | "title">): string => notice.title ?? noticeTitles[notice.kind]
 
 /** A notification's body: the notice's message without the backticks around commands. */
 export const noticeBody = (notice: Notice): string => notice.message.replaceAll("`", "")

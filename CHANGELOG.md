@@ -4,8 +4,19 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Changed
+
+- The terminal UI and the dashboard post only the kinds in `[notify] events` as desktop notifications, and show the rest without posting them. Until now they posted every notice, including each account's `limited` and `available`, whatever `events` said.
+
 ### Added
 
+- New notifications for running low and moving on:
+  - `running-low`: an account's window reaches a share of its quota (90% by default, `[notify] account_usage`), so it is about to run dry.
+  - `pool-usage`: a provider's pooled window reaches a share (75% and 90% by default, `[notify] pool_usage`).
+  - `switched`: sessions move to another account because theirs couldn't serve them, told together with the reason.
+  - `update`: a newer slopmax is out, once each version.
+
+  All four are sent by default. Each notice now has a title (`Claude pool at 90%`) and the window, share and accounts it is about. Webhooks get these as fields, and commands get them as `SLOPMAX_TITLE`, `SLOPMAX_SPAN`, `SLOPMAX_USED`, `SLOPMAX_FROM` and `SLOPMAX_SESSIONS`. `slopmax notify` lists every kind and marks the ones sent.
 - The terminal UI posts slopmax's notifications on the desktop through the terminal, as well as showing them as toasts: when every account of a provider is limited and when it recovers, when an account needs signing in again, and the nudges about limit resets and unused quota. It speaks each terminal's protocol (OSC 99 in kitty; OSC 777 in Rex, Ghostty, WezTerm, foot, rxvt-unicode and VTE terminals; OSC 9 in iTerm2 and elsewhere), passes it through tmux, and posts nothing while the terminal has focus. In Rex it also reports what holds slopmax up with the Program Status Protocol (OSC 7501): an error while every account of a provider is limited, and a sign-in to do while an account is signed out, shown on the tab until it is fixed. `SLOPMAX_TUI_NOTIFY` picks the protocol or turns it off.
 
 ## [0.20.3] - 2026-11-27

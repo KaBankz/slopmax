@@ -525,27 +525,50 @@ async fn notify_show(config: &Config, json: bool) -> Result<()> {
     } else {
         home().config().display().to_string()
     };
-    if n.webhook.is_none() && n.command.is_none() {
-        println!("Notifications are off. Set a webhook or a command under [notify] in {whose}.");
-        return Ok(());
+    match (&n.webhook, &n.command) {
+        (None, None) => println!(
+            "No webhook or command: notices reach the terminal UI and the dashboard only. \
+             Set one under [notify] in {whose}."
+        ),
+        (webhook, command) => {
+            if let Some(webhook) = webhook {
+                println!("webhook        {}", ui::bold(webhook));
+            }
+            if let Some(command) = command {
+                println!("command        {}", ui::bold(command));
+            }
+        }
     }
-    if let Some(webhook) = &n.webhook {
-        println!("webhook  {}", ui::bold(webhook));
-    }
-    if let Some(command) = &n.command {
-        println!("command  {}", ui::bold(command));
-    }
-    let words: Vec<String> = n
-        .events
+    let percents = |shares: &[u8]| match shares {
+        [] => ui::dim("off"),
+        shares => shares
+            .iter()
+            .map(|p| format!("{p}%"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    println!("pool_usage     {}", percents(&n.pool_usage));
+    println!("account_usage  {}", percents(&n.account_usage));
+    println!();
+    let width = notify::Kind::ALL
         .iter()
-        .filter_map(|e| serde_json::to_value(e).ok())
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect();
-    println!("events   {}", words.join(", "));
+        .map(|k| k.as_str().len())
+        .max()
+        .unwrap_or(0);
+    for kind in notify::Kind::ALL {
+        let (mark, name) = if n.events.contains(&kind) {
+            (ui::green("●"), ui::bold(ui::pad(kind.as_str(), width)))
+        } else {
+            (ui::dim("○"), ui::dim(ui::pad(kind.as_str(), width)))
+        };
+        println!("{mark} {name}  {}", kind.about());
+    }
+    println!();
     println!(
         "{}",
         ui::dim(format!(
-            "`slopmax notify test` sends a test notification; [notify] in {whose} changes these."
+            "● sends a notification, ○ only shows in the terminal UI and dashboard. \
+             `slopmax notify test` sends a test; [notify] in {whose} changes these."
         ))
     );
     Ok(())

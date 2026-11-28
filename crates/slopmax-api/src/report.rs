@@ -392,6 +392,13 @@ pub struct Notice {
     pub kind: NoticeKind,
     /// The same for the same occasion, so a notice is told once.
     pub key: String,
+    /// A headline for a notification: `Claude pool at 90%`.
+    pub title: String,
+    /// How to color it.
+    pub tone: Tone,
+    /// Whether `[notify] events` names its kind: front ends post it as a
+    /// notification then, and otherwise only show it.
+    pub notify: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -403,6 +410,18 @@ pub struct Notice {
     /// What acting on it is worth, in dollars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worth: Option<f64>,
+    /// The window it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<Span>,
+    /// How much of that window is used, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<f64>,
+    /// For sessions moved: the account they were on (`account` is the one
+    /// they went to), and how many.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

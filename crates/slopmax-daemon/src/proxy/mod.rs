@@ -623,7 +623,7 @@ impl App {
 
     /// The newer release the last lookup found, and how this install takes
     /// it.
-    fn newer_release(&self) -> Option<slopmax_api::report::UpdateView> {
+    pub(crate) fn newer_release(&self) -> Option<slopmax_api::report::UpdateView> {
         let version = self
             .release
             .lock()

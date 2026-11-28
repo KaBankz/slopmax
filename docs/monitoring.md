@@ -55,7 +55,7 @@ Left on the table: $39.74, 20% unused on average, across 16 weekly windows
 
 Move between pages with Tab, the arrow keys, the number keys, or the mouse; `?` lists the keys. On a provider's page, Space turns the selected account on or off, `p` prefers it for new sessions, `c` checks it, and `R` redeems one of its limit resets; Agents connects and disconnects them, Access makes and revokes client keys, and Settings changes the live settings. Whatever can't be taken back asks first. It draws in your terminal's own colors and honors `NO_COLOR`.
 
-Each [notification](#notifications) the proxy tells shows as a toast, and while the terminal doesn't have focus the terminal posts it on the desktop too. It speaks the protocol your terminal knows: OSC 99 in kitty, OSC 777 in Rex, Ghostty, WezTerm, foot, rxvt-unicode and GNOME Terminal and other VTE terminals, and OSC 9 in iTerm2 and terminals it doesn't recognize, which ignore it if they don't take it. In Rex it also keeps a status (OSC 7501) for each provider held up, an error while all its accounts are limited and a sign-in while one needs signing in, so the tab and the Dock show it until it is fixed; Rex notifies of those by itself, so they aren't posted twice. In tmux, `set -g allow-passthrough on` lets the notification out to the terminal, and `set -g focus-events on` keeps it from being posted while you are looking at slopmax. `SLOPMAX_TUI_NOTIFY` names the protocol (`osc9`, `osc777`, `osc99`, or `bell` for the terminal bell) or turns the notifications `off`.
+Each [notice](#notifications) the proxy tells shows as a toast. While the terminal doesn't have focus, the terminal also posts the kinds in `events` as desktop notifications. It speaks the protocol your terminal knows: OSC 99 in kitty, OSC 777 in Rex, Ghostty, WezTerm, foot, rxvt-unicode and GNOME Terminal and other VTE terminals, and OSC 9 in iTerm2 and terminals it doesn't recognize, which ignore it if they don't take it. In Rex it also keeps a status (OSC 7501) for each provider held up, an error while all its accounts are limited and a sign-in while one needs signing in, so the tab and the Dock show it until it is fixed; Rex notifies of those by itself, so they aren't posted twice. In tmux, `set -g allow-passthrough on` lets the notification out to the terminal, and `set -g focus-events on` keeps it from being posted while you are looking at slopmax. `SLOPMAX_TUI_NOTIFY` names the protocol (`osc9`, `osc777`, `osc99`, or `bell` for the terminal bell) or turns the notifications `off`.
 
 ## Dashboard
 
@@ -97,17 +97,32 @@ slopmax answers the three management calls these tools make: `auth-files`, `api-
 
 ## Notifications
 
-A webhook or a command hears when every account of a kind is limited (so requests fail), when it recovers, and when an account needs signing in again. It also hears, once each, about what is worth doing before it is lost:
+slopmax tells you when something needs your attention, or is about to. Every notice shows in the terminal UI and the dashboard. The kinds in `events` are also posted as desktop notifications there, and sent to a webhook or a command if one is set.
 
-- `reset-expiring`: a limit reset lapses within the day, and slopmax won't redeem it by itself (`redeem_expiring_credits` is off);
-- `quota-unused`: a week resets within the day with a quarter or more of it unused, and what that is worth.
+| Kind | Sent when | By default |
+|---|---|---|
+| `exhausted` | every account of a provider is limited or signed out, so its requests fail | yes |
+| `recovered` | that provider's requests are served again | yes |
+| `signed-out` | an account needs `slopmax login` again | yes |
+| `pool-usage` | a provider's pooled window reaches a share in `pool_usage` (75% and 90%) | yes |
+| `running-low` | an account's window reaches a share in `account_usage` (90%): it is about to run dry | yes |
+| `switched` | sessions move to another account because theirs couldn't serve them, with why | yes |
+| `reset-expiring` | a limit reset lapses within the day, and slopmax won't redeem it by itself (`redeem_expiring_credits` is off) | yes |
+| `quota-unused` | a week resets within the day with a quarter or more of it unused, and what that is worth | yes |
+| `update` | a newer slopmax is out, once each version | yes |
+| `limited`, `available` | each account hits a limit or comes back | no |
 
-The terminal UI and the dashboard post every notice, whether or not a webhook or command is set, and `events` doesn't apply to them. Add `limited` and `available` to `events` for the webhook and command to hear about each account too. `slopmax status` and the dashboard list the current nudges.
+Each share is told once as a window climbs past it. A window has to fall well below a share (5 points) before crossing it again counts, so a reading that wavers around 90% isn't told twice. A provider with one working account is told about through its pool alone. Sessions moved in the same half minute are told together: "2 Claude sessions moved from work@example.com to home@example.com: work@example.com hit a usage limit and is back in 1h02m (14:00)."
 
 ```toml
 [notify]
-webhook = "https://hooks.slack.com/services/…"     # JSON with "text" and "content" for Slack and Discord
-command = 'notify-send slopmax "$SLOPMAX_MESSAGE"'  # also gets SLOPMAX_EVENT, _PROVIDER, _ACCOUNT, _UNTIL
+webhook = "https://hooks.slack.com/services/…"            # JSON with "text" and "content" for Slack and Discord
+command = 'notify-send "$SLOPMAX_TITLE" "$SLOPMAX_MESSAGE"'
+events = ["exhausted", "recovered", "signed-out", "pool-usage", "switched"]  # leave out for the defaults
+pool_usage = [50, 75, 90]   # [] turns pool-usage off
+account_usage = [80, 95]
 ```
 
-`slopmax notify` shows where notifications go and which events send one; `slopmax notify test` sends a test.
+A webhook gets the notice as JSON: `event`, `title`, `message`, `at`, and as they apply `provider`, `account`, `until`, `span`, `used`, `from`, `sessions` and `worth`. A command gets the same in `SLOPMAX_EVENT`, `SLOPMAX_TITLE`, `SLOPMAX_MESSAGE`, `SLOPMAX_PROVIDER`, `SLOPMAX_ACCOUNT`, `SLOPMAX_UNTIL`, `SLOPMAX_SPAN`, `SLOPMAX_USED`, `SLOPMAX_FROM` and `SLOPMAX_SESSIONS`.
+
+`slopmax notify` lists every kind, marks the ones sent, and shows the shares; `slopmax notify test` sends a test. `slopmax status` and the dashboard list the current nudges.
