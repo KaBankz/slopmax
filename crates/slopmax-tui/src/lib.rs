@@ -15,6 +15,7 @@ mod data;
 mod format;
 mod fx;
 mod notify;
+mod status;
 mod terminal;
 mod theme;
 mod ui;
@@ -162,6 +163,14 @@ async fn event_loop(
             () = &mut terminated => break Ok(()),
         };
         run(cmds, &mut *screen, &mut notifier);
+        // What holds slopmax up, for a terminal that keeps it on show; a
+        // limit that has run out ends it without a new report.
+        if notifier.takes_status() {
+            let records = status::records(app.data.report.as_ref(), &Now::local());
+            if let Some(sequence) = notifier.status(&records) {
+                screen.send(&sequence);
+            }
+        }
         if app.quit {
             break Ok(());
         }
@@ -173,6 +182,10 @@ async fn event_loop(
         }
     };
     follower.abort();
+    // The terminal keeps an `error` past the program, so it is cleared.
+    if let Some(sequence) = notifier.status(&[]) {
+        screen.send(&sequence);
+    }
     result
 }
 

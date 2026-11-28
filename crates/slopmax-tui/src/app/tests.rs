@@ -894,6 +894,7 @@ fn a_notice_is_toasted_and_posted_through_the_terminal() {
     assert_eq!(
         cmds,
         [Cmd::Notify(Notification {
+            kind: NoticeKind::Exhausted,
             title: "Every account is limited".into(),
             body: "Every Claude account is limited; run slopmax status.".into(),
         })]
