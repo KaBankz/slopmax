@@ -64,7 +64,7 @@ Around the screen:
 - The window title names slopmax and what holds it up (`slopmax · Claude limited`), and the shell's title comes back on quitting.
 - In Ghostty 1.2 and later, iTerm2 3.6.6 and later, kitty 0.47 and later, Windows Terminal and ConEmu, the progress indicator (OSC 9;4) turns red while a provider's requests fail and shows paused while an account waits to be signed in.
 - The pointer turns into a hand over what can be clicked (OSC 22).
-- Where the terminal shows images with the kitty graphics protocol (Rex, Ghostty, kitty, WezTerm and others), the sidebar shows slopmax's mark.
+- Where the terminal shows images with the kitty graphics protocol (Rex, Ghostty and kitty), the sidebar shows slopmax's mark.
 - When the terminal comes back into focus, its colors are read again, so a switch between light and dark shows at once.
 
 Rex can bring the terminal UI back after it restarts (the Program Resume Protocol, OSC 7577): slopmax tells it how, and Rex resumes it once a trust rule names it, in `~/.config/rex/init.lua`:

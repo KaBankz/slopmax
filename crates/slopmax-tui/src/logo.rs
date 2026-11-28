@@ -1,5 +1,6 @@
 //! slopmax's mark in the sidebar, drawn with the kitty graphics protocol
-//! where the terminal speaks it (Rex, Ghostty, kitty, WezTerm and others).
+//! where the terminal is known to draw its Unicode placeholders (Rex,
+//! Ghostty, kitty).
 //!
 //! The image is sent once, with a virtual placement, and shown through
 //! Unicode placeholders: cells holding U+10EEEE, with combining marks for
