@@ -21,6 +21,7 @@ use slopmax_common::time::SignedDuration;
 use crate::attention::{Attention, Remedy, attention};
 use crate::data::{Action, Data, Fetched, Link, Msg, Outcome, What, range_index};
 use crate::format::{Now, agent_title};
+use crate::notify::Notification;
 
 /// A page of the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,8 @@ pub enum Cmd {
     Act(Action),
     /// Text for the terminal to put on the clipboard (OSC 52).
     Copy(String),
+    /// A notification for the terminal to post on the desktop.
+    Notify(Notification),
 }
 
 /// A dialog over the page.
@@ -435,7 +438,9 @@ impl App {
                         NoticeKind::Available | NoticeKind::Recovered => Tone::Good,
                         _ => Tone::Warn,
                     };
+                    let posted = Notification::of(notice.kind, &notice.message);
                     self.toast(notice.message, tone);
+                    return vec![Cmd::Notify(posted)];
                 }
                 Event::Hello { .. } | Event::Login { .. } | Event::Ping {} => {}
             },

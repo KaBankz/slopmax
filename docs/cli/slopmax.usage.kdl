@@ -14,6 +14,8 @@ Environment:
     SLOPMAX_HUB_KEY          A hub's key for `setup --hub`, when --hub-key isn't given
     SLOPMAX_LOG              The log level: error, warn, info, debug, or off
     SLOPMAX_NO_UPDATE_CHECK  1 never looks for a newer release
+    SLOPMAX_TUI_NOTIFY       How the terminal UI posts notifications: osc9, osc777,
+                             osc99, bell, or off (default: picked for the terminal)
     NO_COLOR                 Print without color
 
 Docs: https://github.com/KaBankz/slopmax#readme
