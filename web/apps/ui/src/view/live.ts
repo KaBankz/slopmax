@@ -186,11 +186,23 @@ export const anyWired = (agents: ReadonlyArray<AgentWiring>): boolean => agents.
 /** How many notices a browser remembers having shown. */
 export const toldSize = 200
 
-/** What names a notice for telling it once: its kind, account and moment, and for a share of a window crossed, which window and share. */
+/**
+ * What names a notice for telling it once: its kind, account and moment. A share of a window crossed adds which
+ * window and share, an update its version (in its title), and sessions switched, which happen anew each time, when.
+ */
 export const toldId = (notice: Notice): string => {
   const id = `${notice.kind}|${notice.account ?? ""}|${notice.until === undefined ? "" : DateTime.formatIso(notice.until)}`
-  const shared = notice.kind === "pool-usage" || notice.kind === "running-low"
-  return shared ? `${id}|${notice.span ?? ""}|${notice.title ?? ""}` : id
+  switch (notice.kind) {
+    case "pool-usage":
+    case "running-low":
+      return `${id}|${notice.span ?? ""}|${notice.title ?? ""}`
+    case "update":
+      return `${id}|${notice.title ?? ""}`
+    case "switched":
+      return `${id}|${DateTime.formatIso(notice.at)}`
+    default:
+      return id
+  }
 }
 
 /** The notices not yet told, and the told list with them added (newest kept). */

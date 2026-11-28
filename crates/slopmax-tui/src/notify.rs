@@ -54,12 +54,17 @@ pub struct Notification {
 }
 
 impl Notification {
-    /// A daemon notice as a notification, under its own title, with the
-    /// backticks around commands dropped.
+    /// A daemon notice as a notification, under its own title (a proxy
+    /// older than titles sends none), with the backticks around commands
+    /// dropped.
     pub fn of(notice: &Notice) -> Self {
+        let title = match notice.title.as_str() {
+            "" => "slopmax",
+            title => title,
+        };
         Self {
             kind: notice.kind,
-            title: notice.title.clone(),
+            title: title.to_owned(),
             body: notice.message.replace('`', ""),
         }
     }
@@ -471,5 +476,16 @@ mod tests {
         let n = Notification::of(&notice);
         assert_eq!(n.title, "Limit reset on a expiring");
         assert_eq!(n.body, "Redeem it with slopmax account redeem a.");
+        // From a hub older than titles, tones and the notify mark: posted,
+        // under slopmax's name.
+        let old: Notice = serde_json::from_value(serde_json::json!({
+            "kind": "exhausted",
+            "key": "k",
+            "message": "Every Claude account is limited.",
+            "at": "2026-11-01T09:30:00Z",
+        }))
+        .unwrap();
+        assert!(old.notify);
+        assert_eq!(Notification::of(&old).title, "slopmax");
     }
 }

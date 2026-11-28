@@ -67,6 +67,20 @@ const notice = (key: string, until?: string) =>
     ...(until === undefined ? {} : { until: DateTime.makeUnsafe(until) }),
   })
 
+const update = (version: string) =>
+  new Notice({ kind: "update", key: `u${version}`, title: `slopmax ${version} is out`, message: "m", at: now })
+const switched = (when: string) =>
+  new Notice({
+    kind: "switched",
+    key: "s",
+    account: "b",
+    title: "Claude switched to b",
+    message: "m",
+    at: DateTime.makeUnsafe(when),
+  })
+const pool = (share: number) =>
+  new Notice({ kind: "pool-usage", key: "p", title: `Claude pool at ${share}%`, span: "5h", message: "m", at: now })
+
 describe("sign-in", () => {
   test("progress moves the step along, and notes gather", () => {
     let signIn = startSignIn("codex")
@@ -189,6 +203,16 @@ describe("notices a browser has shown", () => {
     expect(again.fresh.map((n) => n.key)).toEqual(["c"])
     const many = Array.from({ length: toldSize + 10 }, (_, i) => `x|${i}|`)
     expect(tell(many, [notice("d")]).told.length).toBe(toldSize)
+  })
+
+  test("each update version, each switch, and each share of a window is its own notice", () => {
+    const first = tell([], [update("0.21.0"), switched("2026-11-01T10:00:00Z"), pool(75)])
+    const later = tell(first.told, [update("0.22.0"), switched("2026-11-01T12:00:00Z"), pool(90), update("0.21.0")])
+    expect(later.fresh.map((n) => n.title)).toEqual([
+      "slopmax 0.22.0 is out",
+      "Claude switched to b",
+      "Claude pool at 90%",
+    ])
   })
 })
 

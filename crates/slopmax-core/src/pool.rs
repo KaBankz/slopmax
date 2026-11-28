@@ -650,6 +650,9 @@ impl Pool {
         // Whether the session's account could take it, had affinity kept
         // it there: a move off one that could is placement, not news.
         let mut bound_ready = false;
+        // Why it couldn't, when it couldn't; none found means it isn't
+        // among the accounts the request may use.
+        let mut bound_why = None;
         let mut ready: SmallVec<[&Arc<Account>; 8]> = SmallVec::new();
         let mut soonest: Option<Timestamp> = None;
         let (mut kept, mut pin) = (None, None);
@@ -661,10 +664,20 @@ impl Pool {
         });
         for account in accounts {
             usable = true;
-            let blocked = match inner.states.get(&account.id) {
+            let state = inner.states.get(&account.id);
+            let blocked = match state {
                 Some(state) => state.blocked(req.model, now),
                 None => Ok(()),
             };
+            if bound == Some(account.id.as_str()) {
+                bound_why = Some(match blocked {
+                    Err(until) if state.is_some_and(|s| s.limited_until(now).is_some()) => {
+                        crate::notify::Why::Limited(until)
+                    }
+                    Err(until) => crate::notify::Why::HeldBack(until),
+                    Ok(()) => crate::notify::Why::Failed(state.and_then(|s| s.last_error.clone())),
+                });
+            }
             match blocked {
                 Ok(()) if !req.exclude.iter().any(|t| t.id == account.id) => {
                     bound_ready |= bound == Some(account.id.as_str());
@@ -726,6 +739,7 @@ impl Pool {
                 provider: req.provider,
                 from: from.clone(),
                 to: account.id.clone(),
+                why: bound_why.unwrap_or(crate::notify::Why::Unusable),
             });
         }
         if !req.housekeeping {
@@ -1633,6 +1647,7 @@ mod tests {
             provider: ProviderId::Claude,
             from: a.id.clone(),
             to: b.id.clone(),
+            why: crate::notify::Why::Limited(ts(5000)),
         };
         assert_eq!(fill.take_moves(), [moved.clone(), moved]);
         assert_eq!(fill.take_moves(), []);
