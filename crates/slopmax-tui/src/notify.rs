@@ -204,9 +204,14 @@ impl Notifier {
         }
         // A provider serving again ends its record as `done`, which the
         // terminal keeps until it is seen. Not held, so nothing clears it.
+        // An account still to sign in there, held already, stays told.
         if self.status
             && n.kind == NoticeKind::Recovered
             && let Some(provider) = n.provider
+            && self
+                .records
+                .get(&status::id(provider))
+                .is_none_or(|held| held.starts_with("\x1b]7501;state=error"))
         {
             let (id, done) = status::done(provider, &n.body);
             if let Some(ended) = self.records.remove(&id) {
@@ -651,6 +656,15 @@ mod tests {
             rex.status(std::slice::from_ref(&sign_in)).unwrap(),
             sign_in.sequence()
         );
+        // The limit ran out before the notice came, and an account to sign
+        // in is held there already: the notice leaves it be.
+        let held = rex.status(std::slice::from_ref(&sign_in));
+        assert_eq!(held, None);
+        rex.status(&[]).unwrap();
+        rex.status(std::slice::from_ref(&claude)).unwrap();
+        rex.status(std::slice::from_ref(&sign_in)).unwrap();
+        assert!(!rex.sequence(&back).unwrap().contains("7501"));
+        assert_eq!(rex.status(std::slice::from_ref(&sign_in)), None);
         rex.status(std::slice::from_ref(&claude)).unwrap();
         // While the terminal has focus, the toast says it and the record
         // is just cleared.
