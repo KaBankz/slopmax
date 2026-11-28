@@ -670,12 +670,15 @@ impl Pool {
                 None => Ok(()),
             };
             if bound == Some(account.id.as_str()) {
-                bound_why = Some(match blocked {
-                    Err(until) if state.is_some_and(|s| s.limited_until(now).is_some()) => {
-                        crate::notify::Why::Limited(until)
+                // A quota block says when its quota is back, though a
+                // longer hold may keep the account out past it.
+                let quota = state.and_then(|s| s.limited_until(now));
+                bound_why = Some(match (blocked, quota) {
+                    (Err(_), Some(at)) => crate::notify::Why::Limited(at),
+                    (Err(until), None) => crate::notify::Why::HeldBack(until),
+                    (Ok(()), _) => {
+                        crate::notify::Why::Failed(state.and_then(|s| s.last_error.clone()))
                     }
-                    Err(until) => crate::notify::Why::HeldBack(until),
-                    Ok(()) => crate::notify::Why::Failed(state.and_then(|s| s.last_error.clone())),
                 });
             }
             match blocked {

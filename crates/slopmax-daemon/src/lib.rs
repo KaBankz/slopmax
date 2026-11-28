@@ -895,9 +895,10 @@ impl Watch {
             if app.api_events.receiver_count() > 0 {
                 // Names the occasion: a pool's 90% is another than its 75%.
                 let key = format!(
-                    "{}:{}:{}:{}:{}",
+                    "{}:{}:{}:{}:{}:{}",
                     event.event.as_str(),
                     event.account.as_deref().unwrap_or("-"),
+                    event.from.as_deref().unwrap_or("-"),
                     event.span.as_deref().unwrap_or("-"),
                     event.until.map_or(0, |at| at.as_second()),
                     event.title,
