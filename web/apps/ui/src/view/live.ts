@@ -188,7 +188,8 @@ export const toldSize = 200
 
 /**
  * What names a notice for telling it once: its kind, account and moment. A share of a window crossed adds which
- * window and share, an update its version (in its title), and sessions switched, which happen anew each time, when.
+ * window and share, an update its version (in its title), and sessions switched, which happen anew each time, from
+ * where and when.
  */
 export const toldId = (notice: Notice): string => {
   const id = `${notice.kind}|${notice.account ?? ""}|${notice.until === undefined ? "" : DateTime.formatIso(notice.until)}`
@@ -199,7 +200,7 @@ export const toldId = (notice: Notice): string => {
     case "update":
       return `${id}|${notice.title ?? ""}`
     case "switched":
-      return `${id}|${DateTime.formatIso(notice.at)}`
+      return `${id}|${notice.from ?? ""}|${DateTime.formatIso(notice.at)}`
     default:
       return id
   }

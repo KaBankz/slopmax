@@ -69,11 +69,12 @@ const notice = (key: string, until?: string) =>
 
 const update = (version: string) =>
   new Notice({ kind: "update", key: `u${version}`, title: `slopmax ${version} is out`, message: "m", at: now })
-const switched = (when: string) =>
+const switched = (when: string, from = "a") =>
   new Notice({
     kind: "switched",
     key: "s",
     account: "b",
+    from,
     title: "Claude switched to b",
     message: "m",
     at: DateTime.makeUnsafe(when),
@@ -207,10 +208,18 @@ describe("notices a browser has shown", () => {
 
   test("each update version, each switch, and each share of a window is its own notice", () => {
     const first = tell([], [update("0.21.0"), switched("2026-11-01T10:00:00Z"), pool(75)])
-    const later = tell(first.told, [update("0.22.0"), switched("2026-11-01T12:00:00Z"), pool(90), update("0.21.0")])
-    expect(later.fresh.map((n) => n.title)).toEqual([
+    const later = tell(first.told, [
+      update("0.22.0"),
+      switched("2026-11-01T12:00:00Z"),
+      // In the same step, from another account.
+      switched("2026-11-01T12:00:00Z", "c"),
+      pool(90),
+      update("0.21.0"),
+    ])
+    expect(later.fresh.map((n) => `${n.title} ${n.from ?? ""}`.trim())).toEqual([
       "slopmax 0.22.0 is out",
-      "Claude switched to b",
+      "Claude switched to b a",
+      "Claude switched to b c",
       "Claude pool at 90%",
     ])
   })
