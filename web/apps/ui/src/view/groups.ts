@@ -61,6 +61,8 @@ export interface Share {
   readonly tone: Tone
   /** Not serving: turned off, or its sign-in failed. */
   readonly idle: boolean
+  /** Its plan has the window. One without (Claude's Ultra has no 5-hour window) has no part in the pool's. */
+  readonly held: boolean
 }
 
 /** One usage window across a provider's accounts. */
@@ -444,6 +446,7 @@ export const groups = (report: Report, now: DateTime.Utc, zone: DateTime.TimeZon
               fraction: Math.min(1, Math.max(0, used / 100)),
               tone: toneOfUse(used),
               idle: !serving(account),
+              held: own !== undefined,
             }
           }),
         },

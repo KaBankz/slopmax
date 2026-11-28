@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Condition, LimitReset, Note, PoolView, Report, Window } from "@slopmax/client"
+import { Condition, LimitReset, Note, PoolView, PoolWindow, Report, Window } from "@slopmax/client"
 import { DateTime } from "effect"
 import {
   across,
@@ -142,6 +142,37 @@ describe("groups", () => {
     expect(codex?.overview[0]?.shares.map((share) => share.idle)).toEqual([false, true])
     expect(across(claude ?? assert())).toBe("Across 3 accounts, weighted by plan")
     expect(across(codex ?? assert())).toBe("Across 1 of 2 accounts, averaged; the rest are out of service")
+  })
+
+  test("mark a plan without the window as having no part in it, not as room", () => {
+    const pooled = new Report({
+      ...report,
+      accounts: [
+        account({ id: "claude-1", provider: "claude", name: "ultra", windows: [Window.of("7d", 100)] }),
+        account({
+          id: "claude-2",
+          provider: "claude",
+          name: "team",
+          windows: [Window.of("5h", 62), Window.of("7d", 27)],
+        }),
+      ],
+      pools: [
+        new PoolView({
+          provider: "claude",
+          accounts: 2,
+          windows: [
+            new PoolWindow({ span: "5h", used: 62, weighted: false }),
+            new PoolWindow({ span: "7d", used: 63.5, weighted: false }),
+          ],
+          scoped: [],
+          shares: {},
+        }),
+      ],
+    })
+    const [hours, week] = groups(pooled, now, zone)[0]?.overview ?? []
+    expect(hours?.gauge.percent).toBe("62%")
+    expect(hours?.shares.map((share) => share.held)).toEqual([false, true])
+    expect(week?.shares.map((share) => share.held)).toEqual([true, true])
   })
 
   test("read plans in title case, keys per token, and name the tool a followed login comes from", () => {

@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- A pool's window counts only the accounts that have it. An account whose plan has no 5-hour limit (Claude's Ultra, ChatGPT's Pro) no longer counts as unused 5 hours, so beside an account 62% into its 5 hours the pool's 5 hours read 62%, not 31%. The `pool-usage` notice, the forecast and the T3 Code reset times follow suit. In the terminal UI and the dashboard, that account's part of the bar shows `n/a` instead of an empty bar.
+
 ## [0.21.0] - 2026-11-28
 
 ### Added

@@ -229,30 +229,34 @@ pub fn usage_bar(theme: &Theme, used: f64, width: u16, faded: bool) -> Vec<Span<
 pub struct Segment {
     /// Its share of the pool.
     pub weight: f64,
-    pub used: f64,
+    /// How far it is used; `None` when its plan has no such window, so it
+    /// has no part in the pool's.
+    pub used: Option<f64>,
     /// Not serving: turned off or signed out.
     pub idle: bool,
 }
 
 /// A pool's bar: one segment per account, as wide as its share and filled
-/// as far as it is used, a column apart.
+/// as far as it is used, a column apart. An account without the window
+/// keeps its place, marked `n/a`, so the accounts line up from window to
+/// window.
 pub fn segmented_bar(theme: &Theme, segments: &[Segment], width: u16) -> Vec<Span<'static>> {
     if segments.len() <= 1 {
-        let used = segments.first().map_or(0.0, |s| s.used);
+        let used = segments.first().and_then(|s| s.used).unwrap_or(0.0);
         return usage_bar(theme, used, width, false);
     }
     // Too many to give each a column and a gap: one bar, filled as far as
     // the pool is used.
     if segments.len() * 2 > usize::from(width) {
-        let weight: f64 = segments.iter().map(|s| s.weight.max(0.0)).sum();
+        let held: Vec<(f64, f64)> = segments
+            .iter()
+            .filter_map(|s| Some((s.weight.max(0.0), s.used?)))
+            .collect();
+        let weight: f64 = held.iter().map(|h| h.0).sum();
         let used = if weight > 0.0 {
-            segments
-                .iter()
-                .map(|s| s.weight.max(0.0) * s.used)
-                .sum::<f64>()
-                / weight
+            held.iter().map(|(w, u)| w * u).sum::<f64>() / weight
         } else {
-            segments.iter().map(|s| s.used).sum::<f64>() / segments.len() as f64
+            held.iter().map(|h| h.1).sum::<f64>() / held.len().max(1) as f64
         };
         return usage_bar(theme, used, width, false);
     }
@@ -279,16 +283,28 @@ pub fn segmented_bar(theme: &Theme, segments: &[Segment], width: u16) -> Vec<Spa
             (share.round().max(1.0) as u16).min(budget.max(1))
         };
         given += w;
-        if segment.idle {
-            spans.push(Span::styled("┄".repeat(w as usize), theme.track()));
-        } else {
-            spans.extend(usage_bar(theme, segment.used, w, false));
+        match segment.used {
+            None => spans.push(Span::styled(not_held(w as usize), theme.muted())),
+            Some(_) if segment.idle => {
+                spans.push(Span::styled("┄".repeat(w as usize), theme.track()));
+            }
+            Some(used) => spans.extend(usage_bar(theme, used, w, false)),
         }
         if !last {
             spans.push(Span::raw(" "));
         }
     }
     spans
+}
+
+/// A segment `width` columns wide whose account has no such window:
+/// `n/a` in its middle, where it fits.
+fn not_held(width: usize) -> String {
+    if width < 3 {
+        return " ".repeat(width);
+    }
+    let left = (width - 3) / 2;
+    format!("{}n/a{}", " ".repeat(left), " ".repeat(width - 3 - left))
 }
 
 const EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -742,12 +758,12 @@ mod tests {
         let segments = [
             Segment {
                 weight: 3.0,
-                used: 100.0,
+                used: Some(100.0),
                 idle: false,
             },
             Segment {
                 weight: 1.0,
-                used: 0.0,
+                used: Some(0.0),
                 idle: false,
             },
         ];
@@ -755,16 +771,39 @@ mod tests {
         let off = [
             Segment {
                 weight: 1.0,
-                used: 50.0,
+                used: Some(50.0),
                 idle: false,
             },
             Segment {
                 weight: 1.0,
-                used: 0.0,
+                used: Some(0.0),
                 idle: true,
             },
         ];
         assert_eq!(text(&segmented_bar(&theme, &off, 9)), "━━── ┄┄┄┄");
+        // A plan without the window keeps its place, marked as such, and
+        // the one beside it shows its own use, not the pool's.
+        let weekly_only = [
+            Segment {
+                weight: 1.0,
+                used: None,
+                idle: false,
+            },
+            Segment {
+                weight: 1.0,
+                used: Some(50.0),
+                idle: false,
+            },
+        ];
+        assert_eq!(
+            text(&segmented_bar(&theme, &weekly_only, 13)),
+            " n/a   ━━━───"
+        );
+        // Merged into one bar, it is left out of the mean.
+        assert_eq!(
+            text(&segmented_bar(&theme, &weekly_only, 3)),
+            text(&usage_bar(&theme, 50.0, 3, false))
+        );
     }
 
     #[test]
@@ -775,7 +814,7 @@ mod tests {
                 .iter()
                 .map(|weight| Segment {
                     weight: *weight,
-                    used: 50.0,
+                    used: Some(50.0),
                     idle: false,
                 })
                 .collect();

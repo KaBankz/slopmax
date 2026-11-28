@@ -9,7 +9,7 @@ expression: screen
 "  Overview           1                                                                                               ┃  "
 "                           5-hour          ━╸────────── ━━━━━━━━━━━━━━━━━━━────  59%   resets in 2h30m · 12:00       ┃  "
 "▌   Claude        ●        Weekly          ━━━╸──────── ━━━━━━━━━━━────────────  41%   resets in 2h30m · 12:00       ┃  "
-"    ChatGPT       ●        Weekly · Fable  ──────────── ━━━━━━━━━━━━━━╸────────  64%   resets in 2h30m · 12:00       ┃  "
+"    ChatGPT       ●        Weekly · Fable      n/a      ━━━━━━━━━━━━━━╸────────  64%   resets in 2h30m · 12:00       ┃  "
 "    Anthropic API          Across 2 accounts, weighted by plan                                                       ┃  "
 "    Compatible API         → New sessions go to Spare · the only account ready                                       ┃  "
 "  Usage              2                                                                                               ┃  "
