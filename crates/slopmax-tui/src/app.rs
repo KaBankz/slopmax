@@ -196,6 +196,9 @@ pub struct App {
     pub day: Option<i64>,
     /// The time keys act at, fixed in tests; the system's otherwise.
     pub frozen: Option<Instant>,
+    /// Whether the sidebar shows slopmax's mark as an image (kitty
+    /// graphics), which the terminal was sent.
+    pub logo: bool,
 }
 
 impl App {
@@ -225,6 +228,7 @@ impl App {
             making_key: false,
             day: None,
             frozen: None,
+            logo: false,
         }
     }
 
@@ -1223,6 +1227,12 @@ impl App {
                 vec![Cmd::Act(Action::MakeKey(value.to_owned()))]
             }
         }
+    }
+
+    /// Whether a click at `at` would do something, so the pointer shows a
+    /// hand there: not with help or a dialog up, which take any click.
+    pub fn clickable(&self, at: Position) -> bool {
+        !self.help && self.modal.is_none() && self.hits.iter().any(|(rect, _)| rect.contains(at))
     }
 
     /// What the mouse does: a click opens a page or selects a row, and the

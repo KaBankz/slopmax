@@ -574,7 +574,10 @@ async fn notify_show(config: &Config, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `slopmax notify test`.
+/// `slopmax notify test`: through the proxy when it runs, which shows it in
+/// the terminal UI and the dashboard (and posts it on the desktop from
+/// there) as well as sending it to the webhook or command; straight to
+/// those otherwise.
 async fn notify_test(config: &Config) -> Result<()> {
     if config.hub.is_some() {
         if let Some(client) = daemon(config).await? {
@@ -583,9 +586,15 @@ async fn notify_test(config: &Config) -> Result<()> {
         println!("The hub sent a test notification.");
         return Ok(());
     }
+    if let Some(client) = daemon(config).await? {
+        client.notify_test().await?;
+        println!("Sent a test notification.");
+        return Ok(());
+    }
     if !config.notify.is_enabled() {
         bail!(
-            "notifications are off; set a webhook or command under [notify] in {}",
+            "notifications are off: start slopmax for the terminal UI and the dashboard, or set a \
+             webhook or command under [notify] in {}",
             home().config().display()
         );
     }

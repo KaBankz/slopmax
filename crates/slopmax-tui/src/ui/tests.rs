@@ -639,3 +639,40 @@ fn nothing_panics_at_the_smallest_sizes_with_or_without_data() {
         }
     }
 }
+
+#[test]
+fn the_sidebar_shows_the_mark_as_an_image_where_the_terminal_can() {
+    let mut app = app(Page::Overview);
+    app.logo = true;
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    terminal
+        .draw(|frame| draw(frame, &mut app, &Theme::plain(), &now(), None))
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    // Four by two placeholder cells where the diamond was, the name and
+    // place beside them.
+    for (x, y) in [(2, 1), (5, 1), (2, 2), (5, 2)] {
+        assert!(buf[(x, y)].symbol().starts_with('\u{10EEEE}'), "{x},{y}");
+    }
+    let row = |y: u16| (0..24).map(|x| buf[(x, y)].symbol()).collect::<String>();
+    assert!(row(1).ends_with(" slopmax          "), "{:?}", row(1));
+    assert!(row(2).contains("this machine"));
+    assert!(!row(1).contains('◆'));
+}
+
+#[test]
+fn only_what_can_be_clicked_gets_a_hand() {
+    let mut app = app(Page::Overview);
+    render(&mut app, 120, 36);
+    let (page, _) = app
+        .hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, Hit::Page(_)))
+        .copied()
+        .unwrap();
+    let on = ratatui::layout::Position::new(page.x + 1, page.y);
+    assert!(app.clickable(on));
+    assert!(!app.clickable(ratatui::layout::Position::new(119, 35)));
+    app.help = true;
+    assert!(!app.clickable(on));
+}

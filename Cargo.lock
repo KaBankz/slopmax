@@ -1914,6 +1914,8 @@ dependencies = [
  "futures-core",
  "insta",
  "ratatui",
+ "ring",
+ "rustix",
  "serde",
  "serde_json",
  "signal-hook",
@@ -1921,6 +1923,7 @@ dependencies = [
  "slopmax-common",
  "tachyonfx",
  "terminal-colorsaurus",
+ "terminal-trx",
  "tokio",
 ]
 

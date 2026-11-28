@@ -11,10 +11,14 @@
 
 mod app;
 mod attention;
+mod caps;
+mod chrome;
 mod data;
 mod format;
 mod fx;
+mod logo;
 mod notify;
+mod resume;
 mod status;
 mod terminal;
 mod theme;
@@ -26,14 +30,18 @@ use std::time::{Duration, Instant as Clock};
 
 use crossterm::event::{Event as Input, EventStream, MouseEventKind};
 use futures_core::Stream;
+use ratatui::layout::Position;
 use slopmax_client::Client;
 use tokio::sync::mpsc;
 
 use crate::app::{App, Cmd, Modal};
+use crate::caps::Caps;
+use crate::chrome::Chrome;
 use crate::data::{Msg, act, fetch, follow};
 use crate::format::Now;
 use crate::fx::Effects;
 use crate::notify::Notifier;
+use crate::resume::Resume;
 use crate::terminal::Screen;
 use crate::theme::Theme;
 
@@ -47,20 +55,29 @@ pub struct Options {
 /// Runs the terminal UI until it is quit, reading `client`'s daemon. The
 /// terminal is given back however it ends.
 pub async fn run(client: Client, options: Options) -> anyhow::Result<()> {
-    // Asked before raw mode, as the question and answer pass through the
+    // Asked before raw mode, as the questions and answers pass through the
     // terminal.
     let theme = Theme::detect();
-    let mut screen = Screen::take()?;
-    let result = event_loop(&mut screen, client, options, &theme).await;
+    let caps = Caps::probe();
+    // The logo's placeholders are told apart by their color.
+    let logo = caps.graphics && theme.color;
+    let mut screen = Screen::take(logo)?;
+    let result = event_loop(&mut screen, client, options, theme, &caps, logo).await;
     drop(screen);
     result
 }
+
+/// How long after the theme was read it may be read again: focus can come
+/// and go quickly, as with focus following the mouse.
+const REREAD: Duration = Duration::from_secs(2);
 
 async fn event_loop(
     screen: &mut Screen,
     client: Client,
     options: Options,
-    theme: &Theme,
+    mut theme: Theme,
+    caps: &Caps,
+    logo: bool,
 ) -> anyhow::Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
     let follower = tokio::spawn(follow(client.clone(), tx.clone()));
@@ -68,8 +85,18 @@ async fn event_loop(
     let mut clock = tokio::time::interval(Duration::from_secs(1));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut app = App::new(options.hub);
+    app.logo = logo;
     let mut fx = Effects::default();
-    let mut notifier = Notifier::detect();
+    let mut notifier = Notifier::detect(caps);
+    let mut chrome = Chrome::detect(caps, notifier.takes_status());
+    // Where the terminal can bring the terminal UI back after a restart,
+    // it is told how.
+    let resume = Resume::detect();
+    let pid = std::process::id();
+    if let Some(resume) = &resume {
+        screen.send(&resume.report(pid, resume::now()));
+    }
+    let mut read_theme = Clock::now();
     let run = |cmds: Vec<Cmd>, screen: &mut Screen, notifier: &mut Notifier| {
         for cmd in cmds {
             match cmd {
@@ -103,10 +130,13 @@ async fn event_loop(
         if let Err(e) = screen.mouse(!secret) {
             break Err(e.into());
         }
+        if secret && let Some(sequence) = chrome.pointer(false) {
+            screen.send(&sequence);
+        }
         if changed {
             fx.frame();
             let now = Now::local();
-            let drawn = screen.draw(|frame| ui::draw(frame, &mut app, theme, &now, Some(&mut fx)));
+            let drawn = screen.draw(|frame| ui::draw(frame, &mut app, &theme, &now, Some(&mut fx)));
             if let Err(e) = drawn {
                 break Err(e.into());
             }
@@ -121,11 +151,17 @@ async fn event_loop(
                 None => std::future::pending::<()>().await,
             }
         };
+        let mut regained = false;
         let cmds = tokio::select! {
             event = poll_fn(|cx| Pin::new(&mut input).poll_next(cx)) => match event {
                 Some(Ok(Input::Key(key))) => app.key(key),
-                // Moving the mouse changes nothing on screen.
+                // Moving the mouse changes nothing on screen, only the
+                // pointer: a hand over what can be clicked.
                 Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
+                    let hand = !secret && app.clickable(Position::new(mouse.column, mouse.row));
+                    if let Some(sequence) = chrome.pointer(hand) {
+                        screen.send(&sequence);
+                    }
                     changed = false;
                     Vec::new()
                 }
@@ -134,6 +170,7 @@ async fn event_loop(
                 // looked away from; the screen doesn't change.
                 Some(Ok(Input::FocusGained)) => {
                     notifier.focus(true);
+                    regained = true;
                     changed = false;
                     Vec::new()
                 }
@@ -163,15 +200,44 @@ async fn event_loop(
             () = &mut terminated => break Ok(()),
         };
         run(cmds, &mut *screen, &mut notifier);
-        // What holds slopmax up, for a terminal that keeps it on show; a
-        // limit that has run out ends it without a new report.
-        if notifier.takes_status() {
-            let records = status::records(app.data.report.as_ref(), &Now::local());
-            if let Some(sequence) = notifier.status(&records) {
-                screen.send(&sequence);
+        // What holds slopmax up, for a terminal that keeps it on show, and
+        // in the title and progress indicator; a limit that has run out
+        // ends it without a new report.
+        let records = status::records(app.data.report.as_ref(), &Now::local());
+        let mut out = notifier.status(&records).unwrap_or_default();
+        out.push_str(
+            &chrome
+                .update(&records, app.hub.as_deref())
+                .unwrap_or_default(),
+        );
+        if !out.is_empty() {
+            screen.send(&out);
+        }
+        // However the screen is given back, the terminal keeps an `error`
+        // record past the program, so what was set is put back then.
+        terminal::farewell(notifier.farewell() + &chrome.farewell());
+        // The terminal's colors may have changed while it was looked away
+        // from, as with the system's light and dark appearance. Input is
+        // left alone meanwhile, so the answers reach the theme.
+        if regained && read_theme.elapsed() >= REREAD {
+            read_theme = Clock::now();
+            drop(input);
+            // Waits for the input task to let the terminal go.
+            let _ = crossterm::event::poll(Duration::ZERO);
+            let fresh = Theme::detect();
+            input = EventStream::new();
+            // An answer garbled by input arriving meanwhile reads as none:
+            // the colors read before are kept then.
+            if fresh.surface.is_some() && fresh != theme {
+                theme = fresh;
+                changed = true;
             }
         }
         if app.quit {
+            // Quit by the user: the terminal no longer brings it back.
+            if let Some(resume) = &resume {
+                screen.send(&resume.clear(pid, resume::now()));
+            }
             break Ok(());
         }
         if app.suspend {
@@ -179,13 +245,16 @@ async fn event_loop(
             if let Err(e) = screen.suspend() {
                 break Err(e.into());
             }
+            // The suspend's farewell cleared everything, and the shell's
+            // prompt dropped what wasn't: all of it is sent again.
+            notifier.forget();
+            chrome.forget();
+            if let Some(resume) = &resume {
+                screen.send(&resume.report(pid, resume::now()));
+            }
         }
     };
     follower.abort();
-    // The terminal keeps an `error` past the program, so it is cleared.
-    if let Some(sequence) = notifier.status(&[]) {
-        screen.send(&sequence);
-    }
     result
 }
 

@@ -161,23 +161,26 @@ fn draw_sidebar(buf: &mut Buffer, area: Rect, app: &mut App, theme: &Theme, now:
     buf.set_style(area, theme.surface());
     let x = area.x + 2;
     let width = area.width.saturating_sub(4);
-    buf.set_line(
-        x,
-        area.y + 1,
-        &Line::from(vec![
-            Span::styled("◆ ", theme.accent()),
-            Span::styled("slopmax", theme.strong()),
-        ]),
-        width,
-    );
+    // The mark as an image beside the name and place, where the terminal
+    // shows one; a diamond before the name otherwise.
+    let (name_x, name_width, mut name) =
+        if app.logo && area.height > 2 && width > crate::logo::COLUMNS + 1 {
+            crate::logo::draw(buf, x, area.y + 1);
+            let beside = crate::logo::COLUMNS + 1;
+            (x + beside, width - beside, Vec::new())
+        } else {
+            (x, width, vec![Span::styled("◆ ", theme.accent())])
+        };
+    name.push(Span::styled("slopmax", theme.strong()));
+    buf.set_line(name_x, area.y + 1, &Line::from(name), name_width);
     let place = match &app.hub {
         Some(hub) => format!("hub {hub}"),
         None => "this machine".into(),
     };
     buf.set_string(
-        x,
+        name_x,
         area.y + 2,
-        format::fit(&place, width as usize),
+        format::fit(&place, name_width as usize),
         theme.muted(),
     );
     let mut y = area.y + 4;

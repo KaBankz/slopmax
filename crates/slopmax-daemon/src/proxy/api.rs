@@ -995,21 +995,35 @@ async fn history(app: &Arc<App>, query: &str) -> Answer {
     ok(&api::history(&built, range))
 }
 
+/// A test notice: shown, and posted on the desktop, by the terminal UI and
+/// the dashboard while one watches, and sent to the webhook or command if
+/// one is set.
 async fn notify_test(app: &App) -> Answer {
     let config = app.config();
-    if !config.notify.is_enabled() {
+    let watched = app.api_events.receiver_count() > 0;
+    if !watched && !config.notify.is_enabled() {
         return Err(ApiError::bad_request(
-            "no notifications are set up: add a webhook or a command under [notify]",
+            "nothing would hear it: open `slopmax tui` or the dashboard, or add a webhook or a \
+             command under [notify]",
         ));
     }
-    config
-        .notify
-        .send(
-            &app.auth_http,
-            &crate::notify::Event::test(Timestamp::now()),
-        )
-        .await
-        .map_err(crate::error::ProviderError::Failed)?;
+    let now = Timestamp::now();
+    let event = crate::notify::Event::test(now);
+    if watched {
+        // Each test its own occasion, so none is taken for one told already.
+        let key = format!("test:-:-:-:{}:", now.as_millisecond());
+        let notice = slopmax_api::events::Event::Notice {
+            notice: slopmax_core::api::notice(&key, &event, &config.notify),
+        };
+        let _ = app.api_events.send(notice.frame().into());
+    }
+    if config.notify.is_enabled() {
+        config
+            .notify
+            .send(&app.auth_http, &event)
+            .await
+            .map_err(crate::error::ProviderError::Failed)?;
+    }
     empty()
 }
 

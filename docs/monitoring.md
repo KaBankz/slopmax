@@ -55,7 +55,27 @@ Left on the table: $39.74, 20% unused on average, across 16 weekly windows
 
 Move between pages with Tab, the arrow keys, the number keys, or the mouse; `?` lists the keys. On a provider's page, Space turns the selected account on or off, `p` prefers it for new sessions, `c` checks it, and `R` redeems one of its limit resets; Agents connects and disconnects them, Access makes and revokes client keys, and Settings changes the live settings. Whatever can't be taken back asks first. It draws in your terminal's own colors and honors `NO_COLOR`.
 
-Each [notice](#notifications) the proxy tells shows as a toast. While the terminal doesn't have focus, the terminal also posts the kinds in `events` as desktop notifications. It speaks the protocol your terminal knows: OSC 99 in kitty, OSC 777 in Rex, Ghostty, WezTerm, foot, rxvt-unicode and GNOME Terminal and other VTE terminals, and OSC 9 in iTerm2 and terminals it doesn't recognize, which ignore it if they don't take it. In Rex it also keeps a status (OSC 7501) for each provider held up, an error while all its accounts are limited and a sign-in while one needs signing in, so the tab and the Dock show it until it is fixed; Rex notifies of those by itself, so they aren't posted twice. In tmux, `set -g allow-passthrough on` lets the notification out to the terminal, and `set -g focus-events on` keeps it from being posted while you are looking at slopmax. `SLOPMAX_TUI_NOTIFY` names the protocol (`osc9`, `osc777`, `osc99`, or `bell` for the terminal bell) or turns the notifications `off`.
+Each [notice](#notifications) the proxy tells shows as a toast. While the terminal doesn't have focus, the terminal also posts the kinds in `events` as desktop notifications. It speaks the protocol your terminal knows: OSC 99 in kitty, OSC 777 in Rex, Ghostty, WezTerm, foot, rxvt-unicode and GNOME Terminal and other VTE terminals, and OSC 9 in iTerm2 and terminals it doesn't recognize, which ignore it if they don't take it. The terminal is told by the variables it sets and, where those don't reach (over SSH), by the name it gives when asked (XTVERSION). `SLOPMAX_TUI_NOTIFY` names the protocol (`osc9`, `osc777`, `osc99`, or `bell` for the terminal bell) or turns the notifications `off`.
+
+In a terminal that keeps program status (the Program Status Protocol, OSC 7501, which Rex made), it also keeps a status for each provider held up: an error while all its accounts are limited and a sign-in while one needs signing in, so the tab and the Dock show it until it is fixed, and a provider serving again stays marked done until you have seen it. The terminal notifies of those by itself, so they aren't posted twice. It is asked whether it speaks the protocol, so this works over SSH too.
+
+Around the screen:
+
+- The window title names slopmax and what holds it up (`slopmax · Claude limited`), and the shell's title comes back on quitting.
+- In Ghostty 1.2 and later, iTerm2 3.6.6 and later, kitty 0.47 and later, Windows Terminal and ConEmu, the progress indicator (OSC 9;4) turns red while a provider's requests fail and shows paused while an account waits to be signed in.
+- The pointer turns into a hand over what can be clicked (OSC 22).
+- Where the terminal shows images with the kitty graphics protocol (Rex, Ghostty, kitty, WezTerm and others), the sidebar shows slopmax's mark.
+- When the terminal comes back into focus, its colors are read again, so a switch between light and dark shows at once.
+
+Rex can bring the terminal UI back after it restarts (the Program Resume Protocol, OSC 7577): slopmax tells it how, and Rex resumes it once a trust rule names it, in `~/.config/rex/init.lua`:
+
+```lua
+rex.set("resume.trust.slopmax", { command = { "slopmax", "tui" } })
+```
+
+Quitting with `q` takes it back. slopmax doesn't report itself under tmux, or with `SLOPMAX_HOME` set, which the resumed terminal UI wouldn't have.
+
+In tmux, `set -g allow-passthrough on` lets notifications, status, the progress indicator and copied text out to the terminal, and `set -g focus-events on` keeps notifications from being posted while you are looking at slopmax.
 
 ## Dashboard
 
@@ -125,4 +145,4 @@ account_usage = [80, 95]
 
 A webhook gets the notice as JSON: `event`, `title`, `message`, `at`, and as they apply `provider`, `account`, `until`, `span`, `used`, `from`, `sessions` and `worth`. A command gets the same in `SLOPMAX_EVENT`, `SLOPMAX_TITLE`, `SLOPMAX_MESSAGE`, `SLOPMAX_PROVIDER`, `SLOPMAX_ACCOUNT`, `SLOPMAX_UNTIL`, `SLOPMAX_SPAN`, `SLOPMAX_USED`, `SLOPMAX_FROM` and `SLOPMAX_SESSIONS`.
 
-`slopmax notify` lists every kind, marks the ones sent, and shows the shares; `slopmax notify test` sends a test. `slopmax status` and the dashboard list the current nudges.
+`slopmax notify` lists every kind, marks the ones sent, and shows the shares; `slopmax notify test` sends a test: to the terminal UI and the dashboard, which show it and post it on the desktop while you look elsewhere, and to the webhook or command if one is set. `slopmax status` and the dashboard list the current nudges.

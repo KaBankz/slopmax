@@ -18,12 +18,17 @@ ratatui = { version = "=0.30.2", default-features = false, features = ["crosster
 slopmax-client.workspace = true
 slopmax-common.workspace = true
 tachyonfx = { version = "=0.25.2", default-features = false, features = ["std"] }
+ring.workspace = true
 terminal-colorsaurus = "=1.0.3"
 tokio.workspace = true
 
 # Already in the tree through crossterm; raises SIGTSTP for Ctrl-Z.
+# terminal-trx and rustix (through crossterm and terminal-colorsaurus too)
+# ask the terminal what it speaks before the screen is taken.
 [target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "event"] }
 signal-hook = { version = "0.3.18", default-features = false }
+terminal-trx = "=0.2.6"
 
 [dev-dependencies]
 insta = "=1.49.0"

@@ -2,6 +2,6 @@
   "status": 400,
   "body": {
     "_tag": "BadRequest",
-    "message": "no notifications are set up: add a webhook or a command under [notify]"
+    "message": "nothing would hear it: open `slopmax tui` or the dashboard, or add a webhook or a command under [notify]"
   }
 }
