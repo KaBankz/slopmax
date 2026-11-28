@@ -62,23 +62,16 @@ pub async fn run(client: Client, options: Options) -> anyhow::Result<()> {
     // The logo's placeholders are told apart by their color.
     let logo = caps.placeholders() && theme.color;
     let mut screen = Screen::take(logo)?;
-    let result = event_loop(&mut screen, client, options, theme, &caps, logo).await;
+    let result = event_loop(&mut screen, client, options, &theme, &caps, logo).await;
     drop(screen);
     result
 }
-
-/// How long after the theme was read it may be read again: focus can come
-/// and go quickly, as with focus following the mouse.
-const REREAD: Duration = Duration::from_secs(2);
-/// How long input must be quiet before the theme is read: the answers and
-/// input share the terminal, and reading one would swallow the other.
-const QUIET: Duration = Duration::from_millis(300);
 
 async fn event_loop(
     screen: &mut Screen,
     client: Client,
     options: Options,
-    mut theme: Theme,
+    theme: &Theme,
     caps: &Caps,
     logo: bool,
 ) -> anyhow::Result<()> {
@@ -99,9 +92,6 @@ async fn event_loop(
     if let Some(resume) = &resume {
         screen.send(&resume.report(pid, resume::now()));
     }
-    let mut read_theme = Clock::now();
-    // When the theme is to be read again, once input has been quiet.
-    let mut reread_at: Option<tokio::time::Instant> = None;
     // Where the mouse last was, so the pointer follows what is drawn there.
     let mut pointer_at: Option<Position> = None;
     let run = |cmds: Vec<Cmd>, screen: &mut Screen, notifier: &mut Notifier| {
@@ -143,7 +133,7 @@ async fn event_loop(
         if changed {
             fx.frame();
             let now = Now::local();
-            let drawn = screen.draw(|frame| ui::draw(frame, &mut app, &theme, &now, Some(&mut fx)));
+            let drawn = screen.draw(|frame| ui::draw(frame, &mut app, theme, &now, Some(&mut fx)));
             if let Err(e) = drawn {
                 break Err(e.into());
             }
@@ -165,20 +155,8 @@ async fn event_loop(
                 None => std::future::pending::<()>().await,
             }
         };
-        let reread = async {
-            match reread_at {
-                Some(at) => tokio::time::sleep_until(at).await,
-                None => std::future::pending::<()>().await,
-            }
-        };
-        let mut due = false;
         let cmds = tokio::select! {
-            event = poll_fn(|cx| Pin::new(&mut input).poll_next(cx)) => {
-                // Input puts off reading the theme until it is quiet.
-                if reread_at.is_some() {
-                    reread_at = Some(tokio::time::Instant::now() + QUIET);
-                }
-                match event {
+            event = poll_fn(|cx| Pin::new(&mut input).poll_next(cx)) => match event {
                 Some(Ok(Input::Key(key))) => app.key(key),
                 // Moving the mouse changes nothing on screen, only the
                 // pointer: a hand over what can be clicked.
@@ -196,14 +174,9 @@ async fn event_loop(
                     app.mouse(mouse)
                 }
                 // Notifications are posted only while the terminal is
-                // looked away from; the screen doesn't change. Its colors
-                // may have changed meanwhile, as with the system's light
-                // and dark appearance: they are read again soon.
+                // looked away from; the screen doesn't change.
                 Some(Ok(Input::FocusGained)) => {
                     notifier.focus(true);
-                    if read_theme.elapsed() >= REREAD {
-                        reread_at = Some(tokio::time::Instant::now() + QUIET);
-                    }
                     changed = false;
                     Vec::new()
                 }
@@ -219,13 +192,7 @@ async fn event_loop(
                 Some(Ok(_)) => Vec::new(),
                 Some(Err(e)) => break Err(e.into()),
                 None => break Ok(()),
-                }
             },
-            () = reread => {
-                due = true;
-                changed = false;
-                Vec::new()
-            }
             Some(msg) = rx.recv() => {
                 let mut cmds = app.apply(msg);
                 // Whatever else has arrived is taken in before the next frame.
@@ -255,23 +222,6 @@ async fn event_loop(
         // However the screen is given back, the terminal keeps an `error`
         // record past the program, so what was set is put back then.
         terminal::farewell(notifier.farewell() + &chrome.farewell());
-        // The theme is read with input left alone, so the answers reach it.
-        if due {
-            reread_at = None;
-            read_theme = Clock::now();
-            drop(input);
-            // Waits for the input task to let the terminal go: polling takes
-            // the reader it holds, and keeps what it reads for the next.
-            let _ = crossterm::event::poll(Duration::from_millis(50));
-            let fresh = Theme::detect();
-            input = EventStream::new();
-            // An answer garbled by input arriving meanwhile reads as none:
-            // the colors read before are kept then.
-            if fresh.surface.is_some() && fresh != theme {
-                theme = fresh;
-                changed = true;
-            }
-        }
         if app.quit {
             // Quit by the user: the terminal no longer brings it back.
             if let Some(resume) = &resume {

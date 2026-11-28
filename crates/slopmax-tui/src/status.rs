@@ -53,7 +53,7 @@ impl Record {
     }
 }
 
-fn id(provider: Provider) -> String {
+pub fn id(provider: Provider) -> String {
     format!("slopmax/{}", provider.as_str())
 }
 
