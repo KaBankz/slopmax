@@ -647,14 +647,12 @@ impl Watcher {
                 .iter()
                 .find(|p| p.provider == account.provider)
                 .map_or(0, |p| p.accounts);
-            // A lone account is told of by its pool, when pool notices
-            // are sent; limited, signed out or off, by other notices.
-            let lone =
-                pooled < 2 && settings.wants(Kind::PoolUsage) && !settings.pool_usage.is_empty();
-            let quiet = lone
-                || account.disabled
-                || account.auth_error.is_some()
-                || account.state.is_blocked(now);
+            // A lone account's windows are its pool's: a share the pool
+            // tells of too is left to it, when pool notices are sent.
+            let lone = pooled < 2 && settings.wants(Kind::PoolUsage);
+            // Limited, signed out or off: other notices tell of it.
+            let quiet =
+                account.disabled || account.auth_error.is_some() || account.state.is_blocked(now);
             let windows =
                 account.state.limits.windows.iter().filter(|w| {
                     w.model.is_none() && matches!(w.span.as_str(), "5h" | "7d" | "30d")
@@ -664,7 +662,8 @@ impl Watcher {
                 let used = window.used_at(now);
                 seen.insert(key.clone());
                 let crossed = self.crossed(key, used, &settings.account_usage);
-                let Some(share) = crossed.filter(|_| !quiet) else {
+                let pooled_too = |share: &u8| lone && settings.pool_usage.contains(share);
+                let Some(share) = crossed.filter(|s| !quiet && !pooled_too(s)) else {
                     continue;
                 };
                 let period = period(&window.span);
@@ -1049,10 +1048,7 @@ mod tests {
         let now = Timestamp::from_second(1_800_000_000).unwrap();
         let resets = now + SignedDuration::from_hours(3);
         let a = account(ProviderId::Codex, "a@x.dev");
-        let settings = Settings {
-            pool_usage: vec![50],
-            ..Settings::default()
-        };
+        let settings = Settings::default();
         let mut watcher = Watcher::default();
         let mut states = HashMap::new();
         states.insert(a.id.clone(), using(10.0, resets, now));
@@ -1061,9 +1057,23 @@ mod tests {
         let told = watcher.usage(&report_of(&[&a], &states, now), &settings, now);
         let kinds: Vec<Kind> = told.iter().map(|e| e.event).collect();
         assert_eq!(kinds, [Kind::PoolUsage]);
-        assert_eq!(told[0].title, "ChatGPT pool at 50%");
+        assert_eq!(told[0].title, "ChatGPT pool at 90%");
         assert_eq!(told[0].used, Some(95.0));
         assert_eq!(told[0].span.as_deref(), Some("5h"));
+
+        // A share of the account's the pool doesn't have is the account's
+        // to tell.
+        let own = Settings {
+            account_usage: vec![80],
+            ..Settings::default()
+        };
+        let mut watcher = Watcher::default();
+        states.insert(a.id.clone(), using(79.0, resets, now));
+        watcher.usage(&report_of(&[&a], &states, now), &own, now);
+        states.insert(a.id.clone(), using(81.0, resets, now));
+        let told = watcher.usage(&report_of(&[&a], &states, now), &own, now);
+        let kinds: Vec<Kind> = told.iter().map(|e| e.event).collect();
+        assert_eq!(kinds, [Kind::RunningLow]);
 
         // With no pool notices, the account itself is told of.
         let quiet_pool = Settings {
