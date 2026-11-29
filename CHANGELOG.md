@@ -4,9 +4,11 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-11-29
+
 ### Fixed
 
-- T3 Code, reading slopmax as a CLIProxyAPI hub, kept two Claude accounts of one email (in different organizations) apart. It merged them into one account and showed only one's usage, so its pool read differently from slopmax's. The hub now gives each Claude account its organization as its workspace.
+- T3 Code, reading slopmax as a CLIProxyAPI hub, merged two Claude accounts of one email (in different organizations) into one and showed only one's usage, so its pool read differently from slopmax's and flipped between the two. The hub now gives each Claude account its organization as its workspace, and T3 keeps them apart.
 
 ## [0.23.0] - 2026-11-29
 
@@ -696,7 +698,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/KaBankz/slopmax/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/KaBankz/slopmax/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/KaBankz/slopmax/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/KaBankz/slopmax/compare/v0.21.0...v0.21.1
