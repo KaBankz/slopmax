@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-11-29
+
 ### Added
 
 - The terminal UI makes more of the terminal it runs in:
@@ -678,7 +680,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/KaBankz/slopmax/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/KaBankz/slopmax/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/KaBankz/slopmax/compare/v0.20.3...v0.21.0
 [0.20.3]: https://github.com/KaBankz/slopmax/compare/v0.20.2...v0.20.3
