@@ -163,7 +163,8 @@ fn id_token(account: &Account) -> Option<Value> {
             }
         }
         ProviderId::Claude => {
-            token["chatgpt_account_id"] = json!(account.org_id.as_ref()?);
+            let org = account.org_id.as_deref().map(str::trim);
+            token["chatgpt_account_id"] = json!(org.filter(|o| !o.is_empty())?);
         }
         _ => return None,
     }
@@ -468,6 +469,8 @@ mod tests {
     #[test]
     fn logins_name_their_workspace_or_organization() {
         let mut claude = Account::new(ProviderId::Claude, Tokens::default());
+        assert_eq!(id_token(&claude), None);
+        claude.org_id = Some(" ".into());
         assert_eq!(id_token(&claude), None);
         claude.org_id = Some("org-1".into());
         assert_eq!(
