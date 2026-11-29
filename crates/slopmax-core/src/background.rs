@@ -265,8 +265,9 @@ fn last_line(log: &Path, from: u64) -> Option<String> {
     let text = String::from_utf8_lossy(&bytes);
     let line = text.lines().map(str::trim).rfind(|l| !l.is_empty())?;
     let line = strip_ansi(line);
-    let line = line.trim_start_matches("error:").trim();
-    Some(line.to_owned())
+    // On the local clock, as `slopmax proxy logs` shows it.
+    let line = crate::clock::Clock::local().log_line(line.trim_start_matches("error:").trim());
+    Some(line)
 }
 
 /// `text` without terminal color codes.

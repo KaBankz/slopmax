@@ -273,8 +273,19 @@ const noticeTitles: { readonly [K in NoticeKind]: string } = {
 /** A notification's title: the notice's own, or one for its kind from a proxy older than titles. */
 export const noticeTitle = (notice: Pick<Notice, "kind" | "title">): string => notice.title ?? noticeTitles[notice.kind]
 
-/** A notification's body: the notice's message without the backticks around commands. */
-export const noticeBody = (notice: Notice): string => notice.message.replaceAll("`", "")
+// Where a daemon's message gives its one time of day: `(14:00)`, `(2:00 PM)`, or after `until `.
+const daemonClock = /(?<=\()\d{1,2}:\d{2}(?: [AP]M)?(?=\))|(?<=until )\d{1,2}:\d{2}(?: [AP]M)?(?![\d:])/
+
+/**
+ * A daemon's message with the time of day it gives, `at`, on the clock in `zone`: the daemon's clock can be in
+ * another zone, or write hours otherwise.
+ */
+export const retimed = (message: string, at: DateTime.DateTime | undefined, zone: DateTime.TimeZone): string =>
+  at === undefined ? message : message.replace(daemonClock, DateTime.formatIntl(at, formatsIn(zone).time))
+
+/** A notification's body: the notice's message, its time on the clock in `zone`, without the backticks around commands. */
+export const noticeBody = (notice: Notice, zone: DateTime.TimeZone): string =>
+  retimed(notice.message, notice.until, zone).replaceAll("`", "")
 
 /** A provider's name for people. */
 export const providerTitle = (id: keyof typeof providerFacts): string => providerFacts[id].title

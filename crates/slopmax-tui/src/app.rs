@@ -438,8 +438,9 @@ impl App {
                 // Every notice is toasted; the kinds `[notify] events`
                 // sends are posted on the desktop too.
                 Event::Notice { notice } => {
-                    let posted = notice.notify.then(|| Notification::of(&notice));
-                    self.toast(notice.message, notice.tone);
+                    let message = Now::local().retimed(&notice.message, notice.until);
+                    let posted = notice.notify.then(|| Notification::of(&notice, &message));
+                    self.toast(message, notice.tone);
                     return posted.map(Cmd::Notify).into_iter().collect();
                 }
                 Event::Hello { .. } | Event::Login { .. } | Event::Ping {} => {}

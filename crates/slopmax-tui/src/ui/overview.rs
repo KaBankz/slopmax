@@ -396,7 +396,12 @@ fn hours_chart(flow: &mut Flow<'_>, history: &History, now: &Now) {
         .map(|h| {
             if h % 6 == 0 {
                 let mins = (i64::from(h) * 60 + shift).rem_euclid(24 * 60);
-                now.clock.axis_hour((mins / 60) as u32)
+                let (h, m) = ((mins / 60) as u32, (mins % 60) as u32);
+                if m == 0 {
+                    now.clock.axis_hour(h)
+                } else {
+                    now.clock.hm(h, m)
+                }
             } else {
                 String::new()
             }

@@ -682,15 +682,13 @@ fn activity(flow: &mut Flow<'_>, activity: &[Vec<u64>], clock: Clock) {
     let theme = flow.theme;
     let grid = levels(activity);
     let cell = if flow.width >= 6 + 24 * 3 { 3 } else { 2 };
+    // A label every six hours, each in the room of its six cells, so a
+    // long one (`12 PM`) doesn't push the next along.
     let mut axis = String::from("      ");
-    for hour in 0..24 {
-        let label = if hour % 6 == 0 {
-            clock.axis_hour(hour)
-        } else {
-            String::new()
-        };
-        axis.push_str(&format!("{label:<w$}", w = cell));
+    for hour in (0..24).step_by(6) {
+        axis.push_str(&format!("{:<w$}", clock.axis_hour(hour), w = 6 * cell));
     }
+    let axis = axis.trim_end().to_owned();
     flow.line(Line::from(Span::styled(axis, theme.muted())));
     let blue = theme.spark(3);
     for (day, hours) in WEEKDAYS.iter().zip(&grid) {

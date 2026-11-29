@@ -147,6 +147,31 @@ describe("pace", () => {
 })
 
 describe("notifications", () => {
+  it("give a daemon's time of day on this clock, whatever zone and hours the daemon writes", () => {
+    const limited = new Notice({
+      kind: "limited",
+      key: "limited:a",
+      account: "a",
+      until: ts(15 * 3600),
+      message: "a hit a usage limit; back in 2h00m (15:00).",
+      at: ts(13 * 3600),
+    })
+    expect(noticeBody(limited, plusTwo)).toBe("a hit a usage limit; back in 2h00m (17:00).")
+    useHourCycle("h12")
+    try {
+      expect(noticeBody(new Notice({ ...limited, message: "held a back until 3:00 PM." }), plusTwo)).toBe(
+        "held a back until 5:00 PM.",
+      )
+    } finally {
+      useHourCycle("h23")
+    }
+    const timeless = new Notice({ kind: "limited", key: "limited:a", message: limited.message, at: limited.at })
+    expect(noticeBody(timeless, plusTwo)).toBe(limited.message)
+    expect(noticeBody(new Notice({ ...limited, message: "a failed (127.0.0.1:11434)" }), plusTwo)).toBe(
+      "a failed (127.0.0.1:11434)",
+    )
+  })
+
   it("read plainly: the notice's own title, and the message without backticks", () => {
     const notice = new Notice({
       kind: "reset-expiring",
@@ -157,7 +182,9 @@ describe("notifications", () => {
       at: ts(1_000_000),
     })
     expect(noticeTitle(notice)).toBe("Limit reset on codex0 expiring")
-    expect(noticeBody(notice)).toBe("A limit reset on codex0 expires; redeem it with slopmax account redeem codex0.")
+    expect(noticeBody(notice, utc)).toBe(
+      "A limit reset on codex0 expires; redeem it with slopmax account redeem codex0.",
+    )
     // A proxy older than titles: one for the kind.
     const titles = Object.fromEntries(NoticeKind.literals.map((kind) => [kind, noticeTitle({ kind })]))
     expect(titles).toEqual({

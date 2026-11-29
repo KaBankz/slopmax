@@ -64,9 +64,9 @@ pub struct Notification {
 
 impl Notification {
     /// A daemon notice as a notification, under its own title (a proxy
-    /// older than titles sends none), with the backticks around commands
-    /// dropped.
-    pub fn of(notice: &Notice) -> Self {
+    /// older than titles sends none), saying `message` (the notice's, on
+    /// this clock) with the backticks around commands dropped.
+    pub fn of(notice: &Notice, message: &str) -> Self {
         let title = match notice.title.as_str() {
             "" => "slopmax",
             title => title,
@@ -75,7 +75,7 @@ impl Notification {
             kind: notice.kind,
             provider: notice.provider,
             title: title.to_owned(),
-            body: notice.message.replace('`', ""),
+            body: message.replace('`', ""),
         }
     }
 }
@@ -557,7 +557,7 @@ mod tests {
             "at": "2026-11-01T09:30:00Z",
         }))
         .unwrap();
-        let n = Notification::of(&notice);
+        let n = Notification::of(&notice, &notice.message);
         assert_eq!(n.title, "Limit reset on a expiring");
         assert_eq!(n.body, "Redeem it with slopmax account redeem a.");
         // From a hub older than titles, tones and the notify mark: posted,
@@ -570,7 +570,7 @@ mod tests {
         }))
         .unwrap();
         assert!(old.notify);
-        assert_eq!(Notification::of(&old).title, "slopmax");
+        assert_eq!(Notification::of(&old, &old.message).title, "slopmax");
     }
 
     fn owned(vars: &[(&str, &str)]) -> Vec<(String, String)> {

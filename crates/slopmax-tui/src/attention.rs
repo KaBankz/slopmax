@@ -113,7 +113,7 @@ pub fn attention(report: &Report, now: &Now) -> Vec<Attention> {
             NoticeKind::ResetExpiring if !already => found.push(Attention {
                 provider: account.provider,
                 account: account.id.clone(),
-                text: first_sentence(&nudge.message),
+                text: first_sentence(&now.retimed(&nudge.message, nudge.until)),
                 tone: Tone::Warn,
                 remedy: Remedy::Redeem,
             }),
