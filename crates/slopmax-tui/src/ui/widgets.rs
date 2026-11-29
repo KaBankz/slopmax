@@ -445,7 +445,8 @@ pub fn stacked_columns(
     }
 }
 
-/// Labels under a column chart: as many as fit, spread evenly.
+/// Labels under a column chart: as many as fit, spread evenly. Where only
+/// some columns have one (every sixth hour), those are what is thinned.
 pub fn axis_labels(labels: &[String], width: u16) -> String {
     let n = labels.len();
     if n == 0 || width == 0 {
@@ -453,7 +454,9 @@ pub fn axis_labels(labels: &[String], width: u16) -> String {
     }
     let step = (width as usize / n).max(1);
     let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(1) + 1;
-    let every = longest.div_ceil(step).max(1);
+    let labeled: Vec<usize> = (0..n).filter(|&i| !labels[i].is_empty()).collect();
+    let gap = labeled.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(1);
+    let every = longest.div_ceil(step * gap).max(1) * gap;
     let left = (width as usize).saturating_sub(step * n) / 2;
     let mut out = vec![' '; width as usize];
     for (i, label) in labels.iter().enumerate() {
@@ -866,6 +869,20 @@ mod tests {
         assert_eq!(
             axis_labels(&labels, 48),
             "00  02  04  06  08  10  12  14  16  18  20  22"
+        );
+        // Every sixth hour labeled, longer than a column pair: all four fit.
+        let sparse: Vec<String> = (0..24)
+            .map(|h| match h {
+                0 => "5:30 AM".into(),
+                6 => "11:30 AM".into(),
+                12 => "5:30 PM".into(),
+                18 => "11:30 PM".into(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(
+            axis_labels(&sparse, 52),
+            "  5:30 AM     11:30 AM    5:30 PM     11:30 PM"
         );
     }
 }

@@ -34,6 +34,7 @@ pub fn now() -> Now {
         at: "2026-11-01T09:30:00Z".parse().unwrap(),
         offset: SignedDuration::ZERO,
         clock: Clock::H24,
+        local: false,
     }
 }
 
