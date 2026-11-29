@@ -719,6 +719,97 @@ async fn the_user_s_machines_look_and_admin_machines_manage() {
     std::fs::remove_dir_all(hub.stop().await).unwrap();
 }
 
+/// T3 Code reads a hub's usage with whatever management key it was given;
+/// over the tailnet the user's machines read it without slopmax's key, as
+/// they look at its page, and only admin machines spend credits or clear
+/// blocks.
+#[tokio::test]
+async fn hub_clients_on_the_user_s_machines_read_usage_without_the_key() {
+    let home = temp_home();
+    let hub = Hub::start(&home).await;
+    let (status, listed) = hub
+        .ask(empty(member(
+            Method::GET,
+            "/v0/management/auth-files",
+            PHONE,
+        )))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let files = listed["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    let codex = files.iter().find(|f| f["provider"] == "codex").unwrap();
+    let index = codex["auth_index"].as_str().unwrap();
+    let call = |url: &str, method: &str| {
+        json!({ "auth_index": index, "method": method, "url": url, "header": {} }).to_string()
+    };
+    let (status, read) = hub
+        .ask(with(
+            member(Method::POST, "/v0/management/api-call", PHONE),
+            &call("https://chatgpt.com/backend-api/wham/usage", "GET"),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert!(read["status_code"].is_u64(), "{read}");
+
+    let consume = call(
+        "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+        "POST",
+    );
+    let (status, refused) = hub
+        .ask(with(
+            member(Method::POST, "/v0/management/api-call", PHONE),
+            &consume,
+        ))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused["error"],
+        "this machine may not change slopmax; on the hub: slopmax tailscale admin add phone"
+    );
+    let reset = json!({ "auth_index": index }).to_string();
+    let (status, _) = hub
+        .ask(with(
+            member(Method::POST, "/v0/management/reset-quota", PHONE),
+            &reset,
+        ))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, cleared) = hub
+        .ask(with(
+            member(Method::POST, "/v0/management/reset-quota", MAC),
+            &reset,
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["auth_index"], index);
+
+    // A client key reaches the proxy only, and a tagged machine without a
+    // key nothing; neither lists the accounts.
+    let (status, _) = hub
+        .ask(empty(
+            from(Method::GET, "/v0/management/auth-files", TAGGED, None)
+                .header("authorization", format!("Bearer {CI_KEY}")),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = hub
+        .ask(empty(
+            from(Method::GET, "/v0/management/auth-files", TAGGED, None)
+                .header("authorization", "Bearer tailnet"),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // Off the tailnet, the management key is still needed.
+    let refused = hub
+        .local(Method::GET, "/v0/management/auth-files")
+        .header("authorization", "Bearer tailnet")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    std::fs::remove_dir_all(hub.stop().await).unwrap();
+}
+
 #[tokio::test]
 async fn only_the_hub_itself_moves_its_proxy_to_another_binary() {
     let home = temp_home();
