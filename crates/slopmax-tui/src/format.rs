@@ -96,6 +96,38 @@ impl Now {
         format!("{name} {day}")
     }
 
+    /// A daemon's message with the one time of day it gives, `(14:00)`,
+    /// `(2:00 PM)` or after `until `, as `until` on this clock: the
+    /// daemon's can be in another zone, or write hours otherwise.
+    pub fn retimed(&self, message: &str, until: Option<Instant>) -> String {
+        let Some(until) = until else {
+            return message.to_owned();
+        };
+        let found = message.char_indices().find_map(|(i, c)| {
+            let rest = &message[i..];
+            match c {
+                '(' => time_len(&rest[1..])
+                    .filter(|&n| rest[1 + n..].starts_with(')'))
+                    .map(|n| (i + 1, n)),
+                'u' if rest.starts_with("until ") => time_len(&rest[6..])
+                    .filter(|&n| {
+                        !rest[6 + n..].starts_with(|c: char| c.is_ascii_digit() || c == ':')
+                    })
+                    .map(|n| (i + 6, n)),
+                _ => None,
+            }
+        });
+        match found {
+            Some((at, len)) => format!(
+                "{}{}{}",
+                &message[..at],
+                self.hm(until),
+                &message[at + len..]
+            ),
+            None => message.to_owned(),
+        }
+    }
+
     /// Time left until `at`: `2h05m`, or `now` once it has passed.
     pub fn until(&self, at: Instant) -> String {
         human::until(at, self.at)
@@ -111,6 +143,22 @@ impl Now {
             s => format!("{}d ago", s / 86_400),
         }
     }
+}
+
+/// The length of the `14:00` or `2:00 PM` that `text` starts with.
+fn time_len(text: &str) -> Option<usize> {
+    let b = text.as_bytes();
+    let hours = b.iter().take(3).take_while(|c| c.is_ascii_digit()).count();
+    let clock = (1..=2).contains(&hours)
+        && b.get(hours) == Some(&b':')
+        && b.get(hours + 1..hours + 3)
+            .is_some_and(|m| m.iter().all(u8::is_ascii_digit));
+    if !clock {
+        return None;
+    }
+    let len = hours + 3;
+    let half = [" AM", " PM"].iter().any(|h| text[len..].starts_with(h));
+    Some(if half { len + 3 } else { len })
 }
 
 const MONTHS: [&str; 12] = [
@@ -413,6 +461,32 @@ mod tests {
         assert_eq!(twelve.stamp(at(base - 86_400 - 3_600)), "Sat 11:00 AM");
         assert_eq!(twelve.stamp_width(), "Sat 11:00 AM".len());
         assert_eq!(now.stamp_width(), "11:59:55".len().max("Sat 12:00".len()));
+    }
+
+    #[test]
+    fn a_daemons_time_reads_on_this_clock() {
+        let now = Now {
+            clock: Clock::H12,
+            offset: SignedDuration::from_hours(-5),
+            ..now()
+        };
+        let at = Some(now.at + SignedDuration::from_hours(2));
+        assert_eq!(
+            now.retimed("a hit a usage limit; back in 2h00m (14:00).", at),
+            "a hit a usage limit; back in 2h00m (9:00 AM)."
+        );
+        assert_eq!(
+            now.retimed("the provider held a back until 2:00 PM.", at),
+            "the provider held a back until 9:00 AM."
+        );
+        assert_eq!(
+            now.retimed("as it was (14:00).", None),
+            "as it was (14:00)."
+        );
+        assert_eq!(
+            now.retimed("a failed (127.0.0.1:11434 refused) until 12:00:01", at),
+            "a failed (127.0.0.1:11434 refused) until 12:00:01"
+        );
     }
 
     #[test]

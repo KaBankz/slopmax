@@ -277,7 +277,7 @@ const onEvent = (event: Event, store: Store, later: FiberHandle.FiberHandle) =>
       // sends are posted as browser notifications too.
       case "Notice": {
         const hide = store.read(prefsAtom).hideEmails
-        const body = noticeBody(event.notice)
+        const body = noticeBody(event.notice, zone)
         say(store, hide ? maskEmails(body) : body, event.notice.tone === "bad")
         yield* notifyOnce([event.notice], hide)
         return
@@ -301,7 +301,7 @@ const notifyOnce = (notices: Report["nudges"], hide: boolean) =>
       notices.filter((notice) => notice.notify !== false),
     )
     for (const notice of fresh) {
-      const body = noticeBody(notice)
+      const body = noticeBody(notice, zone)
       const title = noticeTitle(notice)
       yield* host.notify(hide ? maskEmails(title) : title, hide ? maskEmails(body) : body, notice.key)
     }

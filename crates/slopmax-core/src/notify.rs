@@ -792,13 +792,20 @@ pub fn switched(moves: &[Move], report: &crate::report::Report, now: Timestamp) 
                 1 => format!("A {title} session"),
                 n => format!("{n} {title} sessions"),
             };
+            // The time the message gives, for a front end to show on its
+            // own clock.
+            let until = match &m.why {
+                Why::Limited(at) | Why::HeldBack(at) => Some(*at),
+                _ => None,
+            };
             let mut event = Event::new(
                 Kind::Switched,
                 format!("{title} switched to {to}"),
                 format!("{sessions} moved from {from} to {to}: {why}."),
                 now,
             )
-            .about(m.provider, Some(&to));
+            .about(m.provider, Some(&to))
+            .until(until);
             event.from = Some(from);
             event.sessions = Some(n);
             event

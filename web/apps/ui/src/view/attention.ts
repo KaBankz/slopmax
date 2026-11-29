@@ -1,7 +1,7 @@
 // How the accounts stand in a line, and what wants a look: the overview's
 // headline and the "Needs attention" list.
 import { type AccountView, type Notice, type ProviderId, type Report, type Tone } from "@slopmax/client"
-import { clock, fixed, pace, until } from "@slopmax/client/format"
+import { clock, fixed, pace, retimed, until } from "@slopmax/client/format"
 import { DateTime, Duration, Option } from "effect"
 import { expiringWithin, resetsLeft, unexpiredResets, windowTitle } from "./groups.ts"
 import { listed, lowercaseFirst, resetCount } from "./words.ts"
@@ -136,7 +136,7 @@ export const attention = (report: Report, now: DateTime.Utc, zone: DateTime.Time
     const at = nudge.until ?? now
     if (nudge.kind === "reset-expiring") {
       if (found.some((f) => f.account === account.id && f.remedy === "redeem")) continue
-      found.push(item(account, firstSentence(nudge.message), "warn", "redeem"))
+      found.push(item(account, firstSentence(retimed(nudge.message, nudge.until, zone)), "warn", "redeem"))
     } else if (nudge.kind === "quota-unused") {
       if (DateTime.isLessThanOrEqualTo(at, now)) continue
       const long = account.windows.find(
