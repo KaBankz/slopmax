@@ -2704,12 +2704,19 @@ async fn hub_clients_read_usage_and_redeem_credits_without_a_relay() {
             vec![
                 account(ProviderId::Claude, "claude0", "tok-ok", 1000),
                 account(ProviderId::Codex, "codex0", "tok-ok", 1001),
+                // The same login in a team organization.
+                {
+                    let mut team = account(ProviderId::Claude, "claude0", "tok-ok", 1002);
+                    team.org_id = Some("org-team".into());
+                    team.assign_id();
+                    team
+                },
             ]
         },
         |_| {},
     )
     .await;
-    let (claude, codex) = (h.ids[0].as_str(), h.ids[1].as_str());
+    let (claude, codex, team) = (h.ids[0].as_str(), h.ids[1].as_str(), h.ids[2].as_str());
     let management = |path: &str| {
         client()
             .request(Method::POST, format!("{}/v0/management/{path}", h.proxy))
@@ -2745,6 +2752,13 @@ async fn hub_clients_read_usage_and_redeem_credits_without_a_relay() {
     };
     assert_eq!(file(claude)["provider"], "claude");
     assert_eq!(file(claude)["email"], "claude0@example.com");
+    // Clients tell one email's organizations apart by their workspace.
+    assert_eq!(file(team)["email"], "claude0@example.com");
+    assert_eq!(
+        file(claude)["id_token"]["chatgpt_account_id"],
+        "org-claude0"
+    );
+    assert_eq!(file(team)["id_token"]["chatgpt_account_id"], "org-team");
     assert_eq!(file(codex)["provider"], "codex");
     assert_eq!(file(codex)["disabled"], false);
     assert_eq!(file(codex)["id_token"]["chatgpt_account_id"], "acct-codex0");
@@ -2877,7 +2891,8 @@ async fn hub_clients_read_usage_and_redeem_credits_without_a_relay() {
             .cloned()
             .unwrap()
     };
-    assert_eq!(pool("claude")["accounts"], 1);
+    // Both organizations are in the pool; only the one read has its windows.
+    assert_eq!(pool("claude")["accounts"], 2);
     assert_eq!(pool("claude")["windows"][0]["span"], "5h");
     assert_eq!(pool("claude")["windows"][0]["used"], 30.0);
     assert_eq!(pool("codex")["accounts"], 1);

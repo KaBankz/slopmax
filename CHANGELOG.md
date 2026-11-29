@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- T3 Code, reading slopmax as a CLIProxyAPI hub, kept two Claude accounts of one email (in different organizations) apart. It merged them into one account and showed only one's usage, so its pool read differently from slopmax's. The hub now gives each Claude account its organization as its workspace.
+
 ## [0.23.0] - 2026-11-29
 
 ### Changed

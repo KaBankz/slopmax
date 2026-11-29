@@ -136,20 +136,39 @@ fn auth_files(app: &App) -> Response {
             if let Some(error) = &account.auth_error {
                 file["status_message"] = json!(error);
             }
-            if account.provider == ProviderId::Codex {
-                let mut token = json!({});
-                if let Some(id) = &account.account_id {
-                    token["chatgpt_account_id"] = json!(id);
-                }
-                if let Some(plan) = &account.plan {
-                    token["chatgpt_plan_type"] = json!(plan);
-                }
+            if let Some(token) = id_token(account) {
                 file["id_token"] = token;
             }
             file
         })
         .collect();
     json_reply(StatusCode::OK, &json!({ "files": files }))
+}
+
+/// The `id_token` claims of an account's `auth-files` entry. Clients read
+/// `chatgpt_account_id` as the account's workspace and tell apart by it
+/// the logins of one email: a Codex account's ChatGPT workspace, a Claude
+/// account's organization, which T3 Code also takes as the workspace of a
+/// Claude Code sign-in. Without it two organizations of one email read as
+/// one account.
+fn id_token(account: &Account) -> Option<Value> {
+    let mut token = json!({});
+    match account.provider {
+        ProviderId::Codex => {
+            if let Some(id) = &account.account_id {
+                token["chatgpt_account_id"] = json!(id);
+            }
+            if let Some(plan) = &account.plan {
+                token["chatgpt_plan_type"] = json!(plan);
+            }
+        }
+        ProviderId::Claude => {
+            let org = account.org_id.as_deref().map(str::trim);
+            token["chatgpt_account_id"] = json!(org.filter(|o| !o.is_empty())?);
+        }
+        _ => return None,
+    }
+    Some(token)
 }
 
 /// An `api-call` request. The headers it asks for are ignored: slopmax
@@ -445,6 +464,31 @@ mod tests {
     fn supergrok_logins_list_as_cliproxyapis_xai_kind() {
         assert_eq!(kind(ProviderId::Grok), "xai");
         assert_eq!(kind(ProviderId::Codex), "codex");
+    }
+
+    #[test]
+    fn logins_name_their_workspace_or_organization() {
+        let mut claude = Account::new(ProviderId::Claude, Tokens::default());
+        assert_eq!(id_token(&claude), None);
+        claude.org_id = Some(" ".into());
+        assert_eq!(id_token(&claude), None);
+        claude.org_id = Some("org-1".into());
+        assert_eq!(
+            id_token(&claude),
+            Some(json!({ "chatgpt_account_id": "org-1" }))
+        );
+
+        let mut codex = Account::new(ProviderId::Codex, Tokens::default());
+        assert_eq!(id_token(&codex), Some(json!({})));
+        codex.account_id = Some("ws-1".into());
+        codex.plan = Some("pro".into());
+        assert_eq!(
+            id_token(&codex),
+            Some(json!({ "chatgpt_account_id": "ws-1", "chatgpt_plan_type": "pro" }))
+        );
+
+        let grok = Account::new(ProviderId::Grok, Tokens::default());
+        assert_eq!(id_token(&grok), None);
     }
 
     #[test]

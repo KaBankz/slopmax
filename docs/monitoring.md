@@ -110,6 +110,7 @@ Apps that show a CLIProxyAPI hub's quotas can show slopmax's. In T3 Code, add a 
 
 slopmax answers the three management calls these tools make: `auth-files`, `api-call`, and `reset-quota`. Its `api-call` answers only the usage and limit reset calls those tools send and refuses every other request, so the key never puts an account's token in a client's hands:
 
+- `auth-files` names each Claude account's organization as its workspace, as it names each ChatGPT account's, so two logins of one email (a personal and a team organization) stay two accounts in T3's pool. T3 takes each window's plain average over the accounts, where slopmax weights Claude plans by size when it knows every one, so a pool of Pro and Max accounts reads a little differently in each.
 - Usage comes from the readings slopmax already keeps, without calling the providers.
 - Limit resets are listed by ChatGPT, and each list is reused for five minutes. A redemption goes through the same path as `slopmax account redeem`, with the client's request id, so a retry from any machine is answered as the first was.
 - `reset-quota` lifts slopmax's blocks on the account and reads its usage again.
