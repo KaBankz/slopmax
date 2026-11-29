@@ -17,6 +17,10 @@ pub struct Now {
     pub at: Instant,
     pub offset: SignedDuration,
     pub clock: Clock,
+    /// Whether each time is read at the machine's offset at that time,
+    /// across a daylight saving change, rather than at `offset`, which
+    /// tests fix.
+    pub local: bool,
 }
 
 impl Now {
@@ -26,6 +30,16 @@ impl Now {
             at,
             offset: at.local_offset(),
             clock: Clock::local(),
+            local: true,
+        }
+    }
+
+    /// The local clock's offset at `at`.
+    fn offset_at(&self, at: Instant) -> SignedDuration {
+        if self.local {
+            at.local_offset()
+        } else {
+            self.offset
         }
     }
 
@@ -36,19 +50,20 @@ impl Now {
 
     /// The local day `at` falls on, as days since 1970-01-01.
     fn day(&self, at: Instant) -> i64 {
-        (at + self.offset).as_second().div_euclid(86_400)
+        (at + self.offset_at(at)).as_second().div_euclid(86_400)
     }
 
     /// `14:05` (or `2:05 PM`) on the local clock.
     pub fn hm(&self, at: Instant) -> String {
-        let (h, m) = at.time_of_day(self.offset);
+        let (h, m) = at.time_of_day(self.offset_at(at));
         self.clock.hm(h, m)
     }
 
     /// `14:05:09` (or `2:05:09 PM`) on the local clock.
     pub fn hms(&self, at: Instant) -> String {
-        let (h, m) = at.time_of_day(self.offset);
-        let s = (at + self.offset).as_second().rem_euclid(60) as u32;
+        let offset = self.offset_at(at);
+        let (h, m) = at.time_of_day(offset);
+        let s = (at + offset).as_second().rem_euclid(60) as u32;
         self.clock.hms(h, m, s)
     }
 
@@ -91,22 +106,36 @@ impl Now {
 
     /// `Nov 3`.
     pub fn month_day(&self, at: Instant) -> String {
-        let (_, month, day) = at.date(self.offset);
+        let (_, month, day) = at.date(self.offset_at(at));
         let name = MONTHS.get(month as usize - 1).copied().unwrap_or("?");
         format!("{name} {day}")
     }
 
-    /// A daemon's message with the one time of day it gives, `(14:00)`,
-    /// `(2:00 PM)` or after `until `, as `until` on this clock: the
-    /// daemon's can be in another zone, or write hours otherwise.
+    /// A daemon's message with the one time of day it gives, as `in 2h05m
+    /// (14:00)` or `until 14:00` (`2:00 PM` on a 12-hour clock), as `until`
+    /// on this clock: the daemon's can be in another zone, or write hours
+    /// otherwise. Other times in the message, as in a name, stay.
     pub fn retimed(&self, message: &str, until: Option<Instant>) -> String {
         let Some(until) = until else {
             return message.to_owned();
         };
+        // `in 2h05m `, or `in now `, just before `(`.
+        let after_in = |before: &str| {
+            let Some(rest) = before.strip_suffix(' ') else {
+                return false;
+            };
+            let word = rest.rsplit(' ').next().unwrap_or_default();
+            let duration = word == "now"
+                || word.starts_with(|c: char| c.is_ascii_digit())
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || "dhms".contains(c));
+            duration && rest[..rest.len() - word.len()].ends_with("in ")
+        };
         let found = message.char_indices().find_map(|(i, c)| {
             let rest = &message[i..];
             match c {
-                '(' => time_len(&rest[1..])
+                '(' if after_in(&message[..i]) => time_len(&rest[1..])
                     .filter(|&n| rest[1 + n..].starts_with(')'))
                     .map(|n| (i + 1, n)),
                 'u' if rest.starts_with("until ") => time_len(&rest[6..])
@@ -432,6 +461,7 @@ mod tests {
             at: "2026-11-01T12:00:00Z".parse().unwrap(),
             offset: SignedDuration::ZERO,
             clock: Clock::H24,
+            local: false,
         }
     }
 
@@ -486,6 +516,11 @@ mod tests {
         assert_eq!(
             now.retimed("a failed (127.0.0.1:11434 refused) until 12:00:01", at),
             "a failed (127.0.0.1:11434 refused) until 12:00:01"
+        );
+        // A name with a time in it stays as it is.
+        assert_eq!(
+            now.retimed("Work (08:00) hit a usage limit; back in 2h00m (14:00).", at),
+            "Work (08:00) hit a usage limit; back in 2h00m (9:00 AM)."
         );
     }
 

@@ -170,6 +170,9 @@ describe("notifications", () => {
     expect(noticeBody(new Notice({ ...limited, message: "a failed (127.0.0.1:11434)" }), plusTwo)).toBe(
       "a failed (127.0.0.1:11434)",
     )
+    // A name with a time in it stays as it is.
+    const named = new Notice({ ...limited, message: "Work (08:00) hit a usage limit; back in 2h00m (15:00)." })
+    expect(noticeBody(named, plusTwo)).toBe("Work (08:00) hit a usage limit; back in 2h00m (17:00).")
   })
 
   it("read plainly: the notice's own title, and the message without backticks", () => {

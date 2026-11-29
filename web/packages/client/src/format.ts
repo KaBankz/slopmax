@@ -273,8 +273,10 @@ const noticeTitles: { readonly [K in NoticeKind]: string } = {
 /** A notification's title: the notice's own, or one for its kind from a proxy older than titles. */
 export const noticeTitle = (notice: Pick<Notice, "kind" | "title">): string => notice.title ?? noticeTitles[notice.kind]
 
-// Where a daemon's message gives its one time of day: `(14:00)`, `(2:00 PM)`, or after `until `.
-const daemonClock = /(?<=\()\d{1,2}:\d{2}(?: [AP]M)?(?=\))|(?<=until )\d{1,2}:\d{2}(?: [AP]M)?(?![\d:])/
+// Where a daemon's message gives its one time of day, `in 2h05m (14:00)` or `until 14:00` (`2:00 PM` on a 12-hour
+// clock), and not a time in a name.
+const daemonClock =
+  /(?<=\bin (?:now|\d[\dhms]*) \()\d{1,2}:\d{2}(?: [AP]M)?(?=\))|(?<=\buntil )\d{1,2}:\d{2}(?: [AP]M)?(?![\d:])/
 
 /**
  * A daemon's message with the time of day it gives, `at`, on the clock in `zone`: the daemon's clock can be in
