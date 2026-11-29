@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-11-29
+
 ### Changed
 
 - Times read as your locale writes them, everywhere they're shown: `2:05 PM` where the clock has two halves, as in the US, Canada, Australia and India, and `14:05` elsewhere. The dashboard asks the browser. The terminal UI, the CLI and the messages slopmax sends take the first of `LC_ALL`, `LC_TIME` and `LANG` that is set (a locale with no region, such as `C.UTF-8`, reads 24 hours), or on Windows the time format in Windows' settings.
@@ -690,7 +692,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/KaBankz/slopmax/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/KaBankz/slopmax/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/KaBankz/slopmax/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/KaBankz/slopmax/compare/v0.20.3...v0.21.0
