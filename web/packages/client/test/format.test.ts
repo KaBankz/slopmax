@@ -10,6 +10,9 @@ import {
   duration,
   fixed,
   grouped,
+  hourCycleOf,
+  hourOfDay,
+  hourShifted,
   money,
   noticeBody,
   noticeTitle,
@@ -17,6 +20,7 @@ import {
   percent,
   providerTitle,
   until,
+  useHourCycle,
 } from "../src/format.ts"
 
 const ts = (seconds: number) => DateTime.makeUnsafe(seconds * 1000)
@@ -71,6 +75,34 @@ describe("times of day", () => {
     // Late on the first day in UTC is already the next day at +02:00.
     expect(clock(ts(23 * 3600), now, plusTwo)).toBe("Fri 01:00")
     expect(clock(ts(9 * 86_400), now, utc)).toBe("Jan 10")
+  })
+
+  it("read on two halves of the day where the locale's clock has them", () => {
+    const now = ts(10 * 3600)
+    useHourCycle("h12")
+    try {
+      expect(clock(ts(10 * 3600 + 3_540), now, utc)).toBe("10:59 AM")
+      expect(clock(ts(10 * 3600 + 3_540), now, plusTwo)).toBe("12:59 PM")
+      expect(clock(ts(86_400 + 20 * 3600 + 27 * 60), now, utc)).toBe("Fri 8:27 PM")
+      expect(clock(ts(23 * 3600), now, plusTwo)).toBe("Fri 1:00 AM")
+      expect(hourOfDay(0)).toBe("12 AM")
+      expect(hourOfDay(14)).toBe("2 PM")
+      expect(hourShifted(15, -300)).toBe("10 AM")
+      expect(hourShifted(9, 330)).toBe("2:30 PM")
+      expect(hourShifted(2, -300)).toBe("9 PM")
+    } finally {
+      useHourCycle("h23")
+    }
+    expect(hourOfDay(9)).toBe("09:00")
+    expect(hourShifted(9, 0)).toBe("09:00")
+    expect(hourShifted(9, 330)).toBe("14:30")
+  })
+
+  it("take the hour cycle of the locale", () => {
+    expect(hourCycleOf("en-US")).toBe("h12")
+    expect(hourCycleOf("en-GB")).toBe("h23")
+    expect(hourCycleOf("de-DE")).toBe("h23")
+    expect(hourCycleOf("en-IN")).toBe("h12")
   })
 
   it("name the day something happened: today, yesterday, or its date", () => {

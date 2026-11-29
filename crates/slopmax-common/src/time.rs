@@ -214,6 +214,40 @@ impl Timestamp {
                 return SignedDuration::from_secs(tm.tm_gmtoff);
             }
         }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+            use windows_sys::Win32::System::Time::{
+                FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime,
+            };
+            // FILETIME counts 100 ns from 1601-01-01.
+            let ticks = (self.as_second() + 11_644_473_600).saturating_mul(10_000_000);
+            if ticks >= 0 {
+                let file = FILETIME {
+                    dwLowDateTime: ticks as u32,
+                    dwHighDateTime: (ticks >> 32) as u32,
+                };
+                // SAFETY: each call only reads and writes the structs it is
+                // given, all valid for the call; a null zone is the
+                // machine's current one.
+                let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) =
+                    unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+                let converted = unsafe {
+                    FileTimeToSystemTime(&file, &mut utc) != 0
+                        && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+                };
+                if converted {
+                    let secs = |t: &SYSTEMTIME| {
+                        days_from_civil(i64::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay))
+                            * SECS_PER_DAY
+                            + i64::from(t.wHour) * 3_600
+                            + i64::from(t.wMinute) * 60
+                            + i64::from(t.wSecond)
+                    };
+                    return SignedDuration::from_secs(secs(&local) - secs(&utc));
+                }
+            }
+        }
         SignedDuration::ZERO
     }
 

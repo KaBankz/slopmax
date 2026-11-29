@@ -236,6 +236,12 @@ export class History extends Schema.Class<History>("History")({
   previous: Schema.optionalKey(PreviousTotals),
   /** Requests by local weekday (Monday first) and hour: 7 rows of 24. */
   activity: Schema.Array(Schema.Array(NonNegativeInt)),
+  /**
+   * The daemon's UTC offset in seconds when it answered: the local days and
+   * hours the buckets and `activity` count by are its clock's. Absent from
+   * daemons before 0.23.
+   */
+  utcOffset: Schema.optionalKey(Schema.Int),
   models: Schema.Array(NamedTotals),
   accounts: Schema.Array(AccountTotals),
   /** `Claude Code`, `Codex`, `Warmups`, `Other`, most tokens first. */

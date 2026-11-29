@@ -15,6 +15,7 @@ import {
   accountRows,
   agentProvider,
   change,
+  historyHere,
   isQuiet,
   leftAccountValue,
   machineRows,
@@ -49,6 +50,42 @@ const bucket = (label: string, requests: number, failed: number, cached?: number
 
 const history = (fields: Partial<ConstructorParameters<typeof History>[0]>) =>
   new History({ ...quietHistory("7d"), ...fields })
+
+/** A week with 4 requests on Monday at 02:00: on a UTC daemon, Sunday 22:00 in New York's summer. */
+const mondayNight = () =>
+  Array.from({ length: 7 }, (_day, day) =>
+    Array.from({ length: 24 }, (_hour, hour) => (day === 0 && hour === 2 ? 4 : 0)),
+  )
+
+describe("the daemon's hours on this page's clock", () => {
+  const utc = DateTime.zoneMakeOffset(0)
+  const newYork = DateTime.zoneMakeNamedUnsafe("America/New_York")
+  const fromUtc = history({
+    buckets: [bucket("09:00", 1, 0), bucket("Oct 3", 1, 0)],
+    activity: mondayNight(),
+    utcOffset: 0,
+  })
+
+  test("move to the page's zone", () => {
+    const here = historyHere(fromUtc, now, newYork)
+    // 2026-10-31 is summer time in New York: four hours behind.
+    expect(here.buckets.map((b) => b.label)).toEqual(["05:00", "Oct 3"])
+    expect(here.activity[6]?.[22]).toBe(4)
+    expect(here.activity.flat().reduce((a, b) => a + b, 0)).toBe(4)
+  })
+
+  test("stay put in the daemon's zone, or from a daemon that doesn't say its own", () => {
+    expect(historyHere(fromUtc, now, utc).activity).toEqual(mondayNight())
+    const old = history({ buckets: [bucket("09:00", 1, 0)], activity: mondayNight() })
+    expect(historyHere(old, now, newYork).buckets[0]?.label).toBe("09:00")
+    expect(historyHere(old, now, newYork).activity).toEqual(mondayNight())
+  })
+
+  test("read half an hour apart as such", () => {
+    const india = DateTime.zoneMakeOffset(5.5 * 3_600_000)
+    expect(historyHere(fromUtc, now, india).buckets[0]?.label).toBe("14:30")
+  })
+})
 
 test("unused value separates a configured zero price, spent quota, and an unknown price", () => {
   const row = { name: "work", provider: "claude", windows: 1, unused: 40, dollars: 0 } as const

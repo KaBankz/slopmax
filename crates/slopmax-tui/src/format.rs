@@ -5,15 +5,18 @@
 use slopmax_client::api::ledger::Sender;
 use slopmax_client::api::report::Window;
 use slopmax_client::api::{Instant, Span, Tone};
+use slopmax_common::clock::Clock;
 use slopmax_common::human;
 use slopmax_common::time::SignedDuration;
 
-/// The moment a frame is drawn, and the local clock's offset from UTC, so
-/// every time on screen agrees and tests can fix both.
+/// The moment a frame is drawn, the local clock's offset from UTC, and how
+/// that clock writes times, so every time on screen agrees and tests can
+/// fix all three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Now {
     pub at: Instant,
     pub offset: SignedDuration,
+    pub clock: Clock,
 }
 
 impl Now {
@@ -22,6 +25,7 @@ impl Now {
         Self {
             at,
             offset: at.local_offset(),
+            clock: Clock::local(),
         }
     }
 
@@ -35,21 +39,27 @@ impl Now {
         (at + self.offset).as_second().div_euclid(86_400)
     }
 
-    /// `14:05` on the local clock.
+    /// `14:05` (or `2:05 PM`) on the local clock.
     pub fn hm(&self, at: Instant) -> String {
         let (h, m) = at.time_of_day(self.offset);
-        format!("{h:02}:{m:02}")
+        self.clock.hm(h, m)
     }
 
-    /// `14:05:09` on the local clock.
+    /// `14:05:09` (or `2:05:09 PM`) on the local clock.
     pub fn hms(&self, at: Instant) -> String {
         let (h, m) = at.time_of_day(self.offset);
-        let s = (at + self.offset).as_second().rem_euclid(60);
-        format!("{h:02}:{m:02}:{s:02}")
+        let s = (at + self.offset).as_second().rem_euclid(60) as u32;
+        self.clock.hms(h, m, s)
+    }
+
+    /// The most columns [`Now::stamp`] takes: `Wed 2:05 PM` on a 12-hour
+    /// clock.
+    pub fn stamp_width(&self) -> usize {
+        self.clock.hms_width().max(4 + self.clock.hm_width())
     }
 
     /// When `at` comes: `22:59` today, `Wed 20:27` within the next six
-    /// days, `Nov 3` otherwise.
+    /// days, `Nov 3` otherwise; on a 12-hour clock `10:59 PM`.
     pub fn clock(&self, at: Instant) -> String {
         let ahead = self.day(at) - self.day(self.at);
         match ahead {
@@ -373,6 +383,7 @@ mod tests {
         Now {
             at: "2026-11-01T12:00:00Z".parse().unwrap(),
             offset: SignedDuration::ZERO,
+            clock: Clock::H24,
         }
     }
 
@@ -392,6 +403,16 @@ mod tests {
             ..now
         };
         assert_eq!(east.clock(at(base)), "01:00");
+        let twelve = Now {
+            clock: Clock::H12,
+            ..now
+        };
+        assert_eq!(twelve.clock(at(base + 3_600)), "1:00 PM");
+        assert_eq!(twelve.clock(at(base + 86_400)), "Mon 12:00 PM");
+        assert_eq!(twelve.stamp(at(base - 5)), "11:59:55 AM");
+        assert_eq!(twelve.stamp(at(base - 86_400 - 3_600)), "Sat 11:00 AM");
+        assert_eq!(twelve.stamp_width(), "Sat 11:00 AM".len());
+        assert_eq!(now.stamp_width(), "11:59:55".len().max("Sat 12:00".len()));
     }
 
     #[test]

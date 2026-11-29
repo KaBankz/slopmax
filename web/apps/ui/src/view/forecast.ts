@@ -4,7 +4,7 @@
 // served, and its last day of requests in half hours. Pure: the detail, the
 // names, `now` and the zone come in as arguments.
 import type { AccountDetail, HealthCell, PoolDetail, Span, Tone, Trend, WindowSpend } from "@slopmax/client"
-import { clock, compact, fixed, grouped, until } from "@slopmax/client/format"
+import { clock, compact, fixed, grouped, hourCycle, timeOfDay, until } from "@slopmax/client/format"
 import { DateTime } from "effect"
 import { spanTitle } from "./groups.ts"
 import { dollars } from "./words.ts"
@@ -58,10 +58,10 @@ const formats = new Map<string, Intl.DateTimeFormat>()
 
 const formatIn = (zone: DateTime.TimeZone, kind: "time" | "weekday" | "weekdayTime"): Intl.DateTimeFormat => {
   const timeZone = DateTime.zoneToString(zone)
-  const key = `${kind} ${timeZone}`
+  const key = `${kind} ${hourCycle()} ${timeZone}`
   let format = formats.get(key)
   if (format === undefined) {
-    const time = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } as const
+    const time = timeOfDay()
     format = new Intl.DateTimeFormat(
       "en-US",
       kind === "time"
@@ -102,7 +102,7 @@ const timeTicks = (from: number, to: number, zone: DateTime.TimeZone): ReadonlyA
   return ticks
 }
 
-/** A tick's words: `18:00` within a day, else the weekday, `Tue`. */
+/** A tick's words: `18:00` (or `6:00 PM`) within a day, else the weekday, `Tue`. */
 export const tickLabel = (t: number, span: Span, zone: DateTime.TimeZone): string => {
   return DateTime.formatIntl(at(t), formatIn(zone, span === "5h" ? "time" : "weekday"))
 }

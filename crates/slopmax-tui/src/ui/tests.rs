@@ -7,6 +7,7 @@ use ratatui::backend::TestBackend;
 use slopmax_client::api::ledger::{History, HistoryRange, RequestPage};
 use slopmax_client::api::report::{AgentWiring, Finding, Level, Report, Section};
 use slopmax_client::api::{AgentId, Provider, Tone};
+use slopmax_common::clock::Clock;
 use slopmax_common::time::SignedDuration;
 
 use super::draw;
@@ -32,6 +33,7 @@ pub fn now() -> Now {
     Now {
         at: "2026-11-01T09:30:00Z".parse().unwrap(),
         offset: SignedDuration::ZERO,
+        clock: Clock::H24,
     }
 }
 

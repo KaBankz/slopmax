@@ -1,6 +1,7 @@
 // Numbers, times and states written for people, as the dashboard shows them.
 // Times of day take the zone to show them in, so tests and the page agree on
-// what "local" is.
+// what "local" is, and are written as the browser's locale writes them:
+// `14:05`, or `2:05 PM` where the clock has two halves (`useHourCycle`).
 import { DateTime, Duration, Option } from "effect"
 import type { Window } from "./limits.ts"
 import { upcomingReset, usedAt } from "./limits.ts"
@@ -72,6 +73,53 @@ export const duration = (length: Duration.Duration): string => {
 export const until = (at: DateTime.DateTime, now: DateTime.DateTime): string =>
   DateTime.isGreaterThan(at, now) ? duration(DateTime.distance(now, at)) : "now"
 
+/** How times of day are written: `h23` through the day (`14:05`), `h12` in two halves (`2:05 PM`). */
+export type HourCycle = "h12" | "h23"
+
+/** The hour cycle `locale` writes times with; with none, the runtime's own locale. */
+export const hourCycleOf = (locale?: string): HourCycle => {
+  const cycle = new Intl.DateTimeFormat(locale, { hour: "numeric" }).resolvedOptions().hourCycle
+  return cycle === "h12" || cycle === "h11" ? "h12" : "h23"
+}
+
+let hours: HourCycle = hourCycleOf()
+
+/** The hour cycle times of day are written in: the browser's, unless set. */
+export const hourCycle = (): HourCycle => hours
+
+/** Writes times of day in `cycle` from now on; tests fix it, as they fix the zone. */
+export const useHourCycle = (cycle: HourCycle): void => {
+  hours = cycle
+}
+
+/**
+ * The fields of a time of day for `Intl.DateTimeFormat`, in the hour cycle in
+ * use: `14:05` (`14:05:09` with `seconds`), or `2:05 PM`.
+ */
+export const timeOfDay = (seconds = false): Intl.DateTimeFormatOptions => ({
+  hour: hours === "h23" ? "2-digit" : "numeric",
+  minute: "2-digit",
+  ...(seconds ? { second: "2-digit" } : {}),
+  hourCycle: hours,
+})
+
+/** The start of an hour of the day, 0 to 23: `14:00`, or `2 PM`. */
+export const hourOfDay = (hour: number): string =>
+  hours === "h23" ? `${two(hour)}:00` : `${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? "AM" : "PM"}`
+
+/**
+ * Hour `hour` of another clock's day, read on this one `shift` minutes ahead
+ * of it: `14:00` or `2 PM`, and `14:30` or `2:30 PM` across a half-hour
+ * difference.
+ */
+export const hourShifted = (hour: number, shift: number): string => {
+  const minutes = (((hour * 60 + shift) % 1440) + 1440) % 1440
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  if (m === 0) return hourOfDay(h)
+  return hours === "h23" ? `${two(h)}:${two(m)}` : `${h % 12 === 0 ? 12 : h % 12}:${two(m)} ${h < 12 ? "AM" : "PM"}`
+}
+
 interface ClockFormats {
   readonly time: Intl.DateTimeFormat
   readonly weekday: Intl.DateTimeFormat
@@ -84,14 +132,15 @@ const clockFormats = new Map<string, ClockFormats>()
 
 const formatsIn = (zone: DateTime.TimeZone): ClockFormats => {
   const timeZone = DateTime.zoneToString(zone)
-  let formats = clockFormats.get(timeZone)
+  const key = `${hours} ${timeZone}`
+  let formats = clockFormats.get(key)
   if (formats === undefined) {
     formats = {
-      time: new Intl.DateTimeFormat("en-US", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+      time: new Intl.DateTimeFormat("en-US", { timeZone, ...timeOfDay() }),
       weekday: new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }),
       monthDay: new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" }),
     }
-    clockFormats.set(timeZone, formats)
+    clockFormats.set(key, formats)
   }
   return formats
 }
@@ -105,7 +154,8 @@ const daysBetween = (from: DateTime.DateTime, to: DateTime.DateTime, zone: DateT
 
 /**
  * When `at` comes, on the clock in `zone`: `22:59` on today's date there,
- * `Wed 20:27` within the next six days, `Nov 3` otherwise.
+ * `Wed 20:27` within the next six days, `Nov 3` otherwise; on a 12-hour clock
+ * `10:59 PM` and `Wed 8:27 PM`.
  */
 export const clock = (at: DateTime.DateTime, now: DateTime.DateTime, zone: DateTime.TimeZone): string => {
   const formats = formatsIn(zone)

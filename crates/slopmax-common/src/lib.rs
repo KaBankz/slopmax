@@ -1,7 +1,9 @@
 //! What every slopmax crate needs: wall-clock time without a date crate,
+//! how the local clock writes times of day,
 //! random identifiers, a small logger, durations and counts in short forms
 //! for people, where slopmax keeps its files, and finding a program on PATH.
 
+pub mod clock;
 pub mod human;
 pub mod ids;
 pub mod log;

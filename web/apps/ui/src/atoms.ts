@@ -55,6 +55,7 @@ import { maskEmails, maskReport } from "./view/privacy.ts"
 import { tailnetAccess } from "./view/tailnet.ts"
 import { allRequests, csv, csvName, pageSize, type RequestFilter } from "./view/requests.ts"
 import { addToast, type Toast } from "./view/toasts.ts"
+import { historyHere } from "./view/usage.ts"
 import { count, defaultRange, failureText, importText, sentenceCase, settingChanged } from "./view/words.ts"
 
 // --- Time ------------------------------------------------------------------------
@@ -431,7 +432,9 @@ export const historyAtom = Atom.family((range: HistoryRange) =>
       get(minuteAtom)
       return Effect.gen(function* () {
         const client = yield* Api
-        return yield* client.usage.history({ query: { range } })
+        const history = yield* client.usage.history({ query: { range } })
+        // The daemon's hours, on this page's clock.
+        return historyHere(history, yield* DateTime.now, zone)
       })
     })
     .pipe(Api.runtime.factory.withReactivity(["history"])),

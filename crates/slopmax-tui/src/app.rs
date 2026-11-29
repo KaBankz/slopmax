@@ -350,6 +350,7 @@ impl App {
             Now {
                 at: now,
                 offset: now.local_offset(),
+                clock: slopmax_common::clock::Clock::H24,
             }
             .today(),
         );
@@ -678,6 +679,7 @@ impl App {
         let now = Now {
             at: self.now(),
             offset: SignedDuration::ZERO,
+            clock: slopmax_common::clock::Clock::H24,
         };
         attention(report, &now)
     }

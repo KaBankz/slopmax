@@ -221,10 +221,7 @@ mod tests {
             "Every Claude account is limited, so Claude requests fail until 11:30"
         );
         // Once the soonest limit has passed, the record goes.
-        let later = Now {
-            at: at(3),
-            offset: now().offset,
-        };
+        let later = Now { at: at(3), ..now() };
         assert!(
             records(Some(&all_limited), &later)
                 .iter()

@@ -367,6 +367,7 @@ pub fn history(
             sessions: p.sessions,
         }),
         activity: h.activity.iter().map(|day| day.to_vec()).collect(),
+        utc_offset: Some(crate::time::Timestamp::now().local_offset().as_secs()),
         models: h
             .models
             .iter()

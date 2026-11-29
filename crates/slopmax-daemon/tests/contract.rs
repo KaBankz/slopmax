@@ -248,6 +248,8 @@ fn steady(value: &mut Value, home: &str) {
                     // What depends on the day and hour the test runs.
                     "label" if value.is_string() => *value = "<day>".into(),
                     "monthly" => *value = 0.into(),
+                    // The zone the test runs in.
+                    "utcOffset" => *value = 0.into(),
                     // Which half hour a request falls in.
                     "health" => {
                         for cell in value.as_array_mut().into_iter().flatten() {
@@ -272,31 +274,41 @@ fn steady(value: &mut Value, home: &str) {
     }
 }
 
-/// `text` with each time of day it gives, `(HH:MM)`, as `(<clock>)`:
-/// messages say when something happens by the clock the test runs at.
+/// `text` with each time of day it gives, `(14:05)` or `(2:05 PM)`, as
+/// `(<clock>)`: messages say when something happens by the clock, and the
+/// locale, the test runs in.
 fn without_clock(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('(') {
         let (before, from) = rest.split_at(at);
         out.push_str(before);
-        let clock = from.as_bytes().get(..7).is_some_and(|b| {
-            b[0] == b'('
-                && b[1..3].iter().all(u8::is_ascii_digit)
-                && b[3] == b':'
-                && b[4..6].iter().all(u8::is_ascii_digit)
-                && b[6] == b')'
-        });
-        if clock {
-            out.push_str("(<clock>)");
-            rest = &from[7..];
-        } else {
-            out.push('(');
-            rest = &from[1..];
+        match clock_len(from) {
+            Some(len) => {
+                out.push_str("(<clock>)");
+                rest = &from[len..];
+            }
+            None => {
+                out.push('(');
+                rest = &from[1..];
+            }
         }
     }
     out.push_str(rest);
     out
+}
+
+/// The length of the `(14:05)` or `(2:05 PM)` that `text` starts with.
+fn clock_len(text: &str) -> Option<usize> {
+    let inner = &text[1..text.find(')')?];
+    let time = inner
+        .strip_suffix(" AM")
+        .or_else(|| inner.strip_suffix(" PM"))
+        .unwrap_or(inner);
+    let (hours, minutes) = time.split_once(':')?;
+    let digits =
+        |s: &str, lens: &[usize]| lens.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(hours, &[1, 2]) && digits(minutes, &[2])).then_some(inner.len() + 2)
 }
 
 /// Checks (or, blessing, writes) one fixture.

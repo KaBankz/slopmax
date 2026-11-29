@@ -40,6 +40,6 @@ pub mod update;
 pub mod usage;
 pub mod waste;
 
-pub use slopmax_common::{human, ids, log, time};
+pub use slopmax_common::{clock, human, ids, log, time};
 pub use slopmax_net as net;
 pub use slopmax_wire as wire;

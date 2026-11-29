@@ -235,6 +235,12 @@ pub struct History {
     pub previous: Option<PreviousTotals>,
     /// Requests by weekday (Monday first) and hour.
     pub activity: Vec<Vec<u64>>,
+    /// The daemon's UTC offset in seconds when it answered: the local days
+    /// and hours the buckets and `activity` count by are its clock's, which
+    /// a front end in another zone shifts to its own. Absent from daemons
+    /// before 0.23.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_offset: Option<i64>,
     pub models: Vec<NamedTotals>,
     pub accounts: Vec<AccountTotals>,
     pub agents: Vec<NamedTotals>,
