@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-11-29
+
 ### Changed
 
 - Over the tailnet, T3 Code on your other machines reads slopmax's usage as a CLIProxyAPI hub without slopmax's `api_key`, as the dashboard opens there: your tailnet login may look, with any management key. Redeeming a limit reset and clearing an account's blocks still take the key or an admin machine. A wrong key used to get T3 a 401, and its limits read as unavailable.
@@ -702,7 +704,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.23.1...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/KaBankz/slopmax/compare/v0.23.1...v0.24.0
 [0.23.1]: https://github.com/KaBankz/slopmax/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/KaBankz/slopmax/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/KaBankz/slopmax/compare/v0.21.1...v0.22.0
