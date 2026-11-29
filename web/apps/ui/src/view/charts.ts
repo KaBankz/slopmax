@@ -2,7 +2,7 @@
 // bucket is labeled, the cache and first-byte axes, and the words of every
 // axis label and tooltip. The SVG itself is in components/charts.tsx.
 import type { History, HistoryBucket, HistoryRange } from "@slopmax/client"
-import { compact, fixed, grouped, providerTitle } from "@slopmax/client/format"
+import { compact, fixed, grouped, hourOfDay, providerTitle } from "@slopmax/client/format"
 import { count, dollars } from "./words.ts"
 
 /** A point on a figure's trend line: its bucket's label, its tooltip, and its value, if it has one. */
@@ -187,7 +187,7 @@ export const rhythm = (activity: ReadonlyArray<ReadonlyArray<number>>): Readonly
   return [
     {
       title: "Busiest hour",
-      value: `${weekdays[hour.day] ?? ""} ${String(hour.hour).padStart(2, "0")}:00`,
+      value: `${weekdays[hour.day] ?? ""} ${hourOfDay(hour.hour)}`,
       note: count(hour.n, "request"),
     },
     { title: "Busiest day", value: weekdayNames[day] ?? "", note: `${share(days[day] ?? 0, total)} of requests` },
@@ -198,4 +198,4 @@ export const rhythm = (activity: ReadonlyArray<ReadonlyArray<number>>): Readonly
 
 /** An activity cell as a time and the number of client requests answered. */
 export const activityTip = (day: number, hour: number, n: number): string =>
-  `${weekdays[day] ?? ""} ${String(hour).padStart(2, "0")}:00 | ${grouped(n)} answered`
+  `${weekdays[day] ?? ""} ${hourOfDay(hour)} | ${grouped(n)} answered`

@@ -51,7 +51,7 @@ usage-rs = { version = "7.4.0", default-features = false, features = ["help", "d
 
 [workspace.lints.rust]
 # Unsafe code lives in seven places, each allowed where it is written: the
-# local time offset (slopmax-common), turning off terminal echo for secrets
+# local time offset and time format (slopmax-common), turning off terminal echo for secrets
 # (the CLI), keeping the CLI's standard handles out of the background proxy on
 # Windows (the CLI), making refused local connections fail at once on Windows
 # (slopmax-net), hearing Windows sleep and wake before a token refresh

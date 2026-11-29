@@ -1,5 +1,6 @@
 //! A small leveled logger writing to stderr, which the background proxy
-//! redirects to its log file.
+//! redirects to its log file. Lines are stamped in UTC, except at a
+//! terminal, where a person reads them on the local clock.
 //!
 //! `SLOPMAX_LOG` sets the level: `error`, `warn`, `info`, `debug`, or `off`.
 //! Filters in the `slopmax=debug` form that earlier versions documented are
@@ -9,6 +10,7 @@ use std::fmt::{self, Write as _};
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use crate::clock::Clock;
 use crate::time::Timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,6 +55,8 @@ impl Level {
 /// The most verbose level written; 0 means logging is off.
 static MAX_LEVEL: AtomicU8 = AtomicU8::new(Level::Warn as u8);
 static COLOR: AtomicBool = AtomicBool::new(false);
+/// Whether stderr is a terminal, so a person reads the lines as they come.
+static TERMINAL: AtomicBool = AtomicBool::new(false);
 
 /// Sets the level from `SLOPMAX_LOG`, or `default` when it is unset or
 /// unreadable.
@@ -62,8 +66,12 @@ pub fn init(default: Level) {
         .and_then(|filter| parse_filter(&filter))
         .unwrap_or(Some(default));
     MAX_LEVEL.store(level.map_or(0, |l| l as u8), Ordering::Relaxed);
-    let color = std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal();
-    COLOR.store(color, Ordering::Relaxed);
+    let terminal = std::io::stderr().is_terminal();
+    TERMINAL.store(terminal, Ordering::Relaxed);
+    COLOR.store(
+        std::env::var_os("NO_COLOR").is_none() && terminal,
+        Ordering::Relaxed,
+    );
 }
 
 /// Reads `info` or `slopmax=info,other=warn`; the last directive for
@@ -84,7 +92,12 @@ pub fn enabled(level: Level) -> bool {
 
 #[doc(hidden)]
 pub fn write(level: Level, args: fmt::Arguments<'_>) {
-    let time = Timestamp::now().display_millis();
+    let now = Timestamp::now();
+    let time = if TERMINAL.load(Ordering::Relaxed) {
+        Clock::local().log_stamp(now)
+    } else {
+        now.display_millis().to_string()
+    };
     let label = if COLOR.load(Ordering::Relaxed) {
         format!("\x1b[{}m{}\x1b[0m", level.color(), level.label())
     } else {

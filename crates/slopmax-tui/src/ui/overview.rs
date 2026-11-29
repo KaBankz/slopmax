@@ -331,7 +331,7 @@ pub fn draw(app: &App, flow: &mut Flow<'_>, now: &Now) {
             };
             flow.columns(&widths, 3, |i, column| {
                 if i == 0 {
-                    hours_chart(column, history);
+                    hours_chart(column, history, now);
                 }
                 if i == 1 || !wide {
                     if !wide {
@@ -379,7 +379,7 @@ fn today_stats(history: &History) -> Vec<Stat> {
     ]
 }
 
-fn hours_chart(flow: &mut Flow<'_>, history: &History) {
+fn hours_chart(flow: &mut Flow<'_>, history: &History, now: &Now) {
     let theme = flow.theme;
     flow.line(Line::from(vec![Span::styled(
         "Tokens by hour",
@@ -390,10 +390,13 @@ fn hours_chart(flow: &mut Flow<'_>, history: &History) {
     // In the Tokens figure's pink, as the dashboard's.
     let style = theme.spark(2);
     column_chart(flow.buf, area, &values, |_| style, false);
+    // The daemon's hours, on this clock.
+    let shift = super::usage::shift(history, now);
     let labels: Vec<String> = (0..24)
         .map(|h| {
             if h % 6 == 0 {
-                format!("{h:02}")
+                let mins = (i64::from(h) * 60 + shift).rem_euclid(24 * 60);
+                now.clock.axis_hour((mins / 60) as u32)
             } else {
                 String::new()
             }

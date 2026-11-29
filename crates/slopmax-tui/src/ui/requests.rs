@@ -24,19 +24,23 @@ pub fn end_words(end: RequestEnd) -> &'static str {
 /// Column widths of the feed at `width`: time, status, model, account,
 /// agent, tokens, cost, time taken.
 struct Columns {
+    time: usize,
     model: usize,
     account: usize,
     agent: usize,
     first_byte: bool,
 }
 
-fn columns(width: u16, detailed: bool) -> Columns {
+fn columns(width: u16, detailed: bool, now: &Now) -> Columns {
     let agent = if detailed && width >= 110 { 13 } else { 0 };
     let first_byte = detailed && width >= 96;
-    let fixed = 1 + 10 + 7 + 8 + 9 + 8 + agent + if first_byte { 8 } else { 0 };
+    // Room for the longest time and a space: `Wed 14:05` or `Wed 2:05 PM`.
+    let time = now.stamp_width() + 1;
+    let fixed = 1 + time + 7 + 8 + 9 + 8 + agent + if first_byte { 8 } else { 0 };
     let rest = (width as usize).saturating_sub(fixed).max(16);
     let model = rest * 11 / 20;
     Columns {
+        time,
         model,
         account: rest - model,
         agent,
@@ -51,14 +55,15 @@ fn pad(text: &str, width: usize) -> String {
 }
 
 /// The feed's column titles.
-fn heading(width: u16, detailed: bool) -> String {
-    let c = columns(width, detailed);
+fn heading(width: u16, detailed: bool, now: &Now) -> String {
+    let c = columns(width, detailed, now);
     let mut out = format!(
-        " {:<10}{:<7}{}{}",
+        " {:<w$}{:<7}{}{}",
         "Time",
         "Status",
         pad("Model", c.model),
-        pad("Account", c.account)
+        pad("Account", c.account),
+        w = c.time
     );
     if c.agent > 0 {
         out.push_str(&pad("Agent", c.agent));
@@ -117,12 +122,13 @@ pub fn feed_row(
     };
     if !detailed && width < COMPACT_BELOW {
         // The time, how it went, the model, and the figures.
+        let time_w = now.clock.hm_width() + 1;
         let model_w = (width as usize)
-            .saturating_sub(1 + 6 + 2 + 7 + 8 + 7)
+            .saturating_sub(1 + time_w + 2 + 7 + 8 + 7)
             .max(8);
         return Line::from(vec![
             marker,
-            Span::styled(format!("{:<6}", now.hm(r.at)), theme.muted()),
+            Span::styled(format!("{:<time_w$}", now.hm(r.at)), theme.muted()),
             Span::styled(mark, theme.tone(tone)),
             Span::raw(" "),
             Span::styled(pad(model, model_w), model_style),
@@ -131,14 +137,17 @@ pub fn feed_row(
             Span::raw(format!("{:>7}", short_ms(r.ms))),
         ]);
     }
-    let c = columns(width, detailed);
+    let c = columns(width, detailed, now);
     let account = match r.account.as_deref() {
         Some("") | None => "—".to_owned(),
         Some(id) => app.data.account_name(id).to_owned(),
     };
     let mut spans = vec![
         marker,
-        Span::styled(format!("{:<10}", now.stamp(r.at)), theme.muted()),
+        Span::styled(
+            format!("{:<w$}", now.stamp(r.at), w = c.time),
+            theme.muted(),
+        ),
         Span::styled(mark, theme.tone(tone)),
         Span::styled(
             format!(" {:<5}", r.status),
@@ -247,7 +256,7 @@ pub fn draw(app: &App, flow: &mut Flow<'_>, now: &Now) {
     }
     let rows = app.feed();
     flow.line(Line::from(Span::styled(
-        heading(flow.width, true),
+        heading(flow.width, true, now),
         theme.muted(),
     )));
     if rows.is_empty() {

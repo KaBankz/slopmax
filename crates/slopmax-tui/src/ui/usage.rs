@@ -7,6 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use slopmax_client::api::ledger::{History, HistoryBucket, HistoryRange, NamedTotals, Totals};
 use slopmax_client::api::{Provider, Tone};
+use slopmax_common::clock::Clock;
 
 use super::widgets::{
     Flow, Stat, TWO_COLUMNS, axis_labels, bar_row, braille_lines, change, scaled_columns, shade,
@@ -21,6 +22,58 @@ pub fn cache_note(cached: Option<f64>) -> String {
         Some(cached) => format!("{:.0}% from cache", cached * 100.0),
         None => "no cache reads".into(),
     }
+}
+
+/// Minutes to add to the daemon's clock to read this one's: none on the
+/// daemon's machine, some when the terminal UI reaches a hub in another
+/// zone.
+pub fn shift(history: &History, now: &Now) -> i64 {
+    history
+        .utc_offset
+        .map_or(0, |theirs| (now.offset.as_secs() - theirs) / 60)
+}
+
+/// Hour `hour` of the daemon's day on this clock, `shift` minutes on: `9
+/// AM`, or `9:30 AM` across a half-hour difference.
+pub fn hour_here(hour: u32, shift: i64, clock: Clock) -> String {
+    let mins = (i64::from(hour) * 60 + shift).rem_euclid(24 * 60);
+    let (h, m) = ((mins / 60) as u32, (mins % 60) as u32);
+    if m == 0 {
+        clock.hour(h)
+    } else {
+        clock.hm(h, m)
+    }
+}
+
+/// The labels under a history's columns: its days as they come (`Oct 3`),
+/// its hours (`09:00` on the daemon's clock) as this clock reads them (`9
+/// AM`).
+pub fn bucket_labels(history: &History, now: &Now) -> Vec<String> {
+    let shift = shift(history, now);
+    history
+        .buckets
+        .iter()
+        .map(
+            |b| match b.label.strip_suffix(":00").map(str::parse::<u32>) {
+                Some(Ok(hour)) if hour < 24 => hour_here(hour, shift, now.clock),
+                _ => b.label.clone(),
+            },
+        )
+        .collect()
+}
+
+/// A week of requests by weekday and hour on the daemon's clock, moved to
+/// this one's by the nearest whole hour.
+pub fn activity_here(activity: &[Vec<u64>], shift: i64) -> Vec<Vec<u64>> {
+    let hours = (shift as f64 / 60.0).round() as i64;
+    let mut out = vec![vec![0; 24]; 7];
+    for (day, row) in activity.iter().enumerate().take(7) {
+        for (hour, n) in row.iter().enumerate().take(24) {
+            let at = (day as i64 * 24 + hour as i64 + hours).rem_euclid(7 * 24);
+            out[(at / 24) as usize][(at % 24) as usize] += n;
+        }
+    }
+    out
 }
 
 /// Today's tokens hour by hour, all 24 hours.
@@ -163,7 +216,7 @@ const DAY_PARTS: [&str; 4] = ["Nights", "Mornings", "Afternoons", "Evenings"];
 /// What the grid says in words, as (title, figure, note): the busiest hour,
 /// the busiest day, the part of the day most requests fall in, and the
 /// weekends' share. None when no request was made.
-pub fn rhythm(activity: &[Vec<u64>]) -> Vec<(&'static str, String, String)> {
+pub fn rhythm(activity: &[Vec<u64>], clock: Clock) -> Vec<(&'static str, String, String)> {
     let total: u64 = activity.iter().flatten().sum();
     if total == 0 {
         return Vec::new();
@@ -199,7 +252,7 @@ pub fn rhythm(activity: &[Vec<u64>]) -> Vec<(&'static str, String, String)> {
     vec![
         (
             "Busiest hour",
-            format!("{} {:02}:00", WEEKDAYS[hour.0.min(6)], hour.1),
+            format!("{} {}", WEEKDAYS[hour.0.min(6)], clock.hour(hour.1 as u32)),
             format::count(hour.2, "request"),
         ),
         (
@@ -260,7 +313,7 @@ fn nothing_yet(flow: &mut Flow<'_>) {
     )));
 }
 
-pub fn draw_usage(app: &App, flow: &mut Flow<'_>, _now: &Now) {
+pub fn draw_usage(app: &App, flow: &mut Flow<'_>, now: &Now) {
     let Some(history) = header(app, flow) else {
         return;
     };
@@ -347,7 +400,7 @@ pub fn draw_usage(app: &App, flow: &mut Flow<'_>, _now: &Now) {
         .map(|i| theme.series(i))
         .collect();
     stacked_columns(flow.buf, inset(area), &stacks, &styles, true);
-    let labels: Vec<String> = history.buckets.iter().map(|b| b.label.clone()).collect();
+    let labels = bucket_labels(history, now);
     flow.line(Line::from(Span::styled(
         format!(" {}", axis_labels(&labels, inset(area).width)),
         theme.muted(),
@@ -441,7 +494,8 @@ pub fn draw_usage(app: &App, flow: &mut Flow<'_>, _now: &Now) {
             "When you work",
             Some(Line::from(Span::styled("requests by hour", theme.muted()))),
         );
-        activity(flow, &history.activity);
+        let here = activity_here(&history.activity, shift(history, now));
+        activity(flow, &here, now.clock);
         flow.gap();
     }
 
@@ -624,14 +678,14 @@ fn token_mix(flow: &mut Flow<'_>, total: &Totals) {
 /// Requests by weekday and hour, as a contribution graph: a cell per hour
 /// in four levels of the Requests blue by where it ranks among the busy
 /// hours, and what the grid says in words beneath.
-fn activity(flow: &mut Flow<'_>, activity: &[Vec<u64>]) {
+fn activity(flow: &mut Flow<'_>, activity: &[Vec<u64>], clock: Clock) {
     let theme = flow.theme;
     let grid = levels(activity);
     let cell = if flow.width >= 6 + 24 * 3 { 3 } else { 2 };
     let mut axis = String::from("      ");
     for hour in 0..24 {
         let label = if hour % 6 == 0 {
-            format!("{hour:02}")
+            clock.axis_hour(hour)
         } else {
             String::new()
         };
@@ -661,7 +715,7 @@ fn activity(flow: &mut Flow<'_>, activity: &[Vec<u64>]) {
     // doesn't fit whole.
     let mut line = vec![Span::raw(" ")];
     let mut used = 1usize;
-    for (title, value, note) in rhythm(activity) {
+    for (title, value, note) in rhythm(activity, clock) {
         let item = [
             Span::styled(format!("{title} "), theme.muted()),
             Span::styled(value, theme.strong()),
@@ -685,7 +739,7 @@ fn activity(flow: &mut Flow<'_>, activity: &[Vec<u64>]) {
     flow.line(Line::from(line));
 }
 
-pub fn draw_performance(app: &App, flow: &mut Flow<'_>, _now: &Now) {
+pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
     let Some(history) = header(app, flow) else {
         return;
     };
@@ -737,7 +791,7 @@ pub fn draw_performance(app: &App, flow: &mut Flow<'_>, _now: &Now) {
         ],
     );
     flow.gap();
-    let labels: Vec<String> = history.buckets.iter().map(|b| b.label.clone()).collect();
+    let labels = bucket_labels(history, now);
 
     flow.section(
         "Reliability",
@@ -1094,7 +1148,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            rhythm(&week),
+            rhythm(&week, Clock::H24),
             vec![
                 ("Busiest hour", "Tue 20:00".into(), "9 requests".into()),
                 ("Busiest day", "Tuesday".into(), "90% of requests".into()),
@@ -1102,7 +1156,25 @@ mod tests {
                 ("Weekends", "10%".into(), "of requests".into()),
             ]
         );
-        assert!(rhythm(&[vec![0, 0]]).is_empty());
+        assert_eq!(rhythm(&week, Clock::H12)[0].1, "Tue 8 PM");
+        assert!(rhythm(&[vec![0, 0]], Clock::H24).is_empty());
+    }
+
+    #[test]
+    fn the_daemons_hours_read_on_this_clock() {
+        // A daemon on UTC, read from New York in winter: five hours back.
+        assert_eq!(hour_here(15, -300, Clock::H12), "10 AM");
+        assert_eq!(hour_here(2, -300, Clock::H24), "21:00");
+        // India is half an hour off the hour.
+        assert_eq!(hour_here(9, 330, Clock::H12), "2:30 PM");
+        let mut week = vec![vec![0; 24]; 7];
+        week[0][2] = 4; // Monday 02:00 UTC is Sunday 21:00 in New York.
+        week[6][23] = 1; // Sunday 23:00 is Monday 04:00 in Tokyo.
+        let ny = activity_here(&week, -300);
+        assert_eq!(ny[6][21], 4);
+        assert_eq!(ny.iter().flatten().sum::<u64>(), 5);
+        assert_eq!(activity_here(&week, 9 * 60)[0][8], 1);
+        assert_eq!(activity_here(&week, 0), week);
     }
 
     #[test]

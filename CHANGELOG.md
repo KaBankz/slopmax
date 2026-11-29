@@ -4,6 +4,16 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Changed
+
+- Times read as your locale writes them, everywhere they're shown: `2:05 PM` where the clock has two halves, as in the US, Canada, Australia and India, and `14:05` elsewhere. The dashboard asks the browser. The terminal UI, the CLI and the messages slopmax sends take the first of `LC_ALL`, `LC_TIME` and `LANG` that is set (a locale with no region, such as `C.UTF-8`, reads 24 hours), or on Windows the time format in Windows' settings.
+- Reaching slopmax in another time zone, such as on a server kept in UTC, the dashboard and the terminal UI show the hours of the usage charts and the week's activity on their own clock. A day still runs from midnight where slopmax runs.
+- `slopmax proxy logs`, and the proxy's log when it writes to a terminal, show each line's time on the local clock. The log file keeps UTC.
+
+### Fixed
+
+- On Windows, times show in the local time zone, and usage is counted by local day and hour. Both followed UTC.
+
 ## [0.22.0] - 2026-11-29
 
 ### Added

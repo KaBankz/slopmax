@@ -833,15 +833,15 @@ fn back(until: Option<Timestamp>, now: Timestamp) -> String {
         .unwrap_or_default()
 }
 
-/// `in 2h05m (14:00)`, in local time.
+/// `in 2h05m (14:00)`, on the local clock.
 fn when(at: Timestamp, now: Timestamp) -> String {
     format!("in {} ({})", human::until(at, now), clock(at))
 }
 
-/// `14:00`, in local time.
+/// `14:00` (or `2:00 PM`), on the local clock.
 fn clock(at: Timestamp) -> String {
     let (hour, minute) = at.time_of_day(at.local_offset());
-    format!("{hour:02}:{minute:02}")
+    crate::clock::Clock::local().hm(hour, minute)
 }
 
 #[cfg(test)]

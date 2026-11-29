@@ -320,6 +320,7 @@
         0
       ]
     ],
+    "utcOffset": 0,
     "models": [
       {
         "name": "claude-fable-5-1",

@@ -6,6 +6,7 @@
 // theme's chart colors, and state colors where they mean a state (a failure
 // is destructive).
 import type { History } from "@slopmax/client"
+import { hourOfDay } from "@slopmax/client/format"
 import { cva } from "class-variance-authority"
 import type { DateTime } from "effect"
 import { AreaChart, BarChart, CartesianGrid, ComposedChart, ReferenceLine, XAxis, YAxis } from "recharts"
@@ -424,8 +425,6 @@ const cell = cva("rounded-xs", {
   },
 })
 
-const hourLabels = ["00:00", "06:00", "12:00", "18:00"]
-
 /**
  * The week by hour, as a contribution graph: a square per weekday and hour,
  * in four levels by how busy it was, with an accessible hourly readout.
@@ -433,6 +432,7 @@ const hourLabels = ["00:00", "06:00", "12:00", "18:00"]
 export function Heatmap({ activity }: { readonly activity: ReadonlyArray<ReadonlyArray<number>> }) {
   const grid = levels(activity)
   const facts = rhythm(activity)
+  const hourLabels = [0, 6, 12, 18].map(hourOfDay)
   return (
     <div className="flex flex-col gap-6 @3xl:flex-row @3xl:items-start">
       <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-3">

@@ -11,4 +11,6 @@ semi = false
 [test]
 # `bun test` from web/ finds every package's tests; `bun test <dir>` runs one package.
 root = "."
+# Times of day in 24 hours in every test; see the file.
+preload = ["./packages/client/test/setup.ts"]
 coverageSkipTestFiles = true

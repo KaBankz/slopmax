@@ -310,13 +310,17 @@ pub(super) async fn logs(lines: usize, follow: bool) -> Result<()> {
     let tail = String::from_utf8_lossy(&bytes);
     let shown: Vec<&str> = tail.lines().collect();
     let mut out = std::io::stdout();
+    // The log keeps UTC; each line is shown on the local clock.
+    let clock = slopmax_core::clock::Clock::local();
     for line in &shown[shown.len().saturating_sub(lines)..] {
-        writeln!(out, "{line}")?;
+        writeln!(out, "{}", clock.log_line(line))?;
     }
     if !follow {
         return Ok(());
     }
     let mut position = len;
+    // What came after the last whole line, until the rest of it is written.
+    let mut partial = Vec::new();
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let len = std::fs::metadata(&path).map_or(0, |m| m.len());
@@ -324,13 +328,18 @@ pub(super) async fn logs(lines: usize, follow: bool) -> Result<()> {
             // Truncated or replaced: start over from the top.
             file = std::fs::File::open(&path)?;
             position = 0;
+            partial.clear();
         }
         if len > position {
             file.seek(SeekFrom::Start(position))?;
-            let mut chunk = Vec::new();
-            (&mut file).take(len - position).read_to_end(&mut chunk)?;
-            out.write_all(&chunk)?;
-            out.flush()?;
+            (&mut file).take(len - position).read_to_end(&mut partial)?;
+            if let Some(end) = partial.iter().rposition(|&b| b == b'\n') {
+                let whole: Vec<u8> = partial.drain(..=end).collect();
+                for line in String::from_utf8_lossy(&whole).lines() {
+                    writeln!(out, "{}", clock.log_line(line))?;
+                }
+                out.flush()?;
+            }
             position = len;
         }
     }

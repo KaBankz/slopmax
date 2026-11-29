@@ -4,8 +4,8 @@
 // ledger's own shape (`GET /history`).
 import {
   agentFacts,
-  type History,
-  type HistoryBucket,
+  History,
+  HistoryBucket,
   type LeftAccount,
   matchesAny,
   providerFacts,
@@ -13,9 +13,36 @@ import {
   type Summary,
   Totals,
 } from "@slopmax/client"
-import { compact, fixed, grouped, providerTitle } from "@slopmax/client/format"
+import { compact, fixed, grouped, hourShifted, providerTitle } from "@slopmax/client/format"
+import { DateTime } from "effect"
 import { cacheShare, type SparkPoint } from "./charts.ts"
 import { count, dollars, priced } from "./words.ts"
+
+/**
+ * A history as the daemon counts it, read on this page's clock: its hours
+ * (`09:00` on the daemon's clock) as `zone` reads them at `at`, and the week's
+ * activity moved by the nearest whole hour. Nothing moves on the daemon's own
+ * machine, or with a daemon too old to say its offset.
+ */
+export const historyHere = (history: History, at: DateTime.DateTime, zone: DateTime.TimeZone): History => {
+  const theirs = history.utcOffset
+  const ours = DateTime.zonedOffset(DateTime.setZone(at, zone)) / 60_000
+  const shift = theirs === undefined ? 0 : Math.round(ours - theirs / 60)
+  const buckets = history.buckets.map((bucket) => {
+    const hour = /^(\d{2}):00$/.exec(bucket.label)?.[1]
+    return hour === undefined ? bucket : new HistoryBucket({ ...bucket, label: hourShifted(Number(hour), shift) })
+  })
+  const hours = Math.round(shift / 60)
+  const activity = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0))
+  history.activity.slice(0, 7).forEach((row, day) =>
+    row.slice(0, 24).forEach((n, hour) => {
+      const cell = (((day * 24 + hour + hours) % 168) + 168) % 168
+      const target = activity[Math.floor(cell / 24)]
+      if (target !== undefined) target[cell % 24] = (target[cell % 24] ?? 0) + n
+    }),
+  )
+  return new History({ ...history, buckets, activity })
+}
 
 /** How a figure moved since the span before. */
 export interface Change {
