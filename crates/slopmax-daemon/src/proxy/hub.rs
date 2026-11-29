@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use slopmax_api::tailnet::Access;
 
 use super::tailnet::Seen;
-use super::{App, RedeemError, caller, constant_time_eq, json_reply};
+use super::{App, Denied, RedeemError, caller, constant_time_eq, json_reply};
 use crate as daemon;
 use crate::account::Account;
 use crate::config::Config;
@@ -43,33 +43,70 @@ const CREDITS_FRESH: SignedDuration = SignedDuration::from_mins(5);
 type Answer = Result<Value, (StatusCode, String)>;
 
 /// Answers a request under `/v0/management/`.
+///
+/// Listing the accounts and reading their usage and credits show what
+/// slopmax's page shows, so whoever may look at slopmax may: a tailnet
+/// login in `[tailscale] users` needs no key, as on the page. Spending a
+/// credit and clearing an account's blocks change slopmax, so they need
+/// whoever may manage it.
 pub(super) async fn handle(app: Arc<App>, request: Request, seen: &Seen) -> Response {
-    let config = app.config();
-    let admitted = caller(&app, &config, request.headers(), seen, Access::Admin)
-        .await
-        .is_ok();
-    if !admitted && !has_management_key(&config, request.headers()) {
-        return fail(
-            StatusCode::UNAUTHORIZED,
-            "missing or invalid management key; use slopmax's api_key",
-        );
-    }
     let (parts, incoming) = request.into_parts();
+    if let Some(refused) = refusal(&app, &parts.headers, seen, Access::View).await {
+        return refused;
+    }
     let path = parts.uri.path().trim_start_matches("/v0/management/");
-    match (parts.method, path) {
+    match (parts.method.clone(), path) {
         (Method::GET, "auth-files") => auth_files(&app),
         (Method::POST, "api-call") => match read_json::<Call>(incoming).await {
-            Some(call) => api_call(&app, call).await,
+            Some(call) => {
+                if call.spends()
+                    && let Some(refused) = refusal(&app, &parts.headers, seen, Access::Admin).await
+                {
+                    return refused;
+                }
+                api_call(&app, call).await
+            }
             None => fail(StatusCode::BAD_REQUEST, "invalid body"),
         },
-        (Method::POST, "reset-quota") => match read_json::<Index>(incoming).await {
-            Some(Index { auth_index }) => reset_quota(app, &auth_index),
-            None => fail(StatusCode::BAD_REQUEST, "auth_index is required"),
-        },
+        (Method::POST, "reset-quota") => {
+            if let Some(refused) = refusal(&app, &parts.headers, seen, Access::Admin).await {
+                return refused;
+            }
+            match read_json::<Index>(incoming).await {
+                Some(Index { auth_index }) => reset_quota(app, &auth_index),
+                None => fail(StatusCode::BAD_REQUEST, "auth_index is required"),
+            }
+        }
         _ => fail(
             StatusCode::NOT_FOUND,
             "slopmax serves auth-files, api-call, and reset-quota of CLIProxyAPI's management API",
         ),
+    }
+}
+
+/// The answer to a caller who may not do what `need`s, with the
+/// management key or as [`caller`] takes them. A caller slopmax doesn't
+/// know hears to use the management key; a tailnet login, what it lacks.
+async fn refusal(
+    app: &Arc<App>,
+    headers: &HeaderMap,
+    seen: &Seen,
+    need: Access,
+) -> Option<Response> {
+    let config = app.config();
+    if has_management_key(&config, headers) {
+        return None;
+    }
+    match caller(app, &config, headers, seen, need).await {
+        Ok(_) => None,
+        Err(Denied::NoKey) => Some(fail(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid management key; use slopmax's api_key",
+        )),
+        Err(denied) => {
+            let (status, message) = denied.answer();
+            Some(fail(status, &message))
+        }
     }
 }
 
@@ -185,16 +222,27 @@ struct Call {
     data: String,
 }
 
+impl Call {
+    /// The URL it names, without the query, which only picks a format: the
+    /// answer is slopmax's own either way.
+    fn target(&self) -> &str {
+        let url = self.url.trim();
+        url.split_once('?').map_or(url, |(path, _)| path)
+    }
+
+    /// Whether it spends a reset credit, which changes slopmax.
+    fn spends(&self) -> bool {
+        self.method.trim().eq_ignore_ascii_case("POST") && self.target() == CODEX_CONSUME
+    }
+}
+
 async fn api_call(app: &App, call: Call) -> Response {
     let Some(account) = find(app, &call.auth_index) else {
         return fail(StatusCode::BAD_REQUEST, "no account has this auth_index");
     };
     let now = Timestamp::now();
     let method = call.method.trim().to_ascii_uppercase();
-    // The query only picks a format; the answer is slopmax's own either way.
-    let url = call.url.trim();
-    let url = url.split_once('?').map_or(url, |(path, _)| path);
-    let answer = match (method.as_str(), url, account.provider) {
+    let answer = match (method.as_str(), call.target(), account.provider) {
         ("GET", CLAUDE_USAGE, ProviderId::Claude) => {
             reading(app, &account).map(|limits| claude_usage(&limits, now))
         }

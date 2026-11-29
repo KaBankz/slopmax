@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Changed
+
+- Over the tailnet, T3 Code on your other machines reads slopmax's usage as a CLIProxyAPI hub without slopmax's `api_key`, as the dashboard opens there: your tailnet login may look, with any management key. Redeeming a limit reset and clearing an account's blocks still take the key or an admin machine. A wrong key used to get T3 a 401, and its limits read as unavailable.
+
 ## [0.23.1] - 2026-11-29
 
 ### Fixed
