@@ -184,8 +184,20 @@ struct Store {
     spent: BTreeMap<(i64, Arc<str>), Spent>,
 }
 
+/// `entry`'s model's price, as it costs when kept.
+fn price_of(entry: &Entry, prices: &BTreeMap<String, Custom>) -> Option<pricing::Pricing> {
+    entry
+        .model
+        .as_deref()
+        .and_then(|model| pricing::price(model, prices))
+}
+
 impl Store {
     fn add(&mut self, entry: &Entry, prices: &BTreeMap<String, Custom>) {
+        self.add_priced(entry, price_of(entry, prices));
+    }
+
+    fn add_priced(&mut self, entry: &Entry, price: Option<pricing::Pricing>) {
         if entry.account.is_empty() {
             return;
         }
@@ -199,9 +211,7 @@ impl Store {
         } else if entry.answered() {
             spent.answered += 1;
             spent.tokens += entry.tokens();
-            if let Some(model) = &entry.model
-                && let Some(price) = pricing::price(model, prices)
-            {
+            if let Some(price) = price {
                 spent.cost += price.cost(
                     entry.input,
                     entry.output,
@@ -247,12 +257,29 @@ fn step_of(at: Timestamp) -> i64 {
 /// The readings and spending the daemon keeps: none until they are built
 /// (the daemon builds them as it starts), then the last week's, kept
 /// current as requests settle and readings are written.
+///
+/// A request that settles, or a reading written, never waits on a page
+/// reading them: [`Kept::add`] runs on the daemon's one runtime thread and
+/// [`Kept::sampled`] under the ledger's lock, so when a reader holds what
+/// is kept they leave their part in `pending` instead, and whoever takes it
+/// next counts that first.
 #[derive(Debug, Default)]
 pub struct Kept {
     stage: Mutex<Stage>,
+    /// What came while the store was held, oldest first. Held only to push
+    /// or take, never across other work or another lock.
+    pending: Mutex<Pending>,
     /// Held through a build, so a second caller waits for the first's
     /// rather than reading the ledger again.
     building: Mutex<()>,
+}
+
+#[derive(Debug, Default)]
+struct Pending {
+    /// Each with its model's price when it settled, as it would have been
+    /// counted then.
+    entries: Vec<(Entry, Option<pricing::Pricing>)>,
+    samples: Vec<Sample>,
 }
 
 #[derive(Debug, Default)]
@@ -264,26 +291,78 @@ enum Stage {
     Ready(Box<Store>),
 }
 
-impl Kept {
-    fn stage(&self) -> std::sync::MutexGuard<'_, Stage> {
-        self.stage.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// Counts a request that settled, once anything is kept.
-    pub fn add(&self, entry: &Entry, prices: &BTreeMap<String, Custom>) {
-        match &mut *self.stage() {
+impl Stage {
+    fn add(&mut self, entry: &Entry, price: Option<pricing::Pricing>) {
+        match self {
             Stage::Cold => {}
             Stage::Building(waiting, _) => waiting.push(entry.clone()),
-            Stage::Ready(store) => store.add(entry, prices),
+            Stage::Ready(store) => store.add_priced(entry, price),
         }
     }
 
-    /// Keeps readings just written, once anything is kept.
-    pub fn sampled(&self, samples: &[Sample]) {
-        match &mut *self.stage() {
+    fn sampled(&mut self, samples: &[Sample]) {
+        match self {
             Stage::Cold => {}
             Stage::Building(_, waiting) => waiting.extend_from_slice(samples),
             Stage::Ready(store) => store.sampled(samples),
+        }
+    }
+}
+
+impl Kept {
+    /// What is kept, with what came while it was held counted first.
+    fn stage(&self) -> std::sync::MutexGuard<'_, Stage> {
+        let mut stage = self.stage.lock().unwrap_or_else(|p| p.into_inner());
+        self.catch_up(&mut stage);
+        stage
+    }
+
+    /// The store when no reader holds it, caught up; else `None`.
+    fn try_stage(&self) -> Option<std::sync::MutexGuard<'_, Stage>> {
+        let mut stage = match self.stage.try_lock() {
+            Ok(stage) => stage,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        self.catch_up(&mut stage);
+        Some(stage)
+    }
+
+    fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Counts what was left pending, oldest first. Each part is taken out
+    /// once, so it is counted once.
+    fn catch_up(&self, stage: &mut Stage) {
+        let Pending { entries, samples } = std::mem::take(&mut *self.pending());
+        for (entry, price) in &entries {
+            stage.add(entry, *price);
+        }
+        stage.sampled(&samples);
+    }
+
+    /// Counts a request that settled, once anything is kept. Never waits
+    /// for the store: while a reader holds it the entry is left pending,
+    /// for the next to take it. Called under the ledger's lock, as
+    /// [`Ledger::record_then`](crate::ledger::Ledger::record_then) runs
+    /// it, so it and a build's start agree on which entries the build
+    /// reads.
+    pub fn add(&self, entry: &Entry, prices: &BTreeMap<String, Custom>) {
+        let price = price_of(entry, prices);
+        match self.try_stage() {
+            Some(mut stage) => stage.add(entry, price),
+            None => self.pending().entries.push((entry.clone(), price)),
+        }
+    }
+
+    /// Keeps readings just written, once anything is kept. Never waits for
+    /// the store, as [`Kept::add`]: it runs under the ledger's lock, which
+    /// every request that settles needs.
+    pub fn sampled(&self, samples: &[Sample]) {
+        match self.try_stage() {
+            Some(mut stage) => stage.sampled(samples),
+            None => self.pending().samples.extend_from_slice(samples),
         }
     }
 
@@ -936,5 +1015,94 @@ mod tests {
         assert_eq!(spent.tokens, 2000);
         assert!(spent.cost > 0.0);
         assert_eq!(store.spent_since("b", since).answered, 0);
+    }
+
+    #[test]
+    fn what_comes_while_a_page_reads_waits_for_nothing_and_counts_once() {
+        use std::sync::mpsc;
+        let now = Timestamp::now();
+        let dir = crate::testkit::temp_dir("quota-pending");
+        let kept = Kept::default();
+        kept.build(&dir.join("usage"), now, &BTreeMap::new(), |start| {
+            start();
+            Vec::new()
+        });
+        assert!(kept.is_ready());
+        let entry = Entry {
+            at: now,
+            account: "a".into(),
+            provider: ProviderId::Claude,
+            model: Some("claude-opus-5-5".into()),
+            status: 200,
+            input: 1000,
+            output: 1000,
+            cache_read: 0,
+            cache_write: 0,
+            ms: 1,
+            first_byte_ms: None,
+            attempts: 1,
+            agent: None,
+            session: None,
+            machine: None,
+            end: None,
+        };
+        let sample = Sample {
+            at: now,
+            provider: ProviderId::Claude,
+            pool: Vec::new(),
+            accounts: Vec::new(),
+        };
+        // The price when it settled, whatever the config says by the read.
+        let custom = BTreeMap::from([(
+            "claude-opus-5-5".to_owned(),
+            Custom {
+                input: 1_000.0,
+                output: 0.0,
+                cache_read: None,
+                cache_write: None,
+            },
+        )]);
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let took = std::thread::scope(|scope| {
+            let kept = &kept;
+            scope.spawn(move || {
+                let _held = kept.stage.lock().unwrap();
+                held_tx.send(()).unwrap();
+                let _ = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+            });
+            held_rx.recv().unwrap();
+            let started = std::time::Instant::now();
+            kept.add(&entry, &custom);
+            kept.sampled(std::slice::from_ref(&sample));
+            let took = started.elapsed();
+            done_tx.send(()).unwrap();
+            took
+        });
+        assert!(
+            took < std::time::Duration::from_secs(1),
+            "waited {took:?} for the reader"
+        );
+        {
+            let pending = kept.pending.lock().unwrap();
+            assert_eq!((pending.entries.len(), pending.samples.len()), (1, 1));
+        }
+        let read = |kept: &Kept| {
+            let stage = kept.stage();
+            let Stage::Ready(store) = &*stage else {
+                panic!("kept");
+            };
+            (store.spent_since("a", now), store.samples.len())
+        };
+        let (spent, samples) = read(&kept);
+        assert_eq!((spent.answered, samples), (1, 1));
+        assert!((spent.cost - 1.0).abs() < 1e-9, "{}", spent.cost);
+        // Taken out once: reading again counts nothing more.
+        assert_eq!(read(&kept), (spent, 1));
+        // And one that comes with the store free lands straight in it.
+        kept.add(&entry, &custom);
+        kept.sampled(std::slice::from_ref(&sample));
+        assert_eq!(read(&kept).0.answered, 2);
+        assert_eq!(read(&kept).1, 2);
     }
 }

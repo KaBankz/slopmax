@@ -504,14 +504,13 @@ impl App {
         crate::blocking::run(move || {
             let (config, usage) = (app.config(), app.home.usage());
             let now = Timestamp::now();
-            // Counted while no request is written, and the ledger's
-            // lengths then: the rows read are the ones counted.
+            // Counted as of the ledger's lengths then, so the rows read
+            // are the ones counted; the ledger is not held while counting.
             let count = || {
-                let mut tally = None;
-                let lengths = app.ledger.mark(&mut || {
-                    tally = app.hours.requests(&query, since, now, &config.prices);
-                });
-                tally.map(|tally| (tally, lengths))
+                app.hours
+                    .requests(&query, since, now, &config.prices, |start| {
+                        app.ledger.mark(start)
+                    })
             };
             let counted = count().or_else(|| {
                 app.hours.build(&usage, &app.home.windows(), now, |start| {
