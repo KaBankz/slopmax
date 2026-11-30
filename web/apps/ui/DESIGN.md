@@ -115,8 +115,8 @@ pool forecasts, model caps, account controls, and short-window constraints.
 
 State reaches the page as a `Tone` from `@slopmax/client` (`good`, `muted`,
 `accent`, `warn`, `bad`). Show it with `Dot` and `Label` from
-`components/parts.tsx`, meters with `Meter` (a shadcn `Progress` with a
-`tone`), and never with colors picked in place.
+`components/parts.tsx`, meters with `RemainingMeter` (a shadcn `Progress`
+with a `tone`), and never with colors picked in place.
 
 ## shadcn's components
 
@@ -124,18 +124,24 @@ These are in `src/components/ui/`. Use them as their docs show:
 
 Alert, Badge, Button, ButtonGroup, Card, Collapsible, Dialog, DropdownMenu,
 Empty, Field, Input, InputGroup, Item, Label, Progress, RadioGroup,
-Separator, Sheet, Sidebar, Skeleton, Sonner (Toaster), Switch, Table,
+Select, Separator, Sheet, Sidebar, Skeleton, Sonner (Toaster), Switch, Table,
 Textarea, Toggle, ToggleGroup, Tooltip.
 
 Our customizations, each noted at the top of its file:
 
-| Component  | Change                                                                                                                                                                                                                                                                                                        |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alert`    | a `warning` variant, the destructive variant's shape in the warning color                                                                                                                                                                                                                                     |
-| `progress` | `quota` and `allowance` tones show remaining allowance with a dithered fill. `marker` shows the allowance expected at an even pace.                                                                                                                                                                           |
-| `card`     | a hairline for sections, a `flush` size for rows, and a `raised` variant for standalone forms                                                                                                                                                                                                                 |
-| `chart`    | not shadcn's Recharts chart but a hand-drawn one: `ChartFrame` (axes, grid, tooltip, arrow keys); series colors are set in its `style`, not an injected `<style>` (the CSP refuses one); `ChartArea`, `ChartLine` and `ChartBars` draw every series in the house look; `ChartMeter` is a list row's bar in it |
-| `sonner`   | the theme comes from slopmax's Appearance setting, not next-themes                                                                                                                                                                                                                                            |
+| Component      | Change                                                                                                                                                                                                                                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alert`        | a `warning` variant, the destructive variant's shape in the warning color                                                                                                                                                                                                                                     |
+| `progress`     | `quota` and `allowance` tones show remaining allowance with a dithered fill. `marker` shows the allowance expected at an even pace.                                                                                                                                                                           |
+| `card`         | a hairline for sections, a `flush` size for rows, and a `raised` variant for standalone forms                                                                                                                                                                                                                 |
+| `chart`        | not shadcn's Recharts chart but a hand-drawn one: `ChartFrame` (axes, grid, tooltip, arrow keys); series colors are set in its `style`, not an injected `<style>` (the CSP refuses one); `ChartArea`, `ChartLine` and `ChartBars` draw every series in the house look; `ChartMeter` is a list row's bar in it |
+| `sonner`       | the theme comes from slopmax's Appearance setting, not next-themes                                                                                                                                                                                                                                            |
+| `button`       | a quiet transition and visible keyboard focus                                                                                                                                                                                                                                                                 |
+| `item`         | choice rows share the spacing of settings and account rows                                                                                                                                                                                                                                                    |
+| `sheet`        | a full-width detail sheet on phones                                                                                                                                                                                                                                                                           |
+| `sidebar`      | persisted UI preferences and a labelled navigation trigger                                                                                                                                                                                                                                                    |
+| `toggle`       | a filled selection for the active choice                                                                                                                                                                                                                                                                      |
+| `toggle-group` | segmented choices on a single inset track                                                                                                                                                                                                                                                                     |
 
 ### Adding one
 
@@ -155,21 +161,21 @@ and carry the change over.
 
 In `src/components/`, each built from shadcn's components:
 
-| File             | What                                                                                                                                                                                                                 |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parts.tsx`      | `Panel` (Card, flush), `Section`, `Row`, `SettingRow` (Item), `Stats` (one Card with `Spark` trends), `Empty`, `Skeleton`, `Failed` (Alert), `Loaded`, `Meter` and `SegmentedBar` (Progress), `Label`, `Dot`, `Logo` |
-| `charts.tsx`     | `Columns`, `Lines`, `TrendChart`, `Spark`, `Share` (on `ChartFrame`); `Heatmap` (a contribution graph) and `SplitBar`; `Legend`, `Swatch`                                                                            |
-| `forecast.tsx`   | `PoolForecast` (Card, Segmented, TrendChart, figures in the CardFooter), `ResetLanes` (Card, account timeline and expandable reset times), `HealthStrip` (a status strip with a visible summary)                     |
-| `navigation.tsx` | Masthead, contextual page links, and proxy diagnostics. Uses shadcn ButtonLink variants.                                                                                                                             |
-| `tip.tsx`        | `Tip`, a Tooltip on one control in a line                                                                                                                                                                            |
-| `health.tsx`     | the overview's `HealthCard` (Card, a HealthStrip per account) and `RecentFailures` (Card, CardAction to the Requests page)                                                                                           |
-| `pick.tsx`       | `Pick`, a small Select of a few choices or "any", for filters                                                                                                                                                        |
-| `segmented.tsx`  | `Segmented`, a ToggleGroup that always keeps one choice                                                                                                                                                              |
-| `choices.tsx`    | `Choices`, a RadioGroup of choice cards (FieldLabel around a Field)                                                                                                                                                  |
-| `stepper.tsx`    | `Stepper`, less and more around a value (ButtonGroup)                                                                                                                                                                |
-| `ask.tsx`        | the app's one confirm-or-prompt Dialog, opened with `ask(…)`                                                                                                                                                         |
-| `toasts.tsx`     | hands the toasts atom's entries to Sonner                                                                                                                                                                            |
-| `sign-in.tsx`    | the sign-in Card above every page while a sign-in is under way                                                                                                                                                       |
+| File             | What                                                                                                                                                                                                                          |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parts.tsx`      | `Panel` (Card, flush), `Section`, `Row`, `SettingRow` (Item), `Stats` (one Card with `Spark` trends), `Empty`, `Skeleton`, `Failed` (Alert), `Loaded`, `RemainingMeter` and `SegmentedBar` (Progress), `Label`, `Dot`, `Logo` |
+| `charts.tsx`     | `Columns`, `Lines`, `TrendChart`, `Spark` (on `ChartFrame`), `Share` (on `ChartMeter`); `Heatmap` (a contribution graph) and `SplitBar`; `Legend`, `Swatch`                                                                   |
+| `forecast.tsx`   | `PoolForecast` (Card, Segmented, TrendChart, figures in the CardFooter), `ResetLanes` (Card, account timeline and expandable reset times), `HealthStrip` (a status strip with a visible summary)                              |
+| `navigation.tsx` | The sidebar, contextual page links, and the Diagnostics status link. Uses shadcn ButtonLink variants.                                                                                                                         |
+| `tip.tsx`        | `Tip`, a Tooltip on one control in a line                                                                                                                                                                                     |
+| `health.tsx`     | the Performance page's `HealthCard` (Card, a HealthStrip per account) and `RecentFailures` (Card, CardAction to the Requests page)                                                                                            |
+| `pick.tsx`       | `Pick`, a small Select of a few choices or "any", for filters                                                                                                                                                                 |
+| `segmented.tsx`  | `Segmented`, a ToggleGroup that always keeps one choice                                                                                                                                                                       |
+| `choices.tsx`    | `Choices`, a RadioGroup of described choices on Item rows                                                                                                                                                                     |
+| `stepper.tsx`    | `Stepper`, less and more around a value (ButtonGroup)                                                                                                                                                                         |
+| `ask.tsx`        | the app's one confirm-or-prompt Dialog, opened with `ask(…)`                                                                                                                                                                  |
+| `toasts.tsx`     | hands the toasts atom's entries to Sonner                                                                                                                                                                                     |
+| `sign-in.tsx`    | the sign-in Card above every page while a sign-in is under way                                                                                                                                                                |
 
 A new pattern that two pages share becomes a composition here, built the same
 way. Every file opens with a comment saying what it is.

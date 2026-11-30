@@ -23,17 +23,17 @@ strategy reset-first · proxy running
 
 ## Usage and cost
 
-Every answered request is recorded in `~/.slopmax/usage/`, one JSON line each in monthly files: the account, model, tokens, latency, and time to first token.
+Every request that reached an account, answered or failed, is recorded in `~/.slopmax/usage/`, one JSON line each in monthly files: the account, model, status, tokens, latency, and time to first token.
 
 ```
 $ slopmax usage 7d --by model
 MODEL                 REQ     INPUT    OUTPUT  CACHE READ  CACHE WRITE   API COST
 claude-opus-5-5       412    310.2k    188.0k      102.4M         2.9M     $39.98
-gpt-6-sol              96     88.1k     41.7k       12.0M            0          —
+qwen3-coder            96     88.1k     41.7k       12.0M            0          —
 total                 508    398.3k    229.7k      114.4M         2.9M    $39.98+
 ```
 
-`API cost` is what the same tokens would cost on the pay-as-you-go API, at Anthropic's and OpenAI's list prices and any you set under `[prices]` in the config. Requests to models without a price are counted apart and marked `+`. Group `--by day`, `model`, `account`, or `machine`, over `today`, `7d`, `30d`, or `all`, or print `--json`. `slopmax requests` lists the requests themselves, newest first (`--failed`, `--account`, `--model`, `-n`).
+`API cost` is what the same tokens would cost on the pay-as-you-go API, at Anthropic's, OpenAI's and xAI's list prices and any you set under `[prices]` in the config. Requests to models without a price are counted apart and marked `+`. Group `--by day`, `model`, `account`, or `machine`, over `today`, `7d`, `30d`, or `all`, or print `--json`. `slopmax requests` lists the requests themselves, newest first (`--failed`, `--account`, `--model`, `-n`).
 
 On a [hub](hub.md), `--by machine` shows which of your machines sent what. A machine is named by its client key, or by its name on your tailnet. The hub's own agents show as `this machine`, or as `hub` when another machine asks.
 
@@ -84,7 +84,7 @@ When slopmax is [published to your tailnet](hub.md#over-tailscale), open `https:
 
 ## API
 
-The dashboard's data is available as JSON under `/slopmax/api`, with the slopmax key as a bearer token. From your tailnet, a machine's identity works instead, with any token, such as `Bearer tailnet`: users may read status, events, history, usage, and the tailnet's view, and admins may do everything. It is slopmax's one API: the CLI and the dashboard both use it, and `contract/fixtures/` holds an answer from each endpoint.
+The dashboard's data is available as JSON under `/slopmax/api`, with the slopmax key as a bearer token. From your tailnet, a machine's identity works instead, with any token, such as `Bearer tailnet`: users may read status, events, history, usage, and the tailnet's view, and admins may do everything. It is slopmax's one API: the CLI and the dashboard both use it, and `contract/fixtures/` holds sample answers from most endpoints.
 
 | Endpoint                                       | Gives                                                                                                                                  |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |

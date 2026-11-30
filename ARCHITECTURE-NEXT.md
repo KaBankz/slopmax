@@ -18,7 +18,7 @@ The plan for slopmax after v0.3.0, carrying over what a TypeScript rewrite got r
 - **Allocations per request: ≤ 40 cannot be met on hyper.** `bench allocs` counts 180 on the proxy's thread for a small streamed Claude request and 176 for Codex (2026-11-15; 265 and 296 before, 384 before phase 2). About 125 are hyper's HTTP/1 client, which sends each body chunk through a futures channel at two allocations a chunk. What 2026-11-15 removed: pooled windows and headers built without collections and cached per provider until the windows change, routing and picks borrowing instead of copying, and slopmax-net's own connection pool in place of hyper-util's, which spawned a task per request.
 - **JSON stays serde_json.** Measured on the 300 KB conversation: framing by `rawjson` 31 µs (serde_json's validation 89, sonic-rs 71, simd-json 129); finding `model` 0.3 µs (sonic-rs 0.4); a usage event by the typed reader 0.6 µs (sonic-rs 0.5, serde_json to `Value` 2.0). sonic-rs wins where slopmax parses whole documents (translation), but into serde types only 1.27× (229 µs against 291), and it adds 17 crates, past the budget of 70; simd-json adds 9 and 123 KB and is slower here. There is no JSON parser in std.
 - **slopmax's own files are TOML**, as `config.toml` is; logs (`usage/*.jsonl`, `windows.jsonl`), the setup backup and other tools' files stay JSON (see `ARCHITECTURE.md`, Files).
-- **Size: the budget is 9 MiB from phase 4.** The `slopmax-daemon` split cost 0.45 MB (each crate compiles its own copies of the generic code it uses, which LTO cannot merge on stable Rust) and retiring `/slopmax/*` saved 0.17 MB: 8,477,632 bytes without the UI. The CLI as an API client (D6) decodes the API's types and carries `slopmax-client`: 8,132,272 bytes without the web UI, as CI measures it, and 8,445,536 with it, from about 7.28 and 7.60 MB before phase 4 (same toolchain). Most of the growth is serde's decoders for the API's tagged types, half of it the buffered path serde takes for internally tagged enums. Since 2026-11-30 they decode through one deserializer (`slopmax-api`'s `tagged!`): 0.30 MB less, 9,294,080 bytes from 9,589,200 in the size-tuned build.
+- **Size: the budget was 9 MiB from phase 4; it is 10 MiB since 2026-11-30 (`mise.toml`).** The `slopmax-daemon` split cost 0.45 MB (each crate compiles its own copies of the generic code it uses, which LTO cannot merge on stable Rust) and retiring `/slopmax/*` saved 0.17 MB: 8,477,632 bytes without the UI. The CLI as an API client (D6) decodes the API's types and carries `slopmax-client`: 8,132,272 bytes without the web UI, as CI measures it, and 8,445,536 with it, from about 7.28 and 7.60 MB before phase 4 (same toolchain). Most of the growth is serde's decoders for the API's tagged types, half of it the buffered path serde takes for internally tagged enums. Since 2026-11-30 they decode through one deserializer (`slopmax-api`'s `tagged!`): 0.30 MB less, 9,294,080 bytes from 9,589,200 in the size-tuned build.
 - **`HistoryIndex` keeps the last month by hour, rolling the days before today up as they are first read**, rather than daily aggregates for older months: `/history` ranges reach 30 days, and `usage --range all` reads the ledger as it always did. Waits and speeds are binned (exact below 1,024, within 0.1% above), so an hour holds a few hundred numbers. On a month of 1.3 million answers (10 agents' worth), warm reads take 0.25 ms for today, 0.7 ms for 7 days and 2.8 ms for 30, most of it counting each session once; one machine's ledger reads in well under the 1 ms gate.
 
 ## Summary
@@ -27,7 +27,7 @@ slopmax stays one static Rust binary, and that binary is the daemon. Every other
 
 ### Measured targets
 
-The bench host is the 8 vCPU host in `SUMMARY.md` with the same rig and pinning. **The bench rig must run current-thread first**; today `examples/bench.rs:42` is `new_multi_thread()`.
+The bench host is the 8 vCPU host in `SUMMARY.md` with the same rig and pinning. **The bench rig must run current-thread first**; the bench rig now runs the proxy current-thread (`examples/bench/main.rs`); only the mock runs multi-thread.
 
 | Metric | Rust today | TS today | Target | Gate phase |
 |---|---|---|---|---|
@@ -60,7 +60,7 @@ The bench host is the 8 vCPU host in `SUMMARY.md` with the same rig and pinning.
 
 | # | Decision | Evidence |
 |---|---|---|
-| D1 | Every command runs on a hand-built **current-thread** runtime. Multi-thread is a compile-time `hub` feature for Docker. | `main.rs:19` `#[tokio::main]`. CPU is above wall time one at a time (1,625 µs against a 1.35 ms p50). About 28 futex per request. |
+| D1 | Every command runs on a hand-built **current-thread** runtime. Multi-thread is chosen at run time with `SLOPMAX_WORKERS` (a count, or `auto`). | `main.rs:19` `#[tokio::main]`. CPU is above wall time one at a time (1,625 µs against a 1.35 ms p50). About 28 futex per request. |
 | D2 | Accounts live in an in-memory `Arc<Snapshot>`. The disk is read only under the refresh lock, on `/sync`, and on a stat-gated rescan. | `proxy/mod.rs:177-183` reads the account file on every attempt. |
 | D3 | The ledger is one inline `write(2)` to the month file, kept open with O_APPEND. Settle runs in `Drop`. There is no queue and no task. | `ledger.rs:84-136`: detached, `spawn_blocking` plus mkdir and open per batch. It is never drained (`daemon.rs:131-133`). |
 | D4 | One `Supervisor` owns everything that runs in the background: a `CancellationToken`, a `TaskTracker`, the scheduler's `JoinSet`, and the explicit shutdown order. | `daemon.rs:58-120`: eight detached loops; `every` never exits (`daemon.rs:138-149`). |
@@ -69,7 +69,7 @@ The bench host is the 8 vCPU host in `SUMMARY.md` with the same rig and pinning.
 | D7 | One typed contract, `slopmax-api`, wire-compatible with the TS `SlopmaxApi` under `/slopmax/api` (`ts/packages/domain/src/api.ts:368`). There is one settings registry, typed errors and one event stream. Golden fixtures keep it honest; there is no codegen. | `json!` replies; form strings joined from query and body (`admin.rs:80, 205`); setting names as strings in about 8 places (`config.rs:183-263`). |
 | D8 | **Old `/slopmax/*` admin routes stay as a thin compat shim over the new handlers until the last client has moved (phase 5).** | `background.rs:76-104` and `dashboard.html:492, 1306` call them. Both proposals deleted the routes 2-4 releases too early. |
 | D9 | Status is pushed over SSE, not polled. One deadline scheduler replaces the fixed intervals. | The dashboard polled with `setInterval` (`dashboard.html:1459-1461`). |
-| D10 | The React UI is served from the daemon, gzip-only, on the system font. `dashboard.html` is deleted. | 99,748 B raw `include_str!` (`admin.rs:33`). |
+| D10 | The React UI is served from the daemon, gzip-only, with self-hosted font subsets. `dashboard.html` is deleted. | 99,748 B raw `include_str!` (`admin.rs:33`). |
 
 ---
 
@@ -122,8 +122,8 @@ benches/                gungraun crate, not a default member
 
 | Binary | Runtime | Notes |
 |---|---|---|
-| `slopmax` (CLI + daemon) | current-thread; `serve`: `max_blocking_threads(4)`, default 10 s keep-alive | The same binary is what the login service runs (`slopmax serve` under launchd or systemd, or under `slopmaxw.exe` on Windows) and the Docker entrypoint (`--features hub,mimalloc`). |
-| `examples/bench.rs` | **current-thread** by default; `--hub` runs 4 workers | Gains `raw`, a minimal hyper forwarder, as Rust's floor. |
+| `slopmax` (CLI + daemon) | current-thread; `serve`: `max_blocking_threads(4)`, default 10 s keep-alive | The same binary is what the login service runs (`slopmax serve` under launchd or systemd, or under `slopmaxw.exe` on Windows) and the Docker entrypoint (`--features mimalloc`). |
+| `examples/bench/` | **current-thread** by default; `SLOPMAX_WORKERS` runs more workers | Gains `raw`, a minimal hyper forwarder, as Rust's floor. |
 
 ---
 
@@ -139,7 +139,7 @@ benches/                gungraun crate, not a default member
   - The crate root of `slopmax-daemon` has `#![deny(clippy::disallowed_methods)]` **from phase 1**.
   - `#[allow]` with a reason is granted only in `ledger::Sink`, `snapshot::rescan` (statx only) and `blocking.rs`.
 - **Long-poll detector (test only).** A test build compiled with `RUSTFLAGS="--cfg tokio_unstable"` uses `on_before_task_poll` / `on_after_task_poll` (both are `#[cfg(tokio_unstable)]` in `tokio-1.54.1/src/runtime/builder.rs`). It fails any poll longer than 1 ms. It runs as a separate nightly CI job, never in release builds.
-- **The `hub` feature** turns on `rt-multi-thread` with `workers = N` (config or `SLOPMAX_WORKERS`). All shared state stays `Send + Sync` behind std locks, so this is a build switch, not a fork.
+- **`SLOPMAX_WORKERS`** turns on a multi-thread runtime with N workers (a count, or `auto`). All shared state stays `Send + Sync` behind std locks, so this is a setting, not a fork.
 - **Accepted cost.** On one thread a 300 KB translation decode delays other streams by about 1-3 ms. TLS handshakes take about 1 ms of CPU each. Both are bounded by the head-of-line gate (§6.4).
 
 ### 3.2 State ownership: snapshots plus short std locks, no actors
@@ -319,7 +319,7 @@ Robust's `sessionTtlMinutes` was wrong. Keeping the TOML keys also makes a downg
 ### 4.4 Serving the React UI
 
 - **Embedding.** `slopmax-daemon/build.rs` reads `SLOPMAX_UI_DIST` (default `web/apps/ui/dist/rust`) and emits a `static ASSETS` table with `include_bytes!`. If the dist is missing it embeds a one-line "UI not built: `mise run ui`" page, so `cargo build` never needs Bun.
-- **Encoding.** Gzip only. Drop IBM Plex for `system-ui` (−71 KB).
+- **Encoding.** Gzip only. The UI ships its own Latin font subsets (Instrument Sans, Newsreader, IBM Plex Mono) instead of `system-ui`.
 - **Headers** as `ts/packages/core/src/api/assets.ts`: CSP, ETag/304, `immutable` for hashed names, `no-cache` for `index.html`.
 - **Owner key.** The page asks for it and keeps it in the tab.
 - **Release CI** builds the UI and asserts `index.html` is in the table.
@@ -361,7 +361,7 @@ Robust's `sessionTtlMinutes` was wrong. Keeping the TOML keys also makes a downg
 
 - `[profile.dev.package."*"] opt-level = 2` was removed on 2026-11-16: it cost 34 s on a clean test build and saved about 1 s of test time.
 - Use `--remap-path-prefix` for `$CARGO_HOME` and the checkout, or `trim-paths` if 1.99 has stabilized it.
-- Evaluate `opt-level = "s"` once, against the speed gates; adopt it only within ±5%.
+- `opt-level = "s"` was adopted on 2026-11-30 for every crate but those a request passes through, which stay at 3 (`[profile.release.package]`); every load measured within noise.
 
 ### 5.3 Release pipeline
 
@@ -390,7 +390,7 @@ Robust's `sessionTtlMinutes` was wrong. Keeping the TOML keys also makes a downg
 
 **Budgets:**
 - **Phase 1:** the musl artifact's measured size + 64 KB. Robust's "≤ 6 MiB" is unreachable: 6.52 MB − 70 KB is still over.
-- **Phase 3:** **7,340,032 B (7 MiB) hard. Phase 4 onward: 9,437,184 B (9 MiB)**, for the CLI as an API client and the daemon crate (see Status).
+- **Phase 3:** **7,340,032 B (7 MiB) hard. Phase 4 onward: 9,437,184 B (9 MiB), now 10,485,760 B (10 MiB)**, for the CLI as an API client and the daemon crate (see Status).
 - **macOS:** universal CLI ≤ 14.5 MB.
 - **Every PR:** print the delta and `cargo bloat --crates -n 30` to the job summary. A delta over +64 KB must be explained.
 

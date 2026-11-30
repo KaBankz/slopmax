@@ -22,7 +22,7 @@ slopmax never runs sudo itself. Tailscale sends your machines' requests to the p
 slopmax setup --hub <machine>   # the hub's name on your tailnet, or its URL
 ```
 
-Claude Code and Codex there now use the hub's accounts. No proxy runs on those machines, and `slopmax setup --hub off` goes back to their own. On a new machine, `slopmax setup` offers a hub it finds on your tailnet.
+Claude Code, Codex, and Grok Build there now use the hub's accounts. No proxy runs on those machines, and `slopmax setup --hub off` goes back to their own. On a new machine, `slopmax setup` offers a hub it finds on your tailnet.
 
 Tailscale tells the hub which machine is asking, so your own machines need no key. What a machine may do depends on two lists on the hub:
 

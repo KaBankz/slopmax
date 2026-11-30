@@ -37,13 +37,13 @@ Then run `slopmax setup`, and you're done.
 
 ## Fast and small
 
-|                       |                                                         |
-| --------------------- | ------------------------------------------------------- |
-| Added latency         | about **1 ms** per request (p50)                        |
-| Throughput            | **1,600 requests/s** with 32 at once, on 2 vCPUs        |
-| Memory                | about **5 MB** idle                                     |
-| Startup               | `slopmax status` in ~2 ms; the proxy serves after 22 ms |
-| Install               | **one self-contained binary** (~12 MB): no runtime, no database |
+|               |                                                                      |
+| ------------- | -------------------------------------------------------------------- |
+| Added latency | about **0.5 ms** per request (p50)                                   |
+| Throughput    | **2,600 requests/s** with 32 at once, on 2 vCPUs                     |
+| Memory        | about **6 MB** idle                                                  |
+| Startup       | `slopmax status` in under 1 ms; the proxy serves after 7 ms          |
+| Install       | **one self-contained binary** (about 10 MB): no runtime, no database |
 
 Written in Rust on tokio, hyper, and rustls. `mise run bench` measures it; see [ARCHITECTURE.md](ARCHITECTURE.md#performance) for how.
 
@@ -102,7 +102,7 @@ Or skip `agent connect` and launch through slopmax: `slopmax run claude`, `slopm
 
 |                        | slopmax                                                                                         | CLIProxyAPI                                                                 | opencodex                                          |
 | ---------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------- |
-| Built with             | Rust: one binary of about 12 MB, about 5 MB of memory when idle                                 | Go: a 69 MB binary                                                          | TypeScript on Bun, with a desktop app              |
+| Built with             | Rust: one binary of about 10 MB, about 6 MB of memory when idle                                 | Go: a 69 MB binary                                                          | TypeScript on Bun, with a desktop app              |
 | Setup                  | `slopmax setup` walks through it or runs unattended; `slopmax doctor` checks it                 | A config file and login flags                                               | Desktop app and CLI                                |
 | Default account choice | Fill-first, in an order you set; or the used quota that resets soonest, least-used, round-robin | Round-robin or fill-first within priority tiers                             | One active account, switching at 80% used          |
 | Usage data             | Usage endpoints and response headers; agents are shown the pool's combined usage                | Response headers, kept for display                                          | Usage endpoint and response headers                |
@@ -111,7 +111,7 @@ Or skip `agent connect` and launch through slopmax: `slopmax run claude`, `slopm
 | Config changes         | Applied live, also from the dashboard and terminal UI                                           | Hot reload                                                                  | From its app                                       |
 | Translation            | Through one common form: Messages, Responses, and Chat clients                                  | Pairwise translators between many formats                                   | Responses-centered, with Claude Code inbound       |
 | Claude requests        | From Claude Code only, unchanged but for the credential                                         | From any client, rewritten to pass as Claude Code                           | From any client, with Claude Code's identity added |
-| Limit resets           | Claude's and ChatGPT's: on request, before expiry, and when spent (opt-in)                      | —                                                                           | Before expiry (opt-in), plus Claude reset grants   |
+| Limit resets           | Claude's, ChatGPT's, and Grok's: on request, before expiry, and when spent (opt-in)             | —                                                                           | Before expiry (opt-in), plus Claude reset grants   |
 | Quota for other tools  | CLIProxyAPI's quota calls, for T3 Code and others, without relaying tokens                      | A management API whose `api-call` sends any request with an account's token | Its own API, for its apps                          |
 
 ## Documentation
