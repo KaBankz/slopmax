@@ -159,6 +159,9 @@ export function ChartFrame({
   const y = (value: number) =>
     high === low ? plot.bottom : plot.bottom - ((value - low) / (high - low)) * (plot.bottom - plot.top)
   const xs = drawn ? place(plot) : []
+  // New data drops a tooltip picked among a different number of buckets,
+  // so it cannot come back when the count does.
+  if (tip !== undefined && tip.count !== tips.length) setTip(undefined)
   const active = tip !== undefined && tip.count === tips.length && tip.index < xs.length ? tip.index : undefined
   const words = active === undefined ? undefined : tips[active]
 
@@ -214,7 +217,7 @@ export function ChartFrame({
         tabIndex={xs.length > 0 ? 0 : -1}
         width={width}
         height={height}
-        className="absolute inset-0 block touch-pan-y overflow-visible outline-hidden"
+        className="absolute inset-0 block touch-pan-y touch-pinch-zoom overflow-visible outline-hidden"
         onPointerMove={point}
         // A tap shows its bucket's tooltip, and it stays when the finger lifts.
         onPointerDown={point}
