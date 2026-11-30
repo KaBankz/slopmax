@@ -245,11 +245,6 @@
               {
                 "name": "bun",
                 "message": "The UI runs in a browser, never on Bun."
-              },
-              {
-                "name": "recharts",
-                "importNames": ["Area", "Bar", "Line"],
-                "message": "Draw series with ChartArea, ChartBar and ChartLine from components/ui/chart.tsx, which carry the house look."
               }
             ],
             "patterns": [

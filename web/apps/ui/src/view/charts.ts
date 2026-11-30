@@ -199,3 +199,135 @@ export const rhythm = (activity: ReadonlyArray<ReadonlyArray<number>>): Readonly
 /** An activity cell as a time and the number of client requests answered. */
 export const activityTip = (day: number, hour: number, n: number): string =>
   `${weekdays[day] ?? ""} ${hourOfDay(hour)} | ${grouped(n)} answered`
+
+// The geometry of the drawn charts: curves through points, the runs a line
+// breaks into at a gap, where columns stand in their buckets, and which
+// labels fit beneath a chart.
+
+/** A point in a chart's pixels. */
+export type Point = readonly [x: number, y: number]
+
+/** A straight line through the points. */
+export const linearPath = (points: ReadonlyArray<Point>): string =>
+  points.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x},${y}`).join("")
+
+const sign = (x: number): number => (x < 0 ? -1 : 1)
+
+const at = (values: ReadonlyArray<number>, i: number): number => values[i] ?? 0
+
+/**
+ * A smooth curve through points rising left to right, that never overshoots
+ * between them: d3's monotone-x cubic (Steffen's method), as Recharts drew.
+ */
+export const monotonePath = (points: ReadonlyArray<Point>): string => {
+  const n = points.length
+  if (n < 3) return linearPath(points)
+  const x = points.map((p) => p[0])
+  const y = points.map((p) => p[1])
+  const secants = Array.from({ length: n - 1 }, (_, i) => {
+    const h = at(x, i + 1) - at(x, i)
+    return h === 0 ? 0 : (at(y, i + 1) - at(y, i)) / h
+  })
+  const tangents = Array.from({ length: n }, () => 0)
+  for (let i = 1; i < n - 1; i++) {
+    const h0 = at(x, i) - at(x, i - 1)
+    const h1 = at(x, i + 1) - at(x, i)
+    const s0 = at(secants, i - 1)
+    const s1 = at(secants, i)
+    const p = h0 + h1 === 0 ? 0 : (s0 * h1 + s1 * h0) / (h0 + h1)
+    tangents[i] = (sign(s0) + sign(s1)) * Math.min(Math.abs(s0), Math.abs(s1), 0.5 * Math.abs(p)) || 0
+  }
+  tangents[0] = (3 * at(secants, 0) - at(tangents, 1)) / 2
+  tangents[n - 1] = (3 * at(secants, n - 2) - at(tangents, n - 2)) / 2
+  let path = `M${at(x, 0)},${at(y, 0)}`
+  for (let i = 0; i < n - 1; i++) {
+    const dx = (at(x, i + 1) - at(x, i)) / 3
+    path += `C${at(x, i) + dx},${at(y, i) + dx * at(tangents, i)},${at(x, i + 1) - dx},${at(y, i + 1) - dx * at(tangents, i + 1)},${at(x, i + 1)},${at(y, i + 1)}`
+  }
+  return path
+}
+
+/** The indexes of each run of values with no gap, so a line breaks where a value is missing. */
+export const runs = (values: ReadonlyArray<number | undefined>): ReadonlyArray<ReadonlyArray<number>> => {
+  const out: Array<Array<number>> = []
+  let run: Array<number> = []
+  values.forEach((value, i) => {
+    if (value === undefined) {
+      if (run.length > 0) out.push(run)
+      run = []
+    } else run.push(i)
+  })
+  if (run.length > 0) out.push(run)
+  return out
+}
+
+/** A column's left edge and width, in pixels. */
+export interface Slot {
+  readonly x: number
+  readonly width: number
+}
+
+/** The gap between columns side by side in one bucket, in px. */
+const BAR_GAP = 4
+
+/**
+ * Where each bucket's columns stand: buckets share the width evenly, a fifth
+ * of each left empty at either side, and the rest holds one column (stacked)
+ * or `series` side by side, 4px apart. Widths over a pixel are whole, as
+ * Recharts drew them. `slot(bucket, series)`.
+ */
+export const columnSlots =
+  (left: number, width: number, buckets: number, series: number, sideBySide: boolean) =>
+  (bucket: number, part: number): Slot => {
+    const band = buckets === 0 ? 0 : width / buckets
+    const room = band * 0.6
+    const k = sideBySide ? Math.max(1, series) : 1
+    const raw = Math.max(0, (room - (k - 1) * BAR_GAP) / k)
+    const size = raw > 1 ? Math.floor(raw) : raw
+    const total = size * k + (k - 1) * BAR_GAP
+    const start = left + bucket * band + (band - total) / 2
+    return { x: start + (sideBySide ? part * (size + BAR_GAP) : 0), width: size }
+  }
+
+/**
+ * Which labels to show beneath a chart, by index: the first and the last
+ * always, and those between in order wherever they clear the label before
+ * and the last by `gap` px. `labels` are each label's center and width.
+ */
+export const fitLabels = (
+  labels: ReadonlyArray<{ readonly x: number; readonly width: number }>,
+  gap: number,
+): ReadonlyArray<number> => {
+  const last = labels.at(-1)
+  const first = labels[0]
+  if (first === undefined || last === undefined || labels.length === 1) return labels.map((_, i) => i)
+  const end = last.x - last.width / 2
+  const kept = [0]
+  let edge = first.x + first.width / 2
+  for (let i = 1; i < labels.length - 1; i++) {
+    const label = labels[i]
+    if (label === undefined) continue
+    const left = label.x - label.width / 2
+    const right = label.x + label.width / 2
+    if (left >= edge + gap && right + gap <= end) {
+      kept.push(i)
+      edge = right
+    }
+  }
+  kept.push(labels.length - 1)
+  return kept
+}
+
+/** The index of the position nearest `x`, if any. */
+export const nearest = (positions: ReadonlyArray<number>, x: number): number | undefined => {
+  let best: number | undefined
+  let distance = Number.POSITIVE_INFINITY
+  positions.forEach((p, i) => {
+    const d = Math.abs(p - x)
+    if (d < distance) {
+      distance = d
+      best = i
+    }
+  })
+  return best
+}

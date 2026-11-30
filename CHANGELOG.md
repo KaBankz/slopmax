@@ -9,6 +9,7 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 - The binary is about a quarter smaller (9.6 MB from 12.6 on Linux) and starts a little faster, and the proxy idles in about 1 MB less memory, at the same speed: the code a request passes through is still built for speed, the rest for size.
 - Requests go through with less work: a Claude conversation is searched for another account's advisor results only when there are some, a Codex or Grok conversation that moves accounts is parsed only when it holds state bound to the old one (and a large one off the proxy's thread), a Codex WebSocket turn's usage is read without parsing the whole response, Chat streams parse only the chunk that carries usage, and requests over the tailnet's private path learn who sent them once per connection instead of reading the system's socket table each time.
 - The hints for an empty account list name `slopmax login grok` too.
+- The dashboard draws its charts itself instead of with Recharts: they look and behave as before (tooltips on hover and with the arrow keys), and the dashboard's script is a quarter smaller (337 KB from 452 KB compressed), so it loads and renders faster.
 
 ## [0.25.0] - 2026-11-30
 
