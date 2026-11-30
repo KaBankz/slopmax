@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-11-30
+
 ### Added
 
 - Grok's reset coupons: a SuperGrok account's banked limit resets, which grok.com lists in its billing, show with the account and are redeemed like ChatGPT's and Claude's: `slopmax account redeem`, the dashboard, before one expires (`redeem_expiring_credits`), and when every Grok account is spent (`redeem_when_exhausted`). A coupon grok.com no longer lists is never sent, and each redemption is sent once.
@@ -709,7 +711,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/KaBankz/slopmax/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/KaBankz/slopmax/compare/v0.23.1...v0.24.0
 [0.23.1]: https://github.com/KaBankz/slopmax/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/KaBankz/slopmax/compare/v0.22.0...v0.23.0
