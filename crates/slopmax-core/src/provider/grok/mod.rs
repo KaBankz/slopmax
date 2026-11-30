@@ -6,13 +6,16 @@
 //! the credits view Grok Build reads: a share of a weekly allowance that
 //! grok.com and Grok Build draw on together.
 
+pub mod credits;
 pub mod oauth;
 
 use anyhow::Result;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::Value;
 
-use super::{Billing, BoxFuture, Credential, Provider, Reading, Spec, UsageError, Verdict};
+use super::{
+    Billing, BoxFuture, Credential, Provider, Reading, ResetCredits, Spec, UsageError, Verdict,
+};
 use crate::account::Account;
 use crate::auth::{Grant, LoginOptions, Prompt, RefreshError};
 use crate::limits::{self, Limits, Window};
@@ -86,6 +89,10 @@ impl Provider for Grok {
         account: &'a Account,
     ) -> BoxFuture<'a, Result<Reading, UsageError>> {
         Box::pin(usage(http, account))
+    }
+
+    fn credits(&self) -> Option<&dyn ResetCredits> {
+        Some(&credits::Credits)
     }
 
     fn headers(&self, client: &HeaderMap, account: &Account, _moved: bool) -> HeaderMap {

@@ -1900,6 +1900,7 @@ mod tests {
             title: None,
             granted_at: Some(ts(0)),
             expires_at: Some(ts(expires)),
+            ..Credit::default()
         };
         let counted = Limits {
             reset_credits: Some(2),

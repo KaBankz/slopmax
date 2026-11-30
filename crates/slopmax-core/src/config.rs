@@ -891,13 +891,14 @@ api_key = "{api_key}"
 # tool uses the same accounts: every refresh rotates the refresh token.
 # refresh_tokens = true
 
-# Redeem a ChatGPT reset credit in its last hours, if the account has usage
-# to reset, rather than let it expire unused. Off, slopmax only says so
-# (the reset-expiring notice); `slopmax account redeem` spends one by hand.
+# Redeem a limit reset (a ChatGPT reset credit, a Claude reset grant, or a
+# Grok reset coupon) in its last hours, if the account has usage to reset,
+# rather than let it expire unused. Off, slopmax only says so (the
+# reset-expiring notice); `slopmax account redeem` spends one by hand.
 # redeem_expiring_credits = false
 
-# When every Codex account is spent, redeem a reset credit instead of
-# failing the request.
+# When every account of a provider is spent, redeem one of its limit resets
+# instead of failing the request.
 # redeem_when_exhausted = false
 
 # Relay Codex's WebSocket connections to ChatGPT, which starts answers

@@ -158,11 +158,30 @@ fn grant(grant: &Value) -> Option<(Credit, usize)> {
                 .collect::<String>()
         })
         .filter(|label| !label.is_empty());
+    // The windows it clears, kept as Claude names them so a hub client can
+    // tell a 5-hour reset from a weekly or a full one.
+    let clears = grant
+        .get("clears")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| {
+            (1..=64).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .take(8)
+        .map(str::to_owned)
+        .collect();
     let credit = Credit {
         id: id.to_owned(),
         title,
         granted_at: grant.get("starts_at").and_then(parse_time),
         expires_at: grant.get("ends_at").and_then(parse_time),
+        clears,
+        gives_back_weekly: grant.get("gives_back_weekly") == Some(&Value::Bool(true)),
     };
     Some((credit, left))
 }
@@ -302,6 +321,9 @@ mod tests {
         );
         assert_eq!(launch.granted_at, Some(ts("2026-09-22T16:00:00Z")));
         assert_eq!(launch.expires_at, Some(ts("2026-10-22T16:00:00Z")));
+        assert_eq!(launch.clears, ["five_hour", "seven_day"]);
+        assert!(!launch.gives_back_weekly);
+        assert!(credits[2].clears.is_empty());
     }
 
     #[test]

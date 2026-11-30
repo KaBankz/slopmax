@@ -102,6 +102,7 @@ fn available(list: CreditList) -> Vec<Credit> {
             expires_at: c.expires_at.as_deref().and_then(|t| t.parse().ok()),
             id: c.id,
             title: c.title,
+            ..Credit::default()
         })
         .collect();
     credits.sort_by_key(|c| c.expires_at.unwrap_or(Timestamp::MAX));

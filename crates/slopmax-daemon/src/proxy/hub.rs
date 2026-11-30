@@ -1,12 +1,14 @@
 //! CLIProxyAPI's management API, as far as tools that show a hub's quotas
 //! use it. T3 Code's usage-limit sources are one: given a hub's URL and
 //! management key, they list its accounts, read each account's usage and
-//! reset credits, and redeem credits.
+//! limit resets, and redeem resets.
 //!
 //! Those tools make their reads through `api-call`, which names a request
 //! to send with an account's token. slopmax answers only the usage and
-//! reset-credit requests they make, usage from the readings it already
-//! keeps, and refuses every other request, so no token leaves it.
+//! limit-reset requests a provider's own client makes, in that provider's
+//! shape: ChatGPT's reset credits, Claude's reset grants (`cedar_ember`),
+//! and Grok's reset coupons. Usage comes from the readings it already keeps,
+//! and every other request is refused, so no token leaves it.
 
 use std::sync::Arc;
 
@@ -26,13 +28,21 @@ use crate::limits::{Limits, Window};
 use crate::net::body;
 use crate::net::server::{Request, Response};
 use crate::provider::ProviderId;
-use crate::provider::credits::Credit;
+use crate::provider::credits::{Credit, Outcome};
+use crate::provider::grok::credits as coupons;
 use crate::time::{SignedDuration, Timestamp};
 
 const CLAUDE_USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_USAGE: &str = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_CREDITS: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 const CODEX_CONSUME: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume";
+/// Claude's account profile: tools read the organization a reset grant is
+/// spent against from it.
+const CLAUDE_PROFILE: &str = "https://api.anthropic.com/api/oauth/profile";
+/// Where Claude spends a reset grant: `{org}/reset_rate_limits`.
+const CLAUDE_ORGS: &str = "https://api.anthropic.com/api/organizations/";
+/// The program Claude's reset grants belong to.
+const CLAUDE_PROGRAM: &str = "cedar_ember";
 /// xAI's billing, which tools read with `?format=credits`.
 const GROK_BILLING: &str = "https://cli-chat-proxy.grok.com/v1/billing";
 /// How long a credit list is reused. Tools read it on every refresh, and it
@@ -208,8 +218,9 @@ fn id_token(account: &Account) -> Option<Value> {
     Some(token)
 }
 
-/// An `api-call` request. The headers it asks for are ignored: slopmax
-/// answers from its own state and sends with its own credentials.
+/// An `api-call` request. The headers it asks for are read only for the
+/// format of the answer: slopmax answers from its own state and sends with
+/// its own credentials.
 #[derive(Debug, Deserialize)]
 struct Call {
     #[serde(alias = "authIndex", alias = "AuthIndex", default)]
@@ -218,6 +229,8 @@ struct Call {
     method: String,
     #[serde(default)]
     url: String,
+    #[serde(default)]
+    header: serde_json::Map<String, Value>,
     #[serde(default)]
     data: String,
 }
@@ -230,10 +243,52 @@ impl Call {
         url.split_once('?').map_or(url, |(path, _)| path)
     }
 
-    /// Whether it spends a reset credit, which changes slopmax.
-    fn spends(&self) -> bool {
-        self.method.trim().eq_ignore_ascii_case("POST") && self.target() == CODEX_CONSUME
+    /// Whether the query asks for `key` (as `key=1` or `key=true`).
+    fn asks(&self, key: &str) -> bool {
+        let query = self.url.trim().split_once('?').map_or("", |(_, q)| q);
+        query.split('&').any(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, "1"));
+            k == key && matches!(v, "1" | "true")
+        })
     }
+
+    /// A header it names, any case; the first value of a list.
+    fn header(&self, name: &str) -> Option<&str> {
+        let (_, value) = self
+            .header
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))?;
+        match value {
+            Value::String(text) => Some(text),
+            Value::Array(values) => values.first()?.as_str(),
+            _ => None,
+        }
+    }
+
+    /// Whether it spends a limit reset, which changes slopmax.
+    fn spends(&self) -> bool {
+        self.method.trim().eq_ignore_ascii_case("POST")
+            && (self.target() == CODEX_CONSUME
+                || self.target() == coupons::REDEEM
+                || claude_claim(self.target()).is_some())
+    }
+
+    /// Whether it speaks gRPC-Web as text, base64, which a JSON string
+    /// carries whole; binary gRPC-Web is passed as a string as it is.
+    fn grpc_text(&self) -> bool {
+        ["content-type", "accept"]
+            .iter()
+            .filter_map(|name| self.header(name))
+            .any(|value| value.contains("grpc-web-text"))
+    }
+}
+
+/// The organization a Claude reset claim names, from its URL.
+fn claude_claim(url: &str) -> Option<&str> {
+    let org = url
+        .strip_prefix(CLAUDE_ORGS)?
+        .strip_suffix("/reset_rate_limits")?;
+    (!org.is_empty() && !org.contains('/')).then_some(org)
 }
 
 async fn api_call(app: &App, call: Call) -> Response {
@@ -242,9 +297,26 @@ async fn api_call(app: &App, call: Call) -> Response {
     };
     let now = Timestamp::now();
     let method = call.method.trim().to_ascii_uppercase();
-    let answer = match (method.as_str(), call.target(), account.provider) {
-        ("GET", CLAUDE_USAGE, ProviderId::Claude) => {
-            reading(app, &account).map(|limits| claude_usage(&limits, now))
+    let target = call.target();
+    if account.provider == ProviderId::Grok
+        && method == "POST"
+        && (target == coupons::LIST || target == coupons::REDEEM)
+    {
+        return grok_coupons(app, &account, &call).await;
+    }
+    let answer = match (method.as_str(), target, account.provider) {
+        ("GET", CLAUDE_USAGE, ProviderId::Claude) => match reading(app, &account) {
+            Ok(limits) if call.asks(CLAUDE_PROGRAM) => {
+                let mut usage = claude_usage(&limits, now);
+                usage[CLAUDE_PROGRAM] = claude_grants(app, &account, &limits, now).await;
+                Ok(usage)
+            }
+            read => read.map(|limits| claude_usage(&limits, now)),
+        },
+        ("GET", CLAUDE_PROFILE, ProviderId::Claude) => Ok(claude_profile(&account)),
+        ("POST", url, ProviderId::Claude) if claude_claim(url).is_some() => {
+            let org = claude_claim(url).unwrap_or_default();
+            claude_claim_grant(app, &account, org, &call.data).await
         }
         ("GET", CODEX_USAGE, ProviderId::Codex) => {
             reading(app, &account).map(|limits| codex_usage(&account, &limits, now))
@@ -266,12 +338,17 @@ async fn api_call(app: &App, call: Call) -> Response {
         Ok(body) => (StatusCode::OK, body),
         Err((status, message)) => (status, json!({ "error": { "message": message } })),
     };
+    relayed(status, "application/json", body.to_string())
+}
+
+/// What `api-call` answers: the provider's status, headers, and body.
+fn relayed(status: StatusCode, content_type: &str, body: String) -> Response {
     json_reply(
         StatusCode::OK,
         &json!({
             "status_code": status.as_u16(),
-            "header": { "Content-Type": ["application/json"] },
-            "body": body.to_string(),
+            "header": { "Content-Type": [content_type] },
+            "body": body,
         }),
     )
 }
@@ -436,6 +513,195 @@ async fn credits(app: &App, account: &Account) -> Result<Vec<Credit>, (StatusCod
     Ok(credits)
 }
 
+/// Claude's `cedar_ember` block, as its usage gives it when asked: the
+/// account's reset grants, each with the resets it has left, the one Claude
+/// spends next first. Only grants that can be spent are listed, so each
+/// reads as usable now. Null when they could not be listed.
+async fn claude_grants(app: &App, account: &Account, limits: &Limits, now: Timestamp) -> Value {
+    let Ok(credits) = credits(app, account).await else {
+        return Value::Null;
+    };
+    let mut grants: Vec<(Credit, usize)> = Vec::new();
+    for credit in credits {
+        match grants.iter_mut().find(|(g, _)| g.id == credit.id) {
+            Some((_, left)) => *left += 1,
+            None => grants.push((credit, 1)),
+        }
+    }
+    let at_limit = app.pool.state(&account.id).is_blocked(now)
+        || limits.windows.iter().any(|w| w.used_at(now) >= 100.0);
+    let next = grants.first().map(|(g, _)| g.id.clone());
+    let grants: Vec<Value> = grants
+        .into_iter()
+        .map(|(grant, left)| {
+            let mut out = json!({
+                "id": grant.id,
+                "resets_total": left,
+                "resets_left": left,
+                "paused": false,
+                "usable_now": true,
+                "use_requires_limit": true,
+                "starts_at": grant.granted_at.map(|at| at.to_string()),
+                "ends_at": grant.expires_at.map(|at| at.to_string()),
+            });
+            if let Some(label) = grant.title {
+                out["label"] = json!(label);
+            }
+            if !grant.clears.is_empty() {
+                out["clears"] = json!(grant.clears);
+            }
+            if grant.gives_back_weekly {
+                out["gives_back_weekly"] = json!(true);
+            }
+            out
+        })
+        .collect();
+    if grants.is_empty() {
+        return json!({ "eligible": false, "ineligible_reason": "no_grant", "grants": [] });
+    }
+    json!({
+        "eligible": true,
+        "grants": grants,
+        "next_grant_id": next,
+        "at_limit": at_limit,
+    })
+}
+
+/// Claude's `GET /api/oauth/profile`, as far as tools read it: the account's
+/// email and organization.
+fn claude_profile(account: &Account) -> Value {
+    let mut profile = json!({ "account": {}, "organization": {} });
+    if let Some(email) = &account.email {
+        profile["account"]["email"] = json!(email);
+    }
+    if let Some(org) = &account.org_id {
+        profile["organization"]["uuid"] = json!(org);
+    }
+    if let Some(name) = &account.org_name {
+        profile["organization"]["name"] = json!(name);
+    }
+    profile
+}
+
+/// Spends one reset of the grant `data` names
+/// (`{"program": "cedar_ember", "grant_id": …, "request_id": …}`) through
+/// the account, answering in Claude's shape. The request id goes to Claude
+/// as given, so a client that asks again is answered as the first time.
+async fn claude_claim_grant(app: &App, account: &Account, org: &str, data: &str) -> Answer {
+    #[derive(Deserialize)]
+    struct Claim {
+        #[serde(default)]
+        program: Option<String>,
+        #[serde(default)]
+        grant_id: Option<String>,
+        #[serde(default)]
+        request_id: Option<String>,
+    }
+    let own = account
+        .org_id
+        .as_deref()
+        .is_some_and(|own| own.eq_ignore_ascii_case(org));
+    if !own {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "not this account's organization".into(),
+        ));
+    }
+    let Ok(claim) = serde_json::from_str::<Claim>(data) else {
+        return Err((StatusCode::BAD_REQUEST, "invalid claim".into()));
+    };
+    if claim
+        .program
+        .as_deref()
+        .is_some_and(|p| p != CLAUDE_PROGRAM)
+    {
+        return Err((StatusCode::BAD_REQUEST, "unknown program".into()));
+    }
+    let grant = claim.grant_id.as_deref();
+    let outcome = match app
+        .redeem(account, grant, claim.request_id.as_deref())
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(RedeemError::NoResets) => Outcome::NoCredit,
+        Err(RedeemError::SignedOut) => return Err(signed_out()),
+        Err(RedeemError::Failed(e)) => return Err((StatusCode::BAD_GATEWAY, format!("{e:#}"))),
+    };
+    let mut answer = match outcome {
+        Outcome::Reset => json!({ "result": "reset" }),
+        Outcome::NothingToReset => json!({ "result": "not_limited" }),
+        Outcome::AlreadyRedeemed => json!({ "result": "already_used" }),
+        Outcome::NoCredit => json!({ "result": "ineligible", "reason": "no_grant" }),
+        Outcome::Declined => json!({ "result": "cooldown" }),
+    };
+    if let Some(grant) = grant {
+        let now = Timestamp::now();
+        let state = app.pool.state(&account.id);
+        let left = state
+            .unexpired_credits(now)
+            .filter(|c| c.id == grant)
+            .count();
+        answer["resets_left"] = json!(left);
+    }
+    Ok(answer)
+}
+
+/// Grok's reset coupons, as grok.com's billing service answers them in
+/// gRPC-Web: `GetRemainingResets` lists them, `RedeemReset` spends the one
+/// it names. A failure is a gRPC status, as grok.com would give it.
+async fn grok_coupons(app: &App, account: &Account, call: &Call) -> Response {
+    let text = call.grpc_text();
+    let answer = |message: Option<Vec<u8>>, code: u32, why: &str| {
+        let mut body = message.map(|m| coupons::frame(&m)).unwrap_or_default();
+        body.extend(coupons::trailer(code, why));
+        let (content_type, body) = if text {
+            ("application/grpc-web-text+proto", coupons::to_text(&body))
+        } else {
+            (
+                "application/grpc-web+proto",
+                String::from_utf8_lossy(&body).into_owned(),
+            )
+        };
+        relayed(StatusCode::OK, content_type, body)
+    };
+    let failed = |(status, message): (StatusCode, String)| {
+        let code = if status == StatusCode::UNAUTHORIZED {
+            coupons::UNAUTHENTICATED
+        } else {
+            coupons::UNAVAILABLE
+        };
+        answer(None, code, &message)
+    };
+    if call.target() == coupons::LIST {
+        return match credits(app, account).await {
+            Ok(listed) => answer(Some(coupons::encode_list(&listed)), coupons::OK, ""),
+            Err(e) => failed(e),
+        };
+    }
+    let token = coupons::message(&coupons::from_text(&call.data))
+        .as_deref()
+        .and_then(coupons::decode_redeem);
+    let Some(token) = token else {
+        return answer(None, 3, "a token_id is required");
+    };
+    match app.redeem(account, Some(&token), None).await {
+        Ok(Outcome::Reset) => answer(Some(Vec::new()), coupons::OK, ""),
+        Ok(Outcome::NoCredit) | Err(RedeemError::NoResets) => {
+            answer(None, coupons::NOT_FOUND, "no such reset coupon")
+        }
+        Ok(Outcome::AlreadyRedeemed) => {
+            answer(None, coupons::ALREADY_EXISTS, "the coupon was already used")
+        }
+        Ok(Outcome::NothingToReset | Outcome::Declined) => answer(
+            None,
+            coupons::FAILED_PRECONDITION,
+            "the coupon can't be used now",
+        ),
+        Err(RedeemError::SignedOut) => failed(signed_out()),
+        Err(RedeemError::Failed(e)) => answer(None, coupons::UNAVAILABLE, &format!("{e:#}")),
+    }
+}
+
 /// Redeems the credit `data` names (`{"credit_id": …}`), or the soonest to
 /// expire when it names none, answering in ChatGPT's shape. The client's
 /// `redeem_request_id` goes to ChatGPT as given, so a client that asks
@@ -507,6 +773,58 @@ mod tests {
     use super::*;
     use crate::account::Tokens;
     use crate::time::SignedDuration;
+
+    fn call(method: &str, url: &str, header: Value) -> Call {
+        serde_json::from_value(json!({
+            "auth_index": "a", "method": method, "url": url, "header": header,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn calls_that_spend_a_reset_are_told_from_reads() {
+        let org = "https://api.anthropic.com/api/organizations/org-1/reset_rate_limits";
+        assert_eq!(claude_claim(org), Some("org-1"));
+        assert_eq!(
+            claude_claim("https://api.anthropic.com/api/organizations//reset_rate_limits"),
+            None
+        );
+        assert_eq!(
+            claude_claim("https://api.anthropic.com/api/organizations/a/b/reset_rate_limits"),
+            None
+        );
+        for url in [org, CODEX_CONSUME, coupons::REDEEM] {
+            assert!(call("post", url, json!({})).spends(), "{url}");
+            assert!(!call("GET", url, json!({})).spends(), "{url}");
+        }
+        for url in [coupons::LIST, CODEX_CREDITS, CLAUDE_USAGE] {
+            assert!(!call("POST", url, json!({})).spends(), "{url}");
+        }
+    }
+
+    #[test]
+    fn calls_say_what_they_ask_for_in_the_query_and_headers() {
+        let usage = call(
+            "GET",
+            "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1",
+            json!({ "accept": ["application/grpc-web-text"] }),
+        );
+        assert_eq!(usage.target(), CLAUDE_USAGE);
+        assert!(usage.asks("cedar_ember"));
+        assert!(!usage.asks("ember"));
+        assert!(!call("GET", CLAUDE_USAGE, json!({})).asks("cedar_ember"));
+        assert!(usage.grpc_text());
+        let binary = call(
+            "POST",
+            coupons::LIST,
+            json!({ "Content-Type": "application/grpc-web+proto" }),
+        );
+        assert!(!binary.grpc_text());
+        assert_eq!(
+            binary.header("content-type"),
+            Some("application/grpc-web+proto")
+        );
+    }
 
     #[test]
     fn supergrok_logins_list_as_cliproxyapis_xai_kind() {

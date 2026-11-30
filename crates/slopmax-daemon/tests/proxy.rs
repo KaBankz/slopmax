@@ -22,6 +22,7 @@ use slopmax_core::paths::Home;
 use slopmax_core::pool::State as PoolState;
 use slopmax_core::provider::ProviderId;
 use slopmax_core::provider::credits::Credit;
+use slopmax_core::provider::grok::credits as coupons;
 use slopmax_core::time::{SignedDuration, Timestamp};
 use slopmax_core::wire::Dialect;
 use slopmax_daemon::proxy::{self, App};
@@ -132,6 +133,10 @@ async fn mock(log: Log, mut request: Request) -> Response {
             let reset = json!({ "result": "reset", "resets_left": 0, "cleared": ["five_hour", "seven_day"] });
             reply(StatusCode::OK, &[], reset.to_string())
         }
+        (Method::POST, "/prod_mc_billing.ConsumerUiSvc/GetRemainingResets") => {
+            mock_coupons(headers)
+        }
+        (Method::POST, "/prod_mc_billing.ConsumerUiSvc/RedeemReset") => mock_redeem_coupon(&body),
         (Method::POST, "/xai/v1/chat/completions") => {
             keyed(headers, "Bearer key-xai", chat_answer())
         }
@@ -594,6 +599,43 @@ fn mock_claude_resets(headers: &HeaderMap) -> Response {
     reply(StatusCode::OK, &[], usage.to_string())
 }
 
+/// grok.com's reset coupons, in gRPC-Web: `tok-ok` holds two, the one
+/// lapsing first listed last.
+fn mock_coupons(headers: &HeaderMap) -> Response {
+    let grpc = [("content-type", "application/grpc-web+proto".to_owned())];
+    if headers["authorization"] != "Bearer tok-ok" {
+        return reply(StatusCode::OK, &grpc, coupons::trailer(16, "bad token"));
+    }
+    let now = Timestamp::now();
+    let coupon = |id: &str, days: i64| Credit {
+        id: id.into(),
+        granted_at: Some(Timestamp::from_second(now.as_second() - 86_400).unwrap()),
+        expires_at: Some(Timestamp::from_second(now.as_second() + days * 86_400).unwrap()),
+        ..Credit::default()
+    };
+    let list = coupons::encode_list(&[coupon("coupon-late", 20), coupon("coupon-soon", 2)]);
+    let mut body = coupons::frame(&list);
+    body.extend(coupons::trailer(0, ""));
+    reply(StatusCode::OK, &grpc, body)
+}
+
+/// Spends a coupon: any but `coupon-gone`, which grok.com no longer has.
+fn mock_redeem_coupon(body: &[u8]) -> Response {
+    let grpc = [("content-type", "application/grpc-web+proto".to_owned())];
+    let token = coupons::message(body)
+        .as_deref()
+        .and_then(coupons::decode_redeem);
+    let mut answer = Vec::new();
+    match token.as_deref() {
+        Some("coupon-gone") | None => answer.extend(coupons::trailer(5, "not found")),
+        Some(_) => {
+            answer.extend(coupons::frame(&[]));
+            answer.extend(coupons::trailer(0, ""));
+        }
+    }
+    reply(StatusCode::OK, &grpc, answer)
+}
+
 /// `tok-expiring` holds a credit that lapses within the hour; every other
 /// account's credits last for days.
 fn mock_credits(headers: &HeaderMap) -> Response {
@@ -712,6 +754,7 @@ async fn harness_of(
     let origins = Origins::new([
         ("https://api.anthropic.com", upstream_url.as_str()),
         ("https://chatgpt.com/backend-api", upstream_url.as_str()),
+        ("https://grok.com", upstream_url.as_str()),
         ("https://api.x.ai", xai.as_str()),
         ("https://api.openai.com", openai.as_str()),
     ]);
@@ -2896,6 +2939,144 @@ async fn hub_clients_read_usage_and_redeem_credits_without_a_relay() {
     assert_eq!(pool("claude")["windows"][0]["span"], "5h");
     assert_eq!(pool("claude")["windows"][0]["used"], 30.0);
     assert_eq!(pool("codex")["accounts"], 1);
+}
+
+/// One `api-call` whose answer is not JSON: the provider's status, content
+/// type, and body as the hub relays it.
+async fn api_call_raw(h: &Harness, call: Value) -> (u64, String, String) {
+    let response = client()
+        .post(format!("{}/v0/management/api-call", h.proxy))
+        .header("authorization", format!("Bearer {KEY}"))
+        .json(&call)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let reply: Value = response.json().await.unwrap();
+    (
+        reply["status_code"].as_u64().unwrap(),
+        reply["header"]["Content-Type"][0]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        reply["body"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn hub_clients_list_and_spend_claude_grants_and_grok_coupons() {
+    const ORG: &str = "0b4e1f5a-9c2d-4e8f-a1b3-c5d7e9f0a2b4";
+    const USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
+    const PROFILE: &str = "https://api.anthropic.com/api/oauth/profile";
+    let h = harness_of(
+        |_| {
+            let mut claude = account(ProviderId::Claude, "claude0", "tok-ok", 1000);
+            claude.org_id = Some(ORG.into());
+            claude.org_name = Some("August".into());
+            claude.assign_id();
+            vec![claude, account(ProviderId::Grok, "grok0", "tok-ok", 1001)]
+        },
+        |_| {},
+    )
+    .await;
+    let (claude, grok) = (h.ids[0].as_str(), h.ids[1].as_str());
+
+    // Claude's grants come with its usage when asked for, as Claude Code
+    // asks; Claude lists them to Claude Code alone, so one has come by.
+    assert_eq!(claude_request(&h).send().await.unwrap().status(), 200);
+    observe(&h, claude, "5h", 40.0);
+    let (status, usage) = api_call(&h, claude, "GET", USAGE, None).await;
+    assert_eq!(status, 200);
+    assert!(usage.get("cedar_ember").is_none(), "only when asked");
+    let asked = format!("{USAGE}?cedar_ember=1&skip_spend=1");
+    let (status, usage) = api_call(&h, claude, "GET", &asked, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(usage["five_hour"]["utilization"], 40.0);
+    let block = &usage["cedar_ember"];
+    assert_eq!(block["eligible"], true);
+    assert_eq!(block["next_grant_id"], "launch");
+    assert_eq!(block["at_limit"], false);
+    let grants = block["grants"].as_array().unwrap();
+    let ids: Vec<&str> = grants.iter().map(|g| g["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["launch", "older"]);
+    assert_eq!(grants[0]["resets_left"], 1);
+    assert_eq!(grants[0]["usable_now"], true);
+    assert_eq!(grants[0]["label"], "Model launch: one usage-limit reset");
+    let (status, profile) = api_call(&h, claude, "GET", PROFILE, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(profile["organization"]["uuid"], ORG);
+    assert_eq!(profile["organization"]["name"], "August");
+
+    // A claim goes to Claude through slopmax, with the client's request id.
+    let claim = json!({ "program": "cedar_ember", "grant_id": "launch", "request_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7" });
+    let url = format!("https://api.anthropic.com/api/organizations/{ORG}/reset_rate_limits");
+    let (status, claimed) = api_call(&h, claude, "POST", &url, Some(claim.clone())).await;
+    assert_eq!(status, 200);
+    assert_eq!(claimed["result"], "reset");
+    assert_eq!(claimed["resets_left"], 0);
+    let sent = h.log.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        sent.path,
+        format!("/api/organizations/{ORG}/reset_rate_limits")
+    );
+    let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(sent["grant_id"], "launch");
+    assert_eq!(sent["request_id"], "7c9e6679-7425-40de-944b-e07fc1f90ae7");
+    // Only the account's own organization.
+    let other = "https://api.anthropic.com/api/organizations/someone-else/reset_rate_limits";
+    let (status, _) = api_call(&h, claude, "POST", other, Some(claim)).await;
+    assert_eq!(status, 404);
+
+    // Grok's coupons, in gRPC-Web as text, which a JSON string carries whole.
+    let grpc_call = |url: &str, message: &[u8]| {
+        json!({
+            "auth_index": grok,
+            "method": "POST",
+            "url": url,
+            "header": { "Content-Type": "application/grpc-web-text", "Authorization": "Bearer $TOKEN$" },
+            "data": coupons::to_text(&coupons::frame(message)),
+        })
+    };
+    let (status, content_type, body) = api_call_raw(&h, grpc_call(coupons::LIST, &[])).await;
+    assert_eq!(status, 200);
+    assert_eq!(content_type, "application/grpc-web-text+proto");
+    let body = coupons::from_text(&body);
+    assert!(body.ends_with(&coupons::trailer(0, "")));
+    let listed = coupons::decode_list(&coupons::message(&body).unwrap()).unwrap();
+    let ids: Vec<&str> = listed.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["coupon-soon", "coupon-late"]);
+
+    let redeem = coupons::encode_redeem("coupon-soon");
+    let (status, _, body) = api_call_raw(&h, grpc_call(coupons::REDEEM, &redeem)).await;
+    assert_eq!(status, 200);
+    assert!(coupons::from_text(&body).ends_with(&coupons::trailer(0, "")));
+    let sent = h.log.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(sent.path, "/prod_mc_billing.ConsumerUiSvc/RedeemReset");
+    assert_eq!(sent.headers["x-xai-token-auth"], "xai-grok-cli");
+    assert_eq!(sent.body, coupons::frame(&redeem));
+    let left: Vec<String> = h
+        .app
+        .pool
+        .state(grok)
+        .unexpired_credits(Timestamp::now())
+        .map(|c| c.id.clone())
+        .collect();
+    assert_eq!(left, ["coupon-late"]);
+
+    // A coupon grok.com no longer lists is never sent.
+    let sent_before = h.log.lock().unwrap().len();
+    let gone = coupons::encode_redeem("coupon-gone");
+    let (_, _, body) = api_call_raw(&h, grpc_call(coupons::REDEEM, &gone)).await;
+    assert!(coupons::from_text(&body).ends_with(&coupons::trailer(5, "no such reset coupon")));
+    let redeemed = h
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .skip(sent_before)
+        .filter(|s| s.path.ends_with("/RedeemReset"))
+        .count();
+    assert_eq!(redeemed, 0);
 }
 
 /// A Codex request in `session`, with whatever else `extra` adds.
