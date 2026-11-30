@@ -4,6 +4,11 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Added
+
+- Grok's reset coupons: a SuperGrok account's banked limit resets, which grok.com lists in its billing, show with the account and are redeemed like ChatGPT's and Claude's: `slopmax account redeem`, the dashboard, before one expires (`redeem_expiring_credits`), and when every Grok account is spent (`redeem_when_exhausted`). A coupon grok.com no longer lists is never sent, and each redemption is sent once.
+- As a CLIProxyAPI hub, slopmax answers Claude's and Grok's limit reset calls as it answers ChatGPT's, in each provider's own shape: Claude's grants in its usage (`?cedar_ember=1`), its `reset_rate_limits` claim and its profile's organization, and grok.com's `GetRemainingResets` and `RedeemReset` in gRPC-Web (as `application/grpc-web-text` through `api-call`). Claude's grants keep which windows each clears, so a client can tell a 5-hour reset from a weekly or a full one.
+
 ## [0.24.0] - 2026-11-29
 
 ### Changed

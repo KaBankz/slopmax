@@ -584,7 +584,7 @@ Lift slopmax's hold on an account and read its usage again
 
 Spend a banked limit reset, resetting the account's usage windows.
 
-Claude and ChatGPT accounts can hold limit resets; this spends the one that expires soonest.
+Claude, ChatGPT and SuperGrok accounts can hold limit resets; this spends the one that expires soonest.
 
 ### Arguments
 - **`<ACCOUNT>`** — A number from `slopmax status`, or the account's id, email, or label

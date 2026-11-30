@@ -304,7 +304,7 @@ With accounts, puts them first, in the order given; the rest follow as they were
         long_help #"""
 Spend a banked limit reset, resetting the account's usage windows.
 
-Claude and ChatGPT accounts can hold limit resets; this spends the one that expires soonest.
+Claude, ChatGPT and SuperGrok accounts can hold limit resets; this spends the one that expires soonest.
 """#
         use yes
         flag "-h --help" help="Print help" action=help builtin=#true

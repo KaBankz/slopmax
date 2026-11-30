@@ -15,7 +15,7 @@ use crate::net::Client;
 use crate::time::Timestamp;
 
 /// One unspent credit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credit {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,6 +25,15 @@ pub struct Credit {
     pub granted_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
+    /// The windows it resets, as the provider names them (Claude's
+    /// `five_hour`, `seven_day`, …). Empty when the provider doesn't say,
+    /// as a credit that resets them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clears: Vec<String>,
+    /// Whether it refills a model's own weekly allowance and gives back what
+    /// that model used of the shared week, rather than resetting the week.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gives_back_weekly: bool,
 }
 
 /// What a redemption did.

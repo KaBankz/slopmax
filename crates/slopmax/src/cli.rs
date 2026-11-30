@@ -546,8 +546,8 @@ pub struct AccountCheck {
 
 /// Spend a banked limit reset, resetting the account's usage windows.
 ///
-/// Claude and ChatGPT accounts can hold limit resets; this spends the one
-/// that expires soonest.
+/// Claude, ChatGPT and SuperGrok accounts can hold limit resets; this spends
+/// the one that expires soonest.
 #[derive(Args)]
 #[usage(effect = "destructive")]
 pub struct AccountRedeem {

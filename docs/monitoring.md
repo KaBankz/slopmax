@@ -112,7 +112,8 @@ slopmax answers the three management calls these tools make: `auth-files`, `api-
 
 - `auth-files` names each Claude account's organization as its workspace, as it names each ChatGPT account's, so two logins of one email (a personal and a team organization) stay two accounts in T3's pool. T3 takes each window's plain average over the accounts, where slopmax weights Claude plans by size when it knows every one, so a pool of Pro and Max accounts reads a little differently in each.
 - Usage comes from the readings slopmax already keeps, without calling the providers.
-- Limit resets are listed by ChatGPT, and each list is reused for five minutes. A redemption goes through the same path as `slopmax account redeem`, with the client's request id, so a retry from any machine is answered as the first was.
+- Limit resets are listed by the provider, and each list is reused for five minutes. A redemption goes through the same path as `slopmax account redeem`, with the client's request id, so a retry from any machine is answered as the first was.
+- `api-call` answers each provider's own reset calls in its own shape, so a client written for the provider works unchanged: ChatGPT's `rate-limit-reset-credits` and `…/consume`; Claude's grants in its usage asked with `?cedar_ember=1`, `reset_rate_limits` under the account's organization, and `/api/oauth/profile` for that organization; Grok's coupons through grok.com's `GetRemainingResets` and `RedeemReset`, in gRPC-Web. A JSON string can't carry binary gRPC-Web whole, so send those as `application/grpc-web-text` (base64), and slopmax answers in kind. T3 Code reads ChatGPT's today; it reads Claude's only from a Claude Code sign-in on its own machine, and Grok's not at all.
 - `reset-quota` lifts slopmax's blocks on the account and reads its usage again.
 
 ## Notifications

@@ -1306,6 +1306,7 @@ mod tests {
             title: None,
             granted_at: None,
             expires_at: Some(expires),
+            ..Credit::default()
         };
         let state = AccountState {
             credits: Some(CreditList {

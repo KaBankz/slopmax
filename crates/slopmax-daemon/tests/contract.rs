@@ -175,6 +175,7 @@ async fn start() -> (Arc<App>, String, Vec<String>, TempHome) {
             title: Some("Rate limit reset".into()),
             granted_at: Some(now - SignedDuration::from_hours(24 * 6)),
             expires_at: Some(now + SignedDuration::from_hours(10)),
+            ..Credit::default()
         }],
         now,
     );

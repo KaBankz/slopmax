@@ -50,13 +50,15 @@ ChatGPT starts a 5-hour window at an account's first request, so an account left
 
 ## Limit resets
 
-Claude and ChatGPT accounts can hold limit resets, which reset an account's windows on the spot. Claude's are grants, such as the one Pro and Max accounts got at Claude Opus 5.5's launch, which claude.ai lists under Limit resets; ChatGPT's are its reset credits. slopmax lists them with each account and redeems them:
+Claude, ChatGPT and SuperGrok accounts can hold limit resets, which reset an account's windows on the spot. Claude's are grants, such as the one Pro and Max accounts got at Claude Opus 5.5's launch, which claude.ai lists under Limit resets; ChatGPT's are its reset credits; Grok's are reset coupons, which grok.com lists in its billing. slopmax lists them with each account and redeems them:
 
 - on request, with `slopmax account redeem <account>`;
 - in the last three hours before one would expire unused, if the account has usage to reset (`redeem_expiring_credits`, off by default; the `reset-expiring` [notification](monitoring.md#notifications) says when one is about to lapse);
 - when every account of the provider is spent, then retries the request on the reset account (`redeem_when_exhausted`, off by default).
 
 Claude lists and spends limit resets for Claude Code alone, so slopmax makes those two calls with the user agent Claude Code last sent through it, and makes neither before Claude Code has sent a request.
+
+Grok's coupons have no count in its usage, so slopmax lists them every hour. Spending one carries no request id that grok.com could answer a repeat by, so slopmax looks the coupon up first, never sends a coupon grok.com no longer lists, and sends each redemption once: if the answer is lost, `slopmax status` shows whether the coupon went.
 
 ## Reading usage
 
