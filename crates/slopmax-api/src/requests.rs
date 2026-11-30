@@ -5,30 +5,33 @@ use serde::{Deserialize, Serialize};
 
 use crate::Dialect;
 use crate::report::{AccountView, Report};
+use crate::tagged::tagged;
 
-/// An account added through the API: an API key, or a compatible endpoint.
-/// Subscriptions sign in instead.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "_tag", deny_unknown_fields)]
-pub enum AddAccount {
-    Key {
-        provider: crate::Provider,
-        key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
-    },
-    Endpoint {
-        url: String,
-        #[serde(default = "chat")]
-        dialect: Dialect,
-        #[serde(default)]
-        models: Vec<String>,
-        /// Some endpoints need no key.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        key: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
-    },
+tagged! {
+    deny_unknown_fields;
+    /// An account added through the API: an API key, or a compatible endpoint.
+    /// Subscriptions sign in instead.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum AddAccount {
+        Key {
+            provider: crate::Provider,
+            key: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            label: Option<String>,
+        },
+        Endpoint {
+            url: String,
+            #[serde(default = "chat")]
+            dialect: Dialect,
+            #[serde(default)]
+            models: Vec<String>,
+            /// Some endpoints need no key.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            key: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            label: Option<String>,
+        },
+    }
 }
 
 fn chat() -> Dialect {
@@ -112,22 +115,23 @@ pub struct ImportRequest {
     pub own: bool,
 }
 
-/// One login found while importing: saved, or why it could not be.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "_tag")]
-pub enum ImportOutcome {
-    Saved {
-        source: ImportSource,
-        origin: String,
-        account: Box<AccountView>,
-        #[serde(rename = "isNew")]
-        is_new: bool,
-    },
-    Failed {
-        source: ImportSource,
-        origin: String,
-        message: String,
-    },
+tagged! {
+    /// One login found while importing: saved, or why it could not be.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum ImportOutcome {
+        Saved {
+            source: ImportSource,
+            origin: String,
+            account: Box<AccountView>,
+            #[serde(rename = "isNew")]
+            is_new: bool,
+        },
+        Failed {
+            source: ImportSource,
+            origin: String,
+            message: String,
+        },
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

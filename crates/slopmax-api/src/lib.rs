@@ -21,6 +21,7 @@ pub mod tailnet;
 
 mod error;
 mod ids;
+mod tagged;
 
 pub use error::ApiError;
 pub use ids::*;
