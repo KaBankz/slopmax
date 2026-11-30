@@ -221,6 +221,8 @@ export function ChartFrame({
         onPointerMove={point}
         // A tap shows its bucket's tooltip, and it stays when the finger lifts.
         onPointerDown={point}
+        // A pinch or scroll the browser takes over drops the tap's tooltip.
+        onPointerCancel={() => setTip(undefined)}
         onPointerLeave={(event) => {
           if (event.pointerType !== "touch") setTip(undefined)
         }}

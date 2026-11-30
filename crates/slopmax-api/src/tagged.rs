@@ -16,8 +16,9 @@
 //! feature's private marker reads as something else). A [`Raw`] keeps every
 //! key as it came, a doubled one too, and integers whole. A float is read
 //! twice, and `serde_json`'s quick float reading may land a step off the
-//! written value either time, but never further: within one step of what
-//! the daemon wrote, as a single reading is.
+//! written value each time: measured over 20 million values in [0, 100),
+//! within one step of what the daemon wrote, as a single reading is, but a
+//! tiny value can end two steps off. The CLI and TUI only show these.
 
 use std::fmt;
 
