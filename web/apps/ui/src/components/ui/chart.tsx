@@ -217,7 +217,7 @@ export function ChartFrame({
         tabIndex={xs.length > 0 ? 0 : -1}
         width={width}
         height={height}
-        className="absolute inset-0 block touch-pan-y touch-pinch-zoom overflow-visible outline-hidden"
+        className="absolute inset-0 block touch-pan-y touch-pinch-zoom overflow-visible rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         onPointerMove={point}
         // A tap shows its bucket's tooltip, and it stays when the finger lifts.
         onPointerDown={point}

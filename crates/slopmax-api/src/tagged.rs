@@ -9,11 +9,15 @@
 //! fields through the same `serde_json` decoder every other type is read
 //! with. The wire format is unchanged.
 //!
-//! The text is the object read as a [`serde_json::Value`] and written back
-//! compactly, not the original bytes: those would need `serde_json`'s
-//! `raw_value` feature, which, once on, is on for every crate in the build
-//! and changes how the proxy reads clients' JSON (an object whose first key
-//! is that feature's private marker reads as something else).
+//! The text is the object read into a [`Raw`] and written back compactly,
+//! not the original bytes: those would need `serde_json`'s `raw_value`
+//! feature, which, once on, is on for every crate in the build and changes
+//! how the proxy reads clients' JSON (an object whose first key is that
+//! feature's private marker reads as something else). A [`Raw`] keeps every
+//! key as it came, a doubled one too, and integers whole. A float is read
+//! twice, and `serde_json`'s quick float reading may land a step off the
+//! written value either time, but never further: within one step of what
+//! the daemon wrote, as a single reading is.
 
 use std::fmt;
 
@@ -78,29 +82,117 @@ where
         .map_err(|e| <D::Error as de::Error>::custom(bare(&e)))
 }
 
-/// An object's keys and values, in their order, with one buffering for
-/// every union: values are `serde_json`'s own, shared with the rest of the
-/// build. A key given twice keeps its last value, but a doubled `_tag` is
-/// refused, as serde's reading refuses it.
+/// A tagged union's object, buffered: its keys and values in their order,
+/// a key given twice kept twice, so the variant's own reading refuses a
+/// doubled field (and [`FindTag`] a doubled `_tag`) as serde's did. One
+/// buffering serves every union.
 struct Object(&'static str);
 
 impl<'de> Visitor<'de> for Object {
-    type Value = serde_json::Map<String, serde_json::Value>;
+    type Value = Raw;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "internally tagged enum {}", self.0)
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut object = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if key == "_tag" && object.contains_key("_tag") {
-                return Err(de::Error::duplicate_field("_tag"));
-            }
-            let value = map.next_value()?;
-            object.insert(key, value);
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Raw, A::Error> {
+        RawVisitor.visit_map(map)
+    }
+}
+
+/// JSON as it was read, to be written back: like a `Value`, but a map is
+/// its entries in order, doubled keys and all.
+enum Raw {
+    Null,
+    Bool(bool),
+    U64(u64),
+    I64(i64),
+    F64(f64),
+    Str(String),
+    Seq(Vec<Raw>),
+    Map(Vec<(String, Raw)>),
+}
+
+impl<'de> serde::Deserialize<'de> for Raw {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Raw, D::Error> {
+        d.deserialize_any(RawVisitor)
+    }
+}
+
+struct RawVisitor;
+
+impl<'de> Visitor<'de> for RawVisitor {
+    type Value = Raw;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Raw, E> {
+        Ok(Raw::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<Raw, E> {
+        Ok(Raw::Null)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Raw, D::Error> {
+        serde::Deserialize::deserialize(d)
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Raw, E> {
+        Ok(Raw::Bool(v))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Raw, E> {
+        Ok(Raw::U64(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Raw, E> {
+        Ok(Raw::I64(v))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Raw, E> {
+        Ok(Raw::F64(v))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Raw, E> {
+        Ok(Raw::Str(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Raw, E> {
+        Ok(Raw::Str(v))
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Raw, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element()? {
+            items.push(item);
         }
-        Ok(object)
+        Ok(Raw::Seq(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Raw, A::Error> {
+        let mut entries = Vec::new();
+        while let Some(entry) = map.next_entry()? {
+            entries.push(entry);
+        }
+        Ok(Raw::Map(entries))
+    }
+}
+
+impl serde::Serialize for Raw {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Raw::Null => s.serialize_unit(),
+            Raw::Bool(v) => s.serialize_bool(*v),
+            Raw::U64(v) => s.serialize_u64(*v),
+            Raw::I64(v) => s.serialize_i64(*v),
+            Raw::F64(v) => s.serialize_f64(*v),
+            Raw::Str(v) => s.serialize_str(v),
+            Raw::Seq(items) => s.collect_seq(items),
+            Raw::Map(entries) => s.collect_map(entries.iter().map(|(k, v)| (k, v))),
+        }
     }
 }
 
@@ -422,6 +514,40 @@ mod tests {
             within.unwrap_err().to_string(),
             "invalid type: integer `1`, expected a string at line 1 column 30"
         );
+    }
+
+    #[test]
+    fn a_doubled_field_is_refused_as_before() {
+        let text = r#"{"_tag":"Endpoint","url":"http://a/v1","url":"http://b/v1","dialect":"chat","models":[]}"#;
+        let error = serde_json::from_str::<AddAccount>(text)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("duplicate field `url`"), "{error}");
+    }
+
+    #[test]
+    fn floats_read_back_within_a_step_as_a_single_reading_does() {
+        super::tagged! {
+            enum Probe {
+                V { x: f64 },
+            }
+        }
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..100_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let x = (state >> 11) as f64 / (1u64 << 53) as f64 * 100.0;
+            let text = format!(
+                r#"{{"_tag":"V","x":{}}}"#,
+                serde_json::to_string(&x).unwrap()
+            );
+            let Probe::V { x: read } = serde_json::from_str::<Probe>(&text).unwrap();
+            assert!(
+                read.to_bits().abs_diff(x.to_bits()) <= 1,
+                "{x} read as {read}"
+            );
+        }
     }
 
     #[test]
