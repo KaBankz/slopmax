@@ -74,4 +74,4 @@ Things are nouns with verbs under them, and a noun alone shows its things: `slop
 | `[tailscale]` `users`, `admins` | none             | Tailnet logins whose machines use slopmax without a key, and machines that may also manage it (`slopmax tailscale user`, `slopmax tailscale admin`) |
 | `[hub]` `url`, `key`            | none             | On your other machines: the hub their agents use, and a key when the hub can't tell the machine by its tailnet login (`slopmax setup --hub`)       |
 
-The proxy applies a changed config.toml within two seconds, without a restart; only `listen` and `proxy` need one. The background proxy logs to `~/.slopmax/slopmax.log`. `SLOPMAX_LOG` sets the log level, for example `SLOPMAX_LOG=debug`.
+The proxy applies a changed config.toml without a restart: at once when slopmax changes it, and within 30 seconds when you edit it by hand. Only `listen` and `proxy` need a restart. The background proxy logs to `~/.slopmax/slopmax.log`. `SLOPMAX_LOG` sets the log level, for example `SLOPMAX_LOG=debug`.

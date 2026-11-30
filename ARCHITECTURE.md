@@ -14,7 +14,7 @@ Code outside those modules talks to a provider, agent, or format only through it
 
 ## Ground rules
 
-- **Forward, don't rewrite.** A request in a format the account speaks goes out as the client sent it, except for the credential (and, for Claude, the OAuth beta flag subscription tokens require). Byte-level edits go through `proxy/rawjson.rs`, which changes a value in place instead of re-serializing the body.
+- **Forward, don't rewrite.** A request in a format the account speaks goes out as the client sent it, except for the credential (and, for Claude, the OAuth beta flag subscription tokens require). Byte-level edits go through `wire/rawjson.rs`, which changes a value in place instead of re-serializing the body.
 - **Claude serves Claude Code, SuperGrok serves Grok Build.** Anthropic allows subscription logins in Claude Code only, and a SuperGrok sign-in grants access for Grok Build. Providers declare `agent_only: Some("claude")` (or `Some("grok")`), routing refuses other clients, and nothing is ever translated *into* Anthropic's format. slopmax does not imitate Claude Code or alter what it says about itself, with one exception: Claude lists and spends limit resets for Claude Code alone, so those two calls carry the user agent Claude Code last sent through the proxy, and are not made before it has sent one (`provider/claude/credits.rs`).
 - **Identify honestly.** Translated requests carry `user-agent: slopmax/<version>`, not the client's, as do the calls slopmax makes itself, but for Claude's limit resets above.
 - **Fail over before the first byte.** Once a response streams to the client it is passed through; a failure after that reaches the client in its own format.
@@ -124,14 +124,14 @@ slopmax-common/src/ time.rs, log.rs, ids.rs, human.rs: small in-house replacemen
 
 ## A request's path
 
-1. **`proxy::handle`** first takes what the tailnet says of the request (`tailnet::take`). The listener that accepted the connection set its `Channel` (`Tcp` for the local port, `Tailnet` for the owner-only socket tailscaled connects to), and only the listener sets it, with one exception before `take`: a TCP request under the owner key's private path (`tailnet::route`) has the path taken off, and is marked `Tailnet` when on Linux the client end of its connection belongs to root or this user (`net::peer::uid`, from `/proc/net/tcp`), and elsewhere always. On the tailnet channel `take` reads the login `tailscale serve` adds, the peer's tailnet address, and whether it came through Funnel; on both channels it then removes every `Tailscale-*`, `X-Forwarded-*` and `Forwarded` header, so none is trusted from a local client and none goes upstream. `handle` answers slopmax's own endpoints (`/healthz`, `/slopmax/*`, the OpenAI-style `/v1/models`) and hands the rest to `proxy`. Each asks `tailnet::admit` for the access it needs: `use` for the proxy and the model list, `view` for status, events, usage, history and the tailnet's view, and `admin` for everything else. The owner key is admin and a client key is use. A login in `[tailscale] users` is use and view, and admin only from a machine in `[tailscale] admins`, which `tailscale whois` on the peer's address must confirm (it fails closed). Funnel is refused before anything else, even with a key.
-2. **`proxy::route`** reads the path into a `Target`: the client's format, the provider the path belongs to (`/claude/*`, `/codex/*`, or `/v1/*` by shape), and whether the body's model picks the provider.
+1. **`proxy::handle`** first takes what the tailnet says of the request (`tailnet::take`). The listener that accepted the connection set its `Channel` (`Tcp` for the local port, `Tailnet` for the owner-only socket tailscaled connects to), and only the listener sets it, with one exception before `take`: a TCP request under the owner key's private path (`tailnet::route`) has the path taken off, and is marked `Tailnet` when on Linux the client end of its connection belongs to root or this user (`net::peer::uid`, from `/proc/net/tcp`), and elsewhere always. On the tailnet channel `take` reads the login `tailscale serve` adds, the peer's tailnet address, and whether it came through Funnel; on both channels it then removes every `Tailscale-*`, `X-Forwarded-*` and `Forwarded` header, so none is trusted from a local client and none goes upstream. `handle` answers slopmax's own endpoints (`/healthz`, `/slopmax/*`, the OpenAI-style `/v1/models`) and hands the rest to `proxy`. Each asks `proxy::caller` for the access it needs: `use` for the proxy and the model list, `view` for status, events, usage, history and the tailnet's view, and `admin` for everything else. The owner key is admin and a client key is use. A login in `[tailscale] users` is use and view, and admin only from a machine in `[tailscale] admins`, which `tailscale whois` on the peer's address must confirm (it fails closed). Funnel is refused before anything else, even with a key.
+2. **`proxy::route`** reads the path into a `Target`: the client's format, the provider the path belongs to (`/claude/*`, `/codex/*`, `/grok/*`, or `/v1/*` by shape), and whether the body's model picks the provider.
 3. **`forward::Inbound`** buffers the body (so it can be replayed on another account) and reads the agent, the session, and the model from it.
 4. **`route::plan`** turns the model into `Step`s: each provider with an account that serves the model, subscriptions first, then paid overflow, selectors, aliases, and fallbacks. It drops accounts that may not serve this client (`agent_only`) or that speak a format it cannot be translated into.
 5. **`Pool::pick`** chooses an account for each step: the session's own account if it can still serve (unless affinity is off for the proxy or, by `x-slopmax-affinity`, the request), else the `slopmax account use` pin, else the strategy within the top priority tier. The session's last account is remembered either way, so a move is known and account-bound state dropped.
 6. **`forward::attempt`** refreshes the token if due, then builds the outbound request. If the account speaks the client's format it is the client's own request with the credential swapped (`Provider::headers`, `Provider::rebind` when the session moved), less any Claude advisor results another account made (`proxy/advisors.rs`, filled from the answers' taps). If not, `wire::translate` decodes it into the common form and encodes it for the account's API (`Provider::shape` adds last touches).
 7. **The answer.** Rate-limit headers update the account's windows (`Provider::limits`). A refusal is classified by `Provider::verdict` into a `Verdict` (exhausted, throttled, unauthorized, stale state, or final), which decides whether to block the account and try the next. For Codex the first moments of the stream are held (`proxy/start.rs`) to catch refusals inside a 200.
-8. **Streaming back.** `proxy/sse.rs`'s `Tapped` watches the stream for token usage and records the request in the ledger when it ends. A translated answer also passes through `proxy/transcode.rs`, which reads the upstream's events and writes the client's.
+8. **Streaming back.** `proxy/relay.rs`'s `Relay`, with `wire/sse.rs`'s `Tap`, watches the stream for token usage and records the request in the ledger when it ends. A translated answer also passes through `proxy/transcode.rs`, which reads the upstream's events and writes the client's.
 
 Codex's WebSockets take a different path, through `proxy/socket.rs`. The handshake is routed like a request, using the model from Codex's `x-codex-routing-hint`. slopmax opens ChatGPT's socket on the chosen account (`net/ws.rs` frames both), then relays messages both ways. On the way it reads `codex.rate_limits` events and finished turns, and closes the socket when the account is spent so Codex reconnects on another. Anything it cannot relay is answered 426, and Codex falls back to HTTP.
 
@@ -174,7 +174,7 @@ pub static MISTRAL: KeyProvider = KeyProvider {
 };
 ```
 
-Then add `Mistral` to `ProviderId`, its `ALL` list, and `ProviderId::get`, and a variant to `ProviderArg` in `slopmax/src/cli.rs`. Login, routing, translation from every client format, model lists, status, the ledger, and notifications all follow from the trait.
+Then add a `Mistral => keys::MISTRAL, api: Mistral;` row to `providers!` in `provider/mod.rs` (it gives `ProviderId`, its `ALL` list, and `ProviderId::get`), `Mistral` to slopmax-api's `Provider`, and a variant to `ProviderArg` in `slopmax/src/cli.rs`. Login, routing, translation from every client format, model lists, status, the ledger, and notifications all follow from the trait.
 
 ### A subscription: SuperGrok
 
@@ -184,13 +184,14 @@ A subscription signs in with OAuth and has usage windows; it gets a directory li
 slopmax-core/src/provider/grok/
   mod.rs      the Spec, the Provider impl, usage from /billing, the plan from /settings, the catalog from /models
   oauth.rs    xAI's device-code sign-in and refresh, with Grok Build's public client id
+  credits.rs  reset coupons: listing and spending them over gRPC-Web
 ```
 
 ```rust
 static SPEC: Spec = Spec {
     id: "grok",
-    title: "SuperGrok",
-    api: "https://cli-chat-proxy.grok.com/v1",  // the CLI chat proxy Grok Build talks to
+    title: "Grok",
+    api: API,  // "https://cli-chat-proxy.grok.com/v1", the CLI chat proxy Grok Build talks to
     dialects: &[Dialect::Responses, Dialect::Chat],
     models: &["grok-*"],
     billing: Billing::Subscription,
@@ -207,13 +208,14 @@ Its `headers` put the account's token in place of the slopmax key and leave Grok
 ```rust
 pub trait Agent: Send + Sync {
     fn id(&self) -> &'static str;                    // its CLI name: `claude`, `codex`
+    fn api(&self) -> slopmax_api::AgentId;
     fn title(&self) -> &'static str;
     fn provider(&self) -> ProviderId;                // the subscription it uses natively
     fn detect(&self, headers: &HeaderMap) -> bool;   // from headers it always sends, such as its user agent
     fn session(&self, headers: &HeaderMap, body: &[u8]) -> Option<String>;
     fn command(&self, config: &Config, home: &Home, args: &[String]) -> Command; // `slopmax run`
     fn env(&self, config: &Config, home: &Home, exe: &Path) -> String;          // `slopmax agent env`
-    fn config_file(&self) -> PathBuf;
+    fn config_file(&self, home: &Home) -> PathBuf;
     fn setup(&self, config: &Config, file: &Path, saved: &mut Option<Value>) -> Result<()>;
     fn undo(&self, file: &Path, saved: Value) -> Result<()>;
     // plus setup_note, has_login, wired_to, import
@@ -228,7 +230,7 @@ pub trait Agent: Send + Sync {
 
 Grok Build stores the token it gets and keeps a bare one for good, even after a 401. So `run` and `env` point `GROK_AUTH_PATH` at a file in slopmax's home named after the key (`Home::grok_auth`): a new key is a new file, and Grok Build's own sign-in in `~/.grok/auth.json` is never touched. `agent connect` has no such setting, so `agent connect` and `disconnect` remove the tokens an auth provider handed it from `~/.grok/auth.json` (`auth_mode = "external"`), keeping its own sign-in, which `doctor` flags since it would come first. Grok Build reads `/v1/settings` and `/v1/models` from the CLI chat proxy, which xAI keys can't answer, so `served_by_keys` is false: a key alone doesn't make it servable.
 
-Add the agent to `AGENTS` and a variant to `AgentArg` in `slopmax/src/cli.rs`; `slopmax run grok`, `agent env grok`, `agent connect grok`, session affinity, and the `agent_only` policy then work for it.
+Add the agent to `AGENTS`, a variant to slopmax-api's `AgentId`, and one to `AgentArg` in `slopmax/src/cli.rs`; `slopmax run grok`, `agent env grok`, `agent connect grok`, session affinity, and the `agent_only` policy then work for it.
 
 ## Formats
 
@@ -249,10 +251,10 @@ State a format cannot carry back is kept by slopmax: the encrypted reasoning an 
 `daemon::run` takes the home's serve lock (`.serve.lock`, so a second daemon on the same home refuses to start), binds the listener, and starts the background tasks. On unix it also binds a second listener, `tailnet.sock`, every time, whatever the config says, so `slopmax tailscale on` needs no restart. The socket is 0600 in the home's 0700 directory, and each connection's peer must be root (tailscaled) or the home's owner. A stale socket left by a crash is replaced (the serve lock proves no daemon owns it), anything else at that path is left alone, and a socket that can't be bound never stops the proxy. Both listeners stop together, and the socket file is removed after the drain. The background tasks are:
 
 - reloading the accounts when told (`POST /slopmax/api/sync`), and otherwise when a stat every 30 seconds shows a file changed, with config.toml when it changed. Requests use the accounts the pool holds in memory and read no files; a refresh puts its new tokens back into the pool. `App::config` is swapped whole; only the listener is bound for good;
-- saving pool state (windows, blocks, sessions) every 10 seconds, so a restart keeps sessions on their accounts;
+- saving pool state (windows, blocks, sessions) every 30 seconds when it changed, so a restart keeps sessions on their accounts;
 - refreshing tokens ahead of expiry (every 5 minutes), polling usage when due, listing limit resets, and warming idle windows (each checked every minute), and redeeming resets about to expire (every 30 minutes);
 - watching account conditions every 30 seconds: notifications and nudges, told on the event stream and to the configured hooks, and remembered in `state.toml`; and each window that reset, written to the ledger for quota left on the table;
-- reading each subscription pool's windows, and each working account's, every 2 minutes, and writing them to the ledger when they changed or an hour passed (`quota.rs`). The pool pages' forecasts are drawn from these readings: from the first time one is asked for, the daemon keeps the last week of them, and of what each account served in five-minute steps, as the history index keeps the month;
+- reading each subscription pool's windows, and each working account's, every 2 minutes, and writing them to the ledger when they changed or an hour passed (`quota.rs`). The pool pages' forecasts are drawn from these readings: from the time it starts, the daemon keeps the last week of them, and of what each account served in five-minute steps, as the history index keeps the month;
 - following installs every minute: when the install the daemon runs from has a newer slopmax (its file replaced at the same path, or for mise a new version directory, then `mise where`), the daemon hands the proxy to it (below);
 - looking up the newest release once a day (`update::latest`, the `releases/latest` redirect rather than GitHub's rate-limited API), kept in `update.toml` for `slopmax status`.
 
@@ -326,26 +328,26 @@ slopmax talks to Tailscale only through its CLI (`slopmax-core/src/tailscale.rs`
 
 ## Dependencies
 
-The binary is about 9.6 MB, from 131 crates besides slopmax's own: built for size, except the crates a request passes through, which are built for speed (`[profile.release]` in Cargo.toml). The async stack is tokio, hyper, and rustls (with ring). serde_json, toml_edit, memchr, base64, thiserror and anyhow round it out. Time, logging, form encoding, and the HTTP client conveniences are small in-house modules, because the crates for them each pull in far more than slopmax uses. A crate earns its place by doing its job measurably better than a small module would: faster, leaner, or more correct. The CI holds the tree to 131 crates and the binary to 10 MiB; raising either needs that reason in the commit. The newest is ruzstd: once xAI says its API takes compressed requests, Grok Build sends every model turn zstd-compressed, and slopmax must read a turn's model to route, record and price it, and edit it to drop reasoning another account sealed; a pure-Rust decoder keeps the build free of C. Before it, the terminal UI: ratatui (on crossterm) draws it, tachyonfx moves it, and terminal-colorsaurus asks the terminal for its background, for 56 crates and 1.56 MB; a terminal dashboard that redraws only what changed, lays out at any size and reads every terminal's input is far more than a small module, and the web dashboard's parity in a terminal is what it buys. Before it, usage-rs (with usage-argv and usage-derive) is the newest: it replaced an in-house parser so that one set of types gives the parser, help with examples, completions that know the accounts in six shells, and a usage spec that agents and the generated docs read, for 0.64 MB. Before it, miniz_oxide (with adler2): Anthropic gzips Claude's answers, and its streaming inflate lets slopmax read a copy of them for token usage; slopmax reads the gzip header itself. Before it, tokio-util's `CancellationToken` and `TaskTracker` let the daemon stop in order, for 30 KB.
+The binary is about 9.7 MB, from 131 crates besides slopmax's own: built for size, except the crates a request passes through, which are built for speed (`[profile.release]` in Cargo.toml). The async stack is tokio, hyper, and rustls (with ring). serde_json, toml_edit, memchr, base64, thiserror and anyhow round it out. Time, logging, form encoding, and the HTTP client conveniences are small in-house modules, because the crates for them each pull in far more than slopmax uses. A crate earns its place by doing its job measurably better than a small module would: faster, leaner, or more correct. The CI holds the tree to 131 crates and the binary to 10 MiB; raising either needs that reason in the commit. The newest is ruzstd: once xAI says its API takes compressed requests, Grok Build sends every model turn zstd-compressed, and slopmax must read a turn's model to route, record and price it, and edit it to drop reasoning another account sealed; a pure-Rust decoder keeps the build free of C. Before it, the terminal UI: ratatui (on crossterm) draws it, tachyonfx moves it, and terminal-colorsaurus asks the terminal for its background, for 56 crates and 1.56 MB; a terminal dashboard that redraws only what changed, lays out at any size and reads every terminal's input is far more than a small module, and the web dashboard's parity in a terminal is what it buys. Before it, usage-rs (with usage-argv and usage-derive) is the newest: it replaced an in-house parser so that one set of types gives the parser, help with examples, completions that know the accounts in six shells, and a usage spec that agents and the generated docs read, for 0.64 MB. Before it, miniz_oxide (with adler2): Anthropic gzips Claude's answers, and its streaming inflate lets slopmax read a copy of them for token usage; slopmax reads the gzip header itself. Before it, tokio-util's `CancellationToken` and `TaskTracker` let the daemon stop in order, for 30 KB.
 
 ## Performance
 
 What slopmax adds to a request is small next to a model's answer, and it should stay that way. `mise run bench` measures it: `slopmax/examples/bench/` runs the real server (`daemon::serve`) in front of a mock provider that streams answers with usage and rate-limit headers, and `oha` drives Claude Code- and Codex-shaped requests through it, small ones and 300 KB conversations, one at a time and 32 at once.
 
-On a 2-vCPU machine shared with the load generator and the mock (which answers a small request in 0.2 ms on its own):
+With the proxy, the load generator and the mock sharing two cores of an 8-vCPU machine (v0.26.0, 2026-11-30, the median of three runs):
 
 | | Round trip through slopmax (p50) | 32 at once | Memory |
 | --- | --- | --- | --- |
-| Small request | 1.1 ms | 1,600 req/s | 7 MB idle |
-| 300 KB request | 1.9 ms | 1,050 req/s | 40 MB peak under that load |
+| Small request | 0.45 ms | 2,650 req/s | 6 MB idle (the release build) |
+| 300 KB request | 0.50 ms | 2,150 req/s | 34 MB peak under that load |
 
-`slopmax --version` and `status` take about 2 ms, and `serve` answers about 22 ms after it starts.
+The release build's `slopmax --version` takes 0.3 ms and `status` 0.8 ms, and `serve` answers about 7 ms after it starts.
 
-Running on one thread (since v0.4), on an 8-vCPU machine with the proxy held to two cores (`scripts/perf/ab.sh`): a small request one at a time takes 0.80 ms at the median and 680 µs of CPU, where 4 worker threads took 1.35 ms and 1,600 µs, handing each request between threads (28 futex calls each). The daemon idles on one thread, waking 6 times a minute, in 4.6 MB (the static musl build). One thread tops out at about 1,400 small requests a second 32 at once, against 4,100 on four; `SLOPMAX_WORKERS=auto` gets those back, for a proxy shared by many clients. Each streamed chunk is still its own write, which is most of what the proxy spends in the kernel now.
+Running on one thread (since v0.4), on an 8-vCPU machine with the proxy held to two cores (`scripts/perf/ab.sh`): a small request one at a time takes 0.32 ms at the median and about 300 µs of CPU, and one thread tops out at about 2,800 small requests a second 32 at once (2026-11-30). When the move was measured (v0.4), one thread took 0.80 ms and 680 µs where 4 worker threads took 1.35 ms and 1,600 µs, handing each request between threads (28 futex calls each), but four reached 4,100 requests a second 32 at once against one's 1,400; `SLOPMAX_WORKERS=auto` gets that back, for a proxy shared by many clients. The daemon idles on one thread, waking about 8 times a minute, in about 6 MB (the static musl build). Each streamed chunk is still its own write, which is most of what the proxy spends in the kernel now.
 
 The hot path keeps to a few rules:
 
-- Request bodies are never parsed whole. `proxy/rawjson.rs` scans for the few values slopmax reads (`model`, `stream`, session ids) and stops once it has them, jumping over strings with SIMD search (`memchr`).
+- Request bodies are parsed whole only to translate them, or to drop state bound to another account when a Codex or Grok conversation moves, which a byte search checks for first (a large one is parsed off the proxy's thread). Otherwise `wire/rawjson.rs` scans for the few values slopmax reads (`model`, `stream`, session ids) and stops once it has them, jumping over strings with SIMD search (`memchr`).
 - The stream tap reads events in place and parses only those that mention usage or an error.
 - Sockets set `TCP_NODELAY`, so each streamed event leaves as it arrives.
 - Commands that only talk to the local proxy skip loading the system's trusted roots.
@@ -357,4 +359,4 @@ The allocator is the platform's own. mimalloc and jemalloc were 4 to 30% faster 
 - Unit tests sit next to the code: parsers and codecs against recorded shapes, the planner over tables of accounts, the pool's placement and failover.
 - `slopmax-daemon/tests/proxy.rs` runs the real proxy against a mock provider on a local port. `net::Origins` rewrites the providers' base URLs to it, and the mock answers by bearer token, so each account can be made to succeed, hit its limit, or reject its token.
 - `mise run check` runs rustfmt, clippy with warnings denied (`mise run lint`), and every test (`mise run test`), as CI does: every CI job is a mise task, with the toolchain mise.toml pins. CI runs lint and test as separate jobs on Linux, macOS, and Windows, and builds the Windows releases on Linux with cargo-xwin.
-- Unsafe code is denied across the workspace and allowed in exactly two places: reading the local time offset (`slopmax-common`) and turning off terminal echo while a secret is typed (the CLI).
+- Unsafe code is denied across the workspace and allowed only where it is written, in a few places: the local time offset and time format (`slopmax-common`), terminal echo for secrets and the standard handles of the background proxy on Windows (the CLI), refused local connections on Windows (`slopmax-net`), Windows sleep and wake (`auth::wake`), and handing over and keeping the listening socket (`handoff`, `supervisor`).

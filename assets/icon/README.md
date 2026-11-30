@@ -36,8 +36,6 @@ is unlit.
 | Glass                       | `#A6D8FF`, IOR 1.5                       |
 | Lit path                    | white emission, mint `#5CFFD2` underglow |
 | Unlit bar (flat mark)       | `#9FC3FF` at 75%                         |
-| UI accent (`--brand`) light | `#2470EE` (4.5:1 on white)               |
-| UI accent (`--brand`) dark  | `#6AA0FF` (6.6:1 on `#1b1b1d`)           |
 
 ## Editing and rendering
 

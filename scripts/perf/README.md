@@ -1,8 +1,8 @@
 # Performance harness
 
 The scripts behind the measurements in `ARCHITECTURE-NEXT.md`. Linux only (memory and CPU come from
-`/proc`); they need `oha`, `jq` and `hyperfine` (mise: `oha@1.16 jq@1.8 hyperfine@1.20`). Every
-process under test gets a throwaway home, and the ports are 9210-9231, never 8317.
+`/proc`); they need `oha` and `jq` (mise: `oha@1.16 jq@1.8`). Every
+process under test gets a throwaway home, and the ports are 9210-9233 (more with more `WORKERS` in swarm.sh), never 8317.
 
 Build the CLI and its bench rig first, from the repository root, and keep binaries outside the tree:
 
