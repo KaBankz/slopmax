@@ -24,8 +24,6 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "./ui
 import { Progress } from "./ui/progress.tsx"
 import { Skeleton as SkeletonBar } from "./ui/skeleton.tsx"
 
-export { Kbd } from "./ui/kbd.tsx"
-
 const dotVariants = cva("inline-block size-1.5 shrink-0 rounded-full", {
   variants: {
     tone: {

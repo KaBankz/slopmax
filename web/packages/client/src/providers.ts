@@ -1,7 +1,7 @@
 // What every front end knows about a provider without loading the engine:
 // its name, how its accounts sign in and pay, and which models it serves.
 // How it talks to its API lives with the engine's providers.
-import { Duration, Result } from "effect"
+import { Result } from "effect"
 import { type AgentId, type Dialect, ProviderId, type SubscriptionId } from "./ids.ts"
 
 export interface ProviderFacts {
@@ -26,8 +26,6 @@ export interface ProviderFacts {
   readonly dialects: ReadonlyArray<Dialect>
   /** The models it serves, as patterns where `*` matches any run of characters; per account for endpoints. */
   readonly models: ReadonlyArray<string>
-  /** How long before an access token expires it is refreshed. Keys never expire. */
-  readonly refreshLead: Duration.Duration
   /** Whether its accounts bank limit resets that can be redeemed. */
   readonly hasResets: boolean
 }
@@ -50,7 +48,6 @@ export const providerFacts: {
     api: "https://api.anthropic.com",
     dialects: ["messages"],
     models: ["claude-*"],
-    refreshLead: Duration.hours(1),
     hasResets: true,
   },
   codex: {
@@ -61,7 +58,6 @@ export const providerFacts: {
     api: "https://chatgpt.com/backend-api/codex",
     dialects: ["responses"],
     models: openaiModels,
-    refreshLead: Duration.hours(24),
     hasResets: true,
   },
   grok: {
@@ -73,7 +69,6 @@ export const providerFacts: {
     api: "https://cli-chat-proxy.grok.com/v1",
     dialects: ["responses", "chat"],
     models: ["grok-*"],
-    refreshLead: Duration.minutes(30),
     hasResets: false,
   },
   anthropic: {
@@ -86,7 +81,6 @@ export const providerFacts: {
     api: "https://api.anthropic.com",
     dialects: ["messages"],
     models: ["claude-*"],
-    refreshLead: Duration.zero,
     hasResets: false,
   },
   openai: {
@@ -98,7 +92,6 @@ export const providerFacts: {
     api: "https://api.openai.com/v1",
     dialects: ["responses", "chat"],
     models: openaiModels,
-    refreshLead: Duration.zero,
     hasResets: false,
   },
   xai: {
@@ -110,7 +103,6 @@ export const providerFacts: {
     api: "https://api.x.ai/v1",
     dialects: ["chat"],
     models: ["grok-*"],
-    refreshLead: Duration.zero,
     hasResets: false,
   },
   compat: {
@@ -121,7 +113,6 @@ export const providerFacts: {
     api: "",
     dialects: [],
     models: [],
-    refreshLead: Duration.zero,
     hasResets: false,
   },
 }
