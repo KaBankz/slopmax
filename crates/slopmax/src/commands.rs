@@ -45,6 +45,18 @@ pub struct Ctx {
     pub broken: Option<ConfigError>,
 }
 
+/// Prints `value` as indented JSON, for `--json`. It goes through a
+/// `Value`: written compactly first, as the daemon writes the API's types,
+/// so each type's serializer is compiled once rather than again for
+/// indenting. Keys keep their order and numbers read back exactly, so the
+/// output is the same.
+pub(crate) fn print_json(value: &impl serde::Serialize) -> Result<()> {
+    let compact = serde_json::to_vec(value)?;
+    let value: serde_json::Value = serde_json::from_slice(&compact)?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
 #[derive(Debug, Default)]
 pub(super) struct StatusArgs {
     refresh: bool,
@@ -517,7 +529,7 @@ async fn notify_show(config: &Config, json: bool) -> Result<()> {
         _ => slopmax_core::api::settings(config).notify,
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&n)?);
+        print_json(&n)?;
         return Ok(());
     }
     let whose = if config.hub.is_some() {
@@ -691,7 +703,7 @@ async fn key_list(config: &Config, json: bool) -> Result<()> {
             .collect(),
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&keys)?);
+        print_json(&keys)?;
         return Ok(());
     }
     if keys.is_empty() {
@@ -839,7 +851,7 @@ async fn settings(config: &Config, name: &str, value: &str, json: bool) -> Resul
             };
             object.insert(live.toml.into(), typed(settings.live.get(name)));
         }
-        println!("{}", serde_json::to_string_pretty(&object)?);
+        print_json(&object)?;
         return Ok(());
     }
     if name.is_empty() {
@@ -909,10 +921,7 @@ async fn settings(config: &Config, name: &str, value: &str, json: bool) -> Resul
     };
     if json {
         let toml = slopmax_client::api::settings::live(name).map_or(name, |l| l.toml);
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ toml: typed(now) }))?
-        );
+        print_json(&serde_json::json!({ toml: typed(now) }))?;
         return Ok(());
     }
     let now = now.map(|v| v.text()).unwrap_or_default();

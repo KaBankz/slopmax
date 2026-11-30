@@ -192,7 +192,7 @@ pub struct MiseRequest {
 
 pub fn mise_request(tool: &str) -> Option<MiseRequest> {
     let listed: serde_json::Value =
-        serde_json::from_str(&run_mise(&["ls", "--json", tool])?).ok()?;
+        serde_json::from_slice(run_mise(&["ls", "--json", tool])?.as_bytes()).ok()?;
     let active = listed.as_array()?.iter().find(|v| v["active"] == true)?;
     Some(MiseRequest {
         version: active["requested_version"].as_str()?.to_owned(),

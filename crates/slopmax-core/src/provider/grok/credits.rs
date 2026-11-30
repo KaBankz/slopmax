@@ -22,9 +22,8 @@ use crate::provider::BoxFuture;
 use crate::provider::credits::{Credit, Outcome, ResetCredits};
 use crate::time::Timestamp;
 
-/// grok.com's billing service, as its pages call it.
-pub const SERVICE: &str = "https://grok.com/prod_mc_billing.ConsumerUiSvc";
-/// Lists an account's coupons: an empty request.
+/// Lists an account's coupons, on grok.com's billing service as its pages
+/// call it: an empty request.
 pub const LIST: &str = "https://grok.com/prod_mc_billing.ConsumerUiSvc/GetRemainingResets";
 /// Spends one: the coupon's token id.
 pub const REDEEM: &str = "https://grok.com/prod_mc_billing.ConsumerUiSvc/RedeemReset";

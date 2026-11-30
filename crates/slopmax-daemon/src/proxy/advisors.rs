@@ -13,6 +13,10 @@ use std::collections::{HashMap, VecDeque};
 pub struct Advisors {
     owners: HashMap<String, String>,
     order: VecDeque<String>,
+    /// How many of the calls remembered each account made, so a request
+    /// whose account made them all (or with none remembered, the usual
+    /// case) skips looking through its conversation.
+    made: HashMap<String, usize>,
 }
 
 impl Advisors {
@@ -27,11 +31,23 @@ impl Advisors {
         }
         if self.owners.len() >= Self::MAX
             && let Some(oldest) = self.order.pop_front()
+            && let Some(owner) = self.owners.remove(&oldest)
+            && let Some(count) = self.made.get_mut(&owner)
         {
-            self.owners.remove(&oldest);
+            *count -= 1;
+            if *count == 0 {
+                self.made.remove(&owner);
+            }
         }
         self.order.push_back(call.clone());
         self.owners.insert(call, account.to_owned());
+        *self.made.entry(account.to_owned()).or_default() += 1;
+    }
+
+    /// Whether another account than `account` made any call remembered:
+    /// when none did, `account` can read every result.
+    pub fn others_made(&self, account: &str) -> bool {
+        self.owners.len() > self.made.get(account).copied().unwrap_or(0)
     }
 
     /// Whether `account` can read the result of the advisor call `call`: it
@@ -54,6 +70,9 @@ mod tests {
         assert!(advisors.readable("s1", "claude-a"));
         assert!(!advisors.readable("s1", "claude-b"));
         assert!(advisors.readable("unseen", "claude-b"));
+        assert!(advisors.others_made("claude-b"));
+        assert!(!advisors.others_made("claude-a"));
+        assert!(!Advisors::default().others_made("claude-a"));
     }
 
     #[test]
@@ -65,5 +84,9 @@ mod tests {
         assert_eq!(advisors.owners.len(), Advisors::MAX);
         assert!(advisors.readable("s0", "claude-b"));
         assert!(!advisors.readable("s1", "claude-b"));
+        assert_eq!(advisors.made["claude-a"], Advisors::MAX);
+        advisors.remember("t".into(), "claude-b");
+        assert_eq!(advisors.made["claude-a"], Advisors::MAX - 1);
+        assert!(advisors.others_made("claude-a"));
     }
 }

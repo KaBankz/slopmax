@@ -31,15 +31,6 @@ pub fn strategy(strategy: config::Strategy) -> api::Strategy {
     }
 }
 
-pub fn config_strategy(strategy: api::Strategy) -> config::Strategy {
-    match strategy {
-        api::Strategy::ResetFirst => config::Strategy::ResetFirst,
-        api::Strategy::FillFirst => config::Strategy::FillFirst,
-        api::Strategy::LeastUsed => config::Strategy::LeastUsed,
-        api::Strategy::RoundRobin => config::Strategy::RoundRobin,
-    }
-}
-
 pub fn dialect(dialect: wire::Dialect) -> api::Dialect {
     match dialect {
         wire::Dialect::Messages => api::Dialect::Messages,
@@ -503,8 +494,6 @@ impl From<crate::error::LoginError> for api::ApiError {
     fn from(error: crate::error::LoginError) -> Self {
         use crate::error::LoginError;
         match error {
-            LoginError::NotSubscription => Self::bad_request(error.to_string()),
-            LoginError::Cancelled => Self::conflict(error.to_string()),
             LoginError::Store(store) => store.into(),
             LoginError::Failed(e) => Self::upstream(format!("{e:#}")),
         }
@@ -513,10 +502,8 @@ impl From<crate::error::LoginError> for api::ApiError {
 
 impl From<crate::error::ProviderError> for api::ApiError {
     fn from(error: crate::error::ProviderError) -> Self {
-        match error {
-            crate::error::ProviderError::Refused(message) => Self::upstream(message),
-            crate::error::ProviderError::Failed(e) => Self::upstream(format!("{e:#}")),
-        }
+        let crate::error::ProviderError::Failed(e) = error;
+        Self::upstream(format!("{e:#}"))
     }
 }
 
@@ -615,7 +602,6 @@ mod tests {
         assert_eq!(status(ambiguous.into()), 400);
         assert_eq!(status(ConfigError::KeyExists("laptop".into()).into()), 409);
         assert_eq!(status(ConfigError::Rejected("no".into()).into()), 400);
-        assert_eq!(status(LoginError::NotSubscription.into()), 400);
         let failed = LoginError::Failed(anyhow::anyhow!("denied").context("signing in"));
         // The chain, as the CLI prints it.
         assert_eq!(failed.to_string(), "signing in: denied");

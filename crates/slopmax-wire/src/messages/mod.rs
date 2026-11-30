@@ -95,6 +95,9 @@ fn says_nothing(block: &[u8]) -> bool {
 /// behind. Claude Code drops them all itself after that refusal, at the
 /// cost of a failed request and of every advisor result after it.
 pub fn strip_advisor(body: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<u8>> {
+    // A search of the whole body first, far cheaper than walking it: most
+    // conversations never name the advisor.
+    memchr::memmem::find(body, b"\"advisor")?;
     let messages = rawjson::find(body, &[Seg::Key("messages")])?;
     memchr::memmem::find(&body[messages], b"\"advisor")?;
     let mut out = None::<Vec<u8>>;

@@ -33,7 +33,7 @@ use crate::provider::codex::{limits, wire};
 use crate::route;
 use crate::time::Timestamp;
 use crate::wire::rawjson::{self, Seg};
-use crate::wire::{Dialect, Usage, sse};
+use crate::wire::{Dialect, Outcome, Usage, responses, sse};
 
 /// The WebSocket protocol version ChatGPT's endpoint speaks.
 const BETA: &str = "responses_websockets=2026-02-06";
@@ -481,24 +481,23 @@ fn outgoing(text: String, turn: &mut Turn, moved: bool) -> String {
         model: rawjson::find_str(bytes, &[Seg::Key("model")]),
         first_byte: None,
     };
-    if !moved {
+    if !moved
+        || !(wire::may_carry_account_state(bytes)
+            || memchr::memmem::find(bytes, b"\"x-codex-turn-state\"").is_some())
+    {
         return text;
     }
-    let Ok(mut request) = serde_json::from_str::<Value>(&text) else {
+    let Ok(mut request) = serde_json::from_slice::<Value>(bytes) else {
         return text;
     };
-    let mut changed = request
+    let turn_state = request
         .get_mut("client_metadata")
         .and_then(Value::as_object_mut)
         .and_then(|m| m.remove("x-codex-turn-state"))
         .is_some();
-    let mut bytes = serde_json::to_vec(&request).expect("values serialize");
-    if let Some(stripped) = wire::strip_account_state(&bytes) {
-        bytes = stripped;
-        changed = true;
-    }
-    match changed {
-        true => String::from_utf8(bytes).unwrap_or(text),
+    // Both edits on the one parse, written once.
+    match wire::strip_account_state_in(&mut request) | turn_state {
+        true => serde_json::to_string(&request).unwrap_or(text),
         false => text,
     }
 }
@@ -551,8 +550,22 @@ async fn from_chatgpt(
         ),
         None => true,
     };
+    // A finished turn carries the whole response; only its usage is read,
+    // without building a value of it.
+    if let Some(b"response.completed" | b"response.incomplete" | b"response.done") = kind {
+        let mut outcome = Outcome::default();
+        if responses::observe_raw(text.as_bytes(), &mut outcome) {
+            app.pool.record_success(id, Timestamp::now());
+            let usage = Usage {
+                requests: 1,
+                ..outcome.usage
+            };
+            record(app, id, Some(usage), turn, origin, None);
+            return forward(ends, &Message::Text(text)).await;
+        }
+    }
     let event = match telling
-        .then(|| serde_json::from_str::<Value>(&text).ok())
+        .then(|| serde_json::from_slice::<Value>(text.as_bytes()).ok())
         .flatten()
     {
         Some(event) => event,
@@ -578,7 +591,10 @@ async fn from_chatgpt(
         }
         "response.completed" | "response.incomplete" | "response.done" => {
             app.pool.record_success(id, now);
-            record(app, id, Some(&event), turn, origin, None);
+            let usage = event
+                .pointer("/response/usage")
+                .map(responses::events::usage);
+            record(app, id, usage, turn, origin, None);
         }
         "response.failed" | "error" => {
             if let Some(refusal) = refusal(&event, now) {
@@ -646,23 +662,20 @@ fn refusal(event: &Value, now: Timestamp) -> Option<Refusal> {
 }
 
 /// Records a turn in the ledger and the account's counters: finished
-/// with `event`, or cut short as `end` says.
+/// with the `usage` it reported, or cut short as `end` says.
 fn record(
     app: &App,
     id: &str,
-    event: Option<&Value>,
+    usage: Option<Usage>,
     turn: &mut Turn,
     origin: &Origin,
     end: Option<End>,
 ) {
     let turn = std::mem::take(turn);
-    let usage = event
-        .and_then(|e| e.pointer("/response/usage"))
-        .map(crate::wire::responses::events::usage)
-        .unwrap_or(Usage {
-            requests: 1,
-            ..Usage::default()
-        });
+    let usage = usage.unwrap_or(Usage {
+        requests: 1,
+        ..Usage::default()
+    });
     app.pool.add_usage(id, &usage);
     let started = turn.started.unwrap_or_else(Instant::now);
     let millis = |at: Instant| at.duration_since(started).as_millis() as u64;

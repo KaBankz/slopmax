@@ -222,8 +222,7 @@ fn resolve(base: &str, location: &str) -> String {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    crate::ids::hex(&crate::ids::sha256(bytes))
 }
 
 /// Puts `files` in `dir` in place of the ones there, each written beside

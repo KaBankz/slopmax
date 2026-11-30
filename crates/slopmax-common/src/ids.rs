@@ -22,18 +22,20 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         .expect("SHA-256 digests are 32 bytes")
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// `bytes` as lowercase hex.
+pub fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(DIGITS[usize::from(b >> 4)] as char);
+        out.push(DIGITS[usize::from(b & 0xf)] as char);
+    }
+    out
 }
 
 /// 32 random bytes, base64url-encoded without padding (43 characters).
 pub fn token() -> String {
     URL_SAFE_NO_PAD.encode(random::<32>())
-}
-
-/// 32 random bytes as lowercase hex (64 characters).
-pub fn hex64() -> String {
-    hex(&random::<32>())
 }
 
 /// A random RFC 4122 version 4 UUID.
@@ -76,7 +78,7 @@ mod tests {
     #[test]
     fn shapes() {
         assert_eq!(token().len(), 43);
-        assert_eq!(hex64().len(), 64);
+        assert_eq!(hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
         let id = uuid_v4();
         assert_eq!(id.len(), 36);
         assert_eq!(id.as_bytes()[14], b'4');

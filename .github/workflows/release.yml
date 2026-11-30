@@ -47,12 +47,15 @@ jobs:
       # The web UI the binary serves; the build fails without it.
       - run: mise run ui
       # Rust brings musl itself; ring's C is compiled against musl's headers
-      # too, as cross's containers did.
+      # too, as cross's containers did. The relocations a static PIE fixes
+      # up at start are packed (RELR, which musl's startup reads): 0.25 MB
+      # off the binary, with its address still randomized.
       - if: contains(matrix.target, '-musl')
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends musl-tools
           echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=${RUSTFLAGS:-} -C link-arg=-Wl,-z,pack-relative-relocs" >> "$GITHUB_ENV"
         env:
           TARGET: ${{ matrix.target }}
       - if: matrix.windows

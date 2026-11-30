@@ -34,12 +34,6 @@ pub enum ApiError {
 }
 
 impl ApiError {
-    pub fn unauthorized() -> Self {
-        Self::Unauthorized {
-            message: "missing or invalid slopmax key; see `slopmax agent env`".into(),
-        }
-    }
-
     /// `no such {what}`.
     pub fn not_found(what: &str) -> Self {
         Self::NotFound {

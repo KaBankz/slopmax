@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 
-use super::{Ctx, daemon, home};
+use super::{Ctx, daemon, home, print_json};
 use crate::cli::{Requests, RequestsRange};
 use crate::ui;
 use slopmax_client::RequestQuery;
@@ -48,7 +48,7 @@ pub(super) async fn run(ctx: &Ctx, r: Requests) -> Result<()> {
         None => offline(config, &query),
     };
     if r.json.json {
-        println!("{}", serde_json::to_string_pretty(&page)?);
+        print_json(&page)?;
         return Ok(());
     }
     // The ledger names accounts by id; people know them by name.

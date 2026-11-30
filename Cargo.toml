@@ -20,7 +20,9 @@ slopmax-tui = { path = "crates/slopmax-tui" }
 slopmax-wire = { path = "crates/slopmax-wire" }
 
 anyhow = "1.0.104"
-base64 = "0.23.1"
+# Without the SIMD engine (the default): every use is a few bytes (a JWT, a
+# PKCE verifier, a WebSocket key), too short to gain from it.
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = "1.12.1"
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 http = "1.5.0"
@@ -64,6 +66,26 @@ unsafe_code = "deny"
 lto = "fat"
 codegen-units = 1
 strip = true
+# Optimized for size, but for the crates a request passes through, below,
+# at full speed. Measured 2026-11-30 against opt-level 3 everywhere
+# (scripts/perf/ab.sh, 3 rounds): 9.59 MB from 12.61, idle memory 1 MB
+# less, and every load within noise. Size everywhere would be 8.38 MB, but
+# 3-6% more CPU a small request and 8-18% slower translation.
+opt-level = "s"
+
+[profile.release.package]
+slopmax-daemon.opt-level = 3
+slopmax-net.opt-level = 3
+slopmax-wire.opt-level = 3
+hyper.opt-level = 3
+httparse.opt-level = 3
+tokio.opt-level = 3
+rustls.opt-level = 3
+ring.opt-level = 3
+serde_json.opt-level = 3
+memchr.opt-level = 3
+miniz_oxide.opt-level = 3
+ruzstd.opt-level = 3
 
 # For perf and flamegraphs: release speed, with symbols and line tables.
 [profile.profiling]

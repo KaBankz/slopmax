@@ -206,7 +206,7 @@ fn credentials(home: &Home) -> Option<(String, Result<SavedLogin>)> {
         }
         Err(e) => return Some((home.show(&path), Err(anyhow!("can't be read ({e})")))),
     };
-    let login = serde_json::from_str::<Value>(&text)
+    let login = serde_json::from_slice::<Value>(text.as_bytes())
         .ok()
         .and_then(|value| serde_json::from_value(value.get("claudeAiOauth")?.clone()).ok())
         .context(

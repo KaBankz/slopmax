@@ -290,7 +290,7 @@ pub fn month_name(at: Timestamp) -> String {
 pub fn read_upto(dir: &Path, since: Timestamp, lengths: &[(PathBuf, u64)]) -> Vec<Entry> {
     let mut entries = Vec::new();
     lines_upto(dir, since, lengths, |line| {
-        if let Ok(entry) = serde_json::from_str::<Entry>(line)
+        if let Ok(entry) = serde_json::from_slice::<Entry>(line.as_bytes())
             && entry.at >= since
         {
             entries.push(entry);
@@ -347,7 +347,7 @@ pub fn read(dir: &Path, since: Timestamp) -> Vec<Entry> {
             if floor.before(&line) {
                 continue;
             }
-            if let Ok(entry) = serde_json::from_str::<Entry>(&line)
+            if let Ok(entry) = serde_json::from_slice::<Entry>(line.as_bytes())
                 && entry.at >= since
             {
                 entries.push(entry);
@@ -412,7 +412,7 @@ pub fn between(
             if floor.before(&line) {
                 continue;
             }
-            let Ok(entry) = serde_json::from_str::<Entry>(&line) else {
+            let Ok(entry) = serde_json::from_slice::<Entry>(line.as_bytes()) else {
                 continue;
             };
             // Every line from here on was written later still.
@@ -462,7 +462,7 @@ fn entry_after(reader: &mut BufReader<File>, pos: u64, high: u64) -> Option<(u64
         if read == 0 {
             return None;
         }
-        if let Ok(entry) = serde_json::from_str::<Entry>(&line) {
+        if let Ok(entry) = serde_json::from_slice::<Entry>(line.as_bytes()) {
             return Some((at, entry));
         }
         at += read as u64;

@@ -136,11 +136,7 @@ impl Provider for Compat {
             .endpoint
             .as_ref()
             .map_or(Dialect::Chat, |e| e.dialect);
-        keys::with_key(
-            client,
-            KeyHeader::for_dialect(dialect),
-            &account.tokens.access_token,
-        )
+        keys::keyed(client, KeyHeader::for_dialect(dialect), account)
     }
 
     fn verdict(

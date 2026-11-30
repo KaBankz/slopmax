@@ -423,6 +423,14 @@ fn event(dialect: Dialect, line: &[u8], outcome: &mut Outcome) {
     let Some(data) = data(line) else { return };
     let worth = match kind(data) {
         Some(kind) => dialect.observes(kind),
+        // Chat servers asked for usage send `"usage":null` on every chunk
+        // before the last: only a chunk with counts in it is parsed.
+        None if dialect == Dialect::Chat => {
+            names_usage(data)
+                || [&b"error"[..], b"failed"]
+                    .iter()
+                    .any(|needle| memchr::memmem::find(data, needle).is_some())
+        }
         // No type up front: look for what the dialect reads.
         None => [&b"usage"[..], b"error", b"failed"]
             .iter()
@@ -440,6 +448,16 @@ fn event(dialect: Dialect, line: &[u8], outcome: &mut Outcome) {
     if !read && let Ok(event) = serde_json::from_slice::<Value>(data) {
         dialect.observe(&event, outcome);
     }
+}
+
+/// Whether `data` has a `"usage"` key whose value isn't `null`.
+fn names_usage(data: &[u8]) -> bool {
+    memchr::memmem::find_iter(data, b"\"usage\"").any(|at| {
+        let rest = data[at + b"\"usage\"".len()..].trim_ascii_start();
+        // A key only when a colon follows; a string "usage" is no key.
+        rest.strip_prefix(b":")
+            .is_some_and(|value| !value.trim_ascii_start().starts_with(b"null"))
+    })
 }
 
 /// Judges how a stream opens, event by event, for [`Dialect::holds_start`].
@@ -510,6 +528,17 @@ mod tests {
 
     use super::*;
     use crate::Usage;
+
+    #[test]
+    fn chat_chunks_with_null_usage_are_not_parsed() {
+        assert!(!names_usage(br#"{"choices":[],"usage":null}"#));
+        assert!(!names_usage(br#"{"usage" : null}"#));
+        assert!(names_usage(
+            br#"{"usage":null,"x":{"usage":{"prompt_tokens":1}}}"#
+        ));
+        assert!(names_usage(br#"{"usage": {"prompt_tokens":1}}"#));
+        assert!(!names_usage(br#"{"content":"usage"}"#));
+    }
 
     #[test]
     fn kinds_are_read_from_the_first_bytes() {

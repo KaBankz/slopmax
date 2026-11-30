@@ -98,7 +98,7 @@ impl Home {
     /// sign-in.
     pub fn grok_auth(&self, key: &str) -> PathBuf {
         let digest = crate::ids::sha256(key.as_bytes());
-        let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+        let hex = crate::ids::hex(&digest[..4]);
         self.dir.join("grok").join(format!("auth-{hex}.json"))
     }
 

@@ -6,6 +6,7 @@ use crate::ir::{
     Call, Effort, Media, Message, Part, Request, Role, Source, Tool, ToolChoice, ToolKind,
     ToolResult,
 };
+use crate::str_of;
 
 /// Claude Code's billing line, which only Anthropic reads.
 const BILLING: &str = "x-anthropic-billing-header:";
@@ -209,14 +210,6 @@ fn media(block: &Value) -> Option<Media> {
         source,
         name: None,
     })
-}
-
-fn str_of(value: &Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[cfg(test)]

@@ -140,8 +140,11 @@ impl Provider for KeyProvider {
     }
 
     fn headers(&self, client: &HeaderMap, account: &Account, _moved: bool) -> HeaderMap {
-        let header = KeyHeader::for_dialect(self.spec.dialects[0]);
-        with_key(client, header, &account.tokens.access_token)
+        keyed(
+            client,
+            KeyHeader::for_dialect(self.spec.dialects[0]),
+            account,
+        )
     }
 
     fn catalog<'a>(
@@ -181,6 +184,21 @@ impl Provider for KeyProvider {
             .then(|| messages::strip_advisor(body, |_| false))
             .flatten()
     }
+}
+
+/// The agent's headers with `account`'s key as the credential: as a bearer
+/// token, the account's own value, made once ([`Account::bearer`]).
+pub fn keyed(client: &HeaderMap, header: KeyHeader, account: &Account) -> HeaderMap {
+    let key = &account.tokens.access_token;
+    if let KeyHeader::Bearer = header
+        && !key.is_empty()
+        && let Some(bearer) = account.bearer()
+    {
+        let mut headers = crate::net::headers::forwardable(client);
+        headers.insert(http::header::AUTHORIZATION, bearer);
+        return headers;
+    }
+    with_key(client, header, key)
 }
 
 /// The agent's headers with `key` as the credential (none when empty).

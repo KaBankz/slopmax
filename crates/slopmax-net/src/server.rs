@@ -10,6 +10,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -67,12 +68,31 @@ pub enum Channel {
 
 /// Both ends of a TCP connection, in the extensions of each request that
 /// came over it: who connected is found from them ([`crate::peer`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct TcpEnds {
     /// The client's end.
     pub peer: SocketAddr,
     /// The server's end.
     pub local: SocketAddr,
+    /// Who connected, looked up once for the connection and shared by its
+    /// requests: the owner of a socket doesn't change while it is open.
+    owner: Arc<OnceLock<Option<u32>>>,
+}
+
+impl TcpEnds {
+    pub fn new(peer: SocketAddr, local: SocketAddr) -> Self {
+        Self {
+            peer,
+            local,
+            owner: Arc::default(),
+        }
+    }
+
+    /// The uid that owns the client's end ([`crate::peer::uid`]), read on
+    /// the first request that asks and kept for the rest of the connection.
+    pub fn owner(&self) -> Option<u32> {
+        *self.owner.get_or_init(|| crate::peer::uid(self))
+    }
 }
 
 /// Where a server accepts connections.
@@ -113,7 +133,7 @@ impl Listener {
                 let ends = stream
                     .local_addr()
                     .ok()
-                    .map(|local| TcpEnds { peer, local });
+                    .map(|local| TcpEnds::new(peer, local));
                 Ok(Some((Conn::Tcp(stream), Channel::Tcp, ends)))
             }
             #[cfg(unix)]
@@ -246,7 +266,7 @@ where
 }
 
 /// [`serve_until`] on a listener of either kind: one server whichever it
-/// is, compiled once for each handler.
+/// is.
 async fn run<H, F>(listener: Listener, handler: H, shutdown: impl Future<Output = Stop>)
 where
     H: Fn(Request) -> F + Clone + Send + Sync + 'static,
@@ -269,51 +289,70 @@ where
             },
             how = &mut shutdown => break how,
         };
-        let handler = handler.clone();
-        let mut stopping = stopping.clone();
-        let closing = stopping.clone();
-        tokio::spawn(async move {
-            let service = service_fn(move |mut request: Request| {
-                request.extensions_mut().insert(channel);
-                if let Some(ends) = ends {
-                    request.extensions_mut().insert(ends);
-                }
-                let response = handler(request);
-                let closing = closing.clone();
-                async move {
-                    let mut response = response.await;
-                    // Answered after a handover: the client's next request
-                    // opens a connection, which the new process takes.
-                    if matches!(*closing.borrow(), Some(Stop::HandedOver(_))) {
-                        response.headers_mut().insert(
-                            http::header::CONNECTION,
-                            http::HeaderValue::from_static("close"),
-                        );
-                    }
-                    Ok::<_, Infallible>(response)
-                }
-            });
-            let connection = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_TIMEOUT)
-                .serve_connection(TokioIo::new(stream), service)
-                .with_upgrades();
-            tokio::pin!(connection);
-            tokio::select! {
-                _ = connection.as_mut() => {}
-                _ = stopping.changed() => {
-                    if !matches!(*stopping.borrow(), Some(Stop::HandedOver(_))) {
-                        connection.as_mut().graceful_shutdown();
-                    }
-                    let _ = connection.await;
-                }
-            }
-        });
+        tokio::spawn(connection(
+            stream,
+            channel,
+            ends,
+            handler.clone(),
+            stopping.clone(),
+        ));
     };
     drop(listener);
     drop(stopping);
     stop.send_replace(Some(how));
     let _ = tokio::time::timeout(how.limit(), stop.closed()).await;
+}
+
+/// Serves one accepted connection until it ends, or until `stopping` says
+/// how to stop. Apart from [`run`], so the connection (hyper's machinery,
+/// most of a server's code) is compiled once for each handler, not again
+/// for each kind of shutdown.
+async fn connection<H, F>(
+    stream: Conn,
+    channel: Channel,
+    ends: Option<TcpEnds>,
+    handler: H,
+    mut stopping: watch::Receiver<Option<Stop>>,
+) where
+    H: Fn(Request) -> F + Clone + Send + Sync + 'static,
+    F: Future<Output = Response> + Send + 'static,
+{
+    let closing = stopping.clone();
+    let service = service_fn(move |mut request: Request| {
+        request.extensions_mut().insert(channel);
+        if let Some(ends) = &ends {
+            request.extensions_mut().insert(ends.clone());
+        }
+        let response = handler(request);
+        let closing = closing.clone();
+        async move {
+            let mut response = response.await;
+            // Answered after a handover: the client's next request
+            // opens a connection, which the new process takes.
+            if matches!(*closing.borrow(), Some(Stop::HandedOver(_))) {
+                response.headers_mut().insert(
+                    http::header::CONNECTION,
+                    http::HeaderValue::from_static("close"),
+                );
+            }
+            Ok::<_, Infallible>(response)
+        }
+    });
+    let connection = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades();
+    tokio::pin!(connection);
+    tokio::select! {
+        _ = connection.as_mut() => {}
+        _ = stopping.changed() => {
+            if !matches!(*stopping.borrow(), Some(Stop::HandedOver(_))) {
+                connection.as_mut().graceful_shutdown();
+            }
+            let _ = connection.await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -358,7 +397,7 @@ mod tests {
         tokio::spawn(serve(
             listener,
             |request: Request| async move {
-                let ends = request.extensions().get::<TcpEnds>().copied().unwrap();
+                let ends = request.extensions().get::<TcpEnds>().cloned().unwrap();
                 Response::new(full(format!("{} {}", ends.local, ends.peer.ip())))
             },
             std::future::pending(),

@@ -239,6 +239,7 @@ impl App {
     }
 
     /// Asks `whois` from now on which machine is at a tailnet address.
+    #[cfg(test)]
     pub fn set_whois(&self, whois: Arc<dyn Whois>) {
         self.tailscale
             .write()

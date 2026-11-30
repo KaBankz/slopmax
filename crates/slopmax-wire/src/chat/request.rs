@@ -8,6 +8,7 @@ use crate::ir::{
     ToolResult, text_of,
 };
 use crate::responses::freeform_schema;
+use crate::str_of;
 
 pub fn decode(body: &Value) -> Result<Request, String> {
     let model = body
@@ -348,14 +349,6 @@ fn file_part(file: &Media) -> Value {
         "filename": file.name.clone().unwrap_or_else(|| "document.pdf".into()),
         "file_data": file.url(),
     }})
-}
-
-fn str_of(value: &Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 /// What a Chat model thought before this turn, as it gave it. Reasoning

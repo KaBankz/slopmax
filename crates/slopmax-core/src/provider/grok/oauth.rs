@@ -109,10 +109,10 @@ pub async fn login(http: &Client, options: LoginOptions, prompt: Prompt) -> Resu
         let status = response.status();
         let text = response.text().await?;
         if status.is_success() {
-            break serde_json::from_str::<TokenResponse>(&text)
+            break serde_json::from_slice::<TokenResponse>(text.as_bytes())
                 .context("unexpected token response")?;
         }
-        match serde_json::from_str::<PollError>(&text) {
+        match serde_json::from_slice::<PollError>(text.as_bytes()) {
             Ok(e) if e.error == "authorization_pending" => {}
             // RFC 8628: each slow_down adds five seconds to the interval.
             Ok(e) if e.error == "slow_down" => interval += 5,
@@ -149,8 +149,8 @@ pub async fn refresh(http: &Client, refresh_token: &str) -> Result<Grant, Refres
         .await
         .map_err(|e| RefreshError::Transient(e.into()))?;
     if status.is_success() {
-        let token: TokenResponse =
-            serde_json::from_str(&text).map_err(|e| RefreshError::Transient(e.into()))?;
+        let token: TokenResponse = serde_json::from_slice(text.as_bytes())
+            .map_err(|e| RefreshError::Transient(e.into()))?;
         let mut grant = token.grant(Timestamp::now());
         // A refresh that returns no new refresh token leaves the old one in
         // force.

@@ -87,7 +87,7 @@ pub fn read_both(usage: &Path, legacy: &Path, since: Timestamp) -> Vec<Record> {
                     .lines()
                     .map_while(Result::ok)
                     .filter(|line| line.starts_with("{\"window\""))
-                    .filter_map(|line| serde_json::from_str::<Line>(&line).ok())
+                    .filter_map(|line| serde_json::from_slice::<Line>(line.as_bytes()).ok())
                     .map(|line| line.window)
                     .filter(|r| r.ended_at >= since),
             );
@@ -132,7 +132,7 @@ pub fn read(path: &Path, since: Timestamp) -> Vec<Record> {
         BufReader::new(file)
             .lines()
             .map_while(Result::ok)
-            .filter_map(|line| serde_json::from_str::<Record>(&line).ok())
+            .filter_map(|line| serde_json::from_slice::<Record>(line.as_bytes()).ok())
             .filter(|r| r.ended_at >= since)
             .collect(),
     )

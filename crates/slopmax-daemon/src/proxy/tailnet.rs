@@ -95,8 +95,10 @@ pub(crate) fn route<B>(request: &mut http::Request<B>, private: &str) {
         return;
     };
     *request.uri_mut() = uri;
-    let ends = request.extensions().get::<TcpEnds>().copied();
-    let uid = ends.and_then(crate::net::peer::uid);
+    let uid = request
+        .extensions()
+        .get::<TcpEnds>()
+        .and_then(TcpEnds::owner);
     if from_tailscaled(uid) {
         request.extensions_mut().insert(Channel::Tailnet);
     } else {
@@ -445,10 +447,7 @@ mod tests {
             .await
             .unwrap();
         let (server, peer) = listener.accept().await.unwrap();
-        let ends = TcpEnds {
-            peer,
-            local: server.local_addr().unwrap(),
-        };
+        let ends = TcpEnds::new(peer, server.local_addr().unwrap());
         let mut request = tcp(&format!("{PRIVATE}/healthz"), Some(ends));
         route(&mut request, PRIVATE);
         assert_eq!(request.uri().path(), "/healthz");

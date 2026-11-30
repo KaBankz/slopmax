@@ -98,11 +98,6 @@ pub enum ConfigError {
 /// A sign-in that could not finish.
 #[derive(Debug, thiserror::Error)]
 pub enum LoginError {
-    /// Keys and endpoints are added, not signed in to.
-    #[error("only claude, codex and grok accounts sign in")]
-    NotSubscription,
-    #[error("the sign-in was cancelled")]
-    Cancelled,
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The provider, the browser or the network: in their words.
@@ -114,9 +109,6 @@ pub enum LoginError {
 /// resets, check a key.
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
-    /// It answered, and said no.
-    #[error("{0}")]
-    Refused(String),
     #[error("{0:#}")]
     Failed(anyhow::Error),
 }

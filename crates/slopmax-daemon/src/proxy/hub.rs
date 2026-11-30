@@ -607,7 +607,7 @@ async fn claude_claim_grant(app: &App, account: &Account, org: &str, data: &str)
             "not this account's organization".into(),
         ));
     }
-    let Ok(claim) = serde_json::from_str::<Claim>(data) else {
+    let Ok(claim) = serde_json::from_slice::<Claim>(data.as_bytes()) else {
         return Err((StatusCode::BAD_REQUEST, "invalid claim".into()));
     };
     if claim
@@ -714,7 +714,7 @@ async fn consume(app: &App, account: &Account, data: &str) -> Answer {
         #[serde(default)]
         redeem_request_id: Option<String>,
     }
-    let Ok(asked) = serde_json::from_str::<Consume>(data) else {
+    let Ok(asked) = serde_json::from_slice::<Consume>(data.as_bytes()) else {
         return Err((StatusCode::BAD_REQUEST, "invalid redeem request".into()));
     };
     let outcome = app

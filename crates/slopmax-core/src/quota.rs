@@ -324,13 +324,13 @@ impl Kept {
         let mut store = Store::default();
         crate::ledger::lines_upto(usage, from, &lengths, |line| {
             if line.starts_with("{\"quota\"") {
-                if let Ok(Line { quota }) = serde_json::from_str::<Line>(line)
+                if let Ok(Line { quota }) = serde_json::from_slice::<Line>(line.as_bytes())
                     && quota.at >= from
                 {
                     store.samples.push(quota);
                 }
             } else if !line.starts_with("{\"window\"")
-                && let Ok(entry) = serde_json::from_str::<Entry>(line)
+                && let Ok(entry) = serde_json::from_slice::<Entry>(line.as_bytes())
                 && entry.at >= from
             {
                 store.add(&entry, prices);

@@ -19,6 +19,8 @@ mimalloc = ["dep:mimalloc"]
 [dependencies]
 anyhow.workspace = true
 mimalloc = { workspace = true, optional = true }
+# The bound of `--json`'s printer (commands.rs).
+serde.workspace = true
 serde_json.workspace = true
 slopmax-client.workspace = true
 slopmax-core.workspace = true

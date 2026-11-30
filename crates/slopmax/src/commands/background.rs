@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use super::print_json;
 use crate::ui;
 use slopmax_core::background::{self, Daemon};
 use slopmax_core::config::Config;
@@ -175,7 +176,7 @@ pub(super) async fn status(config: &Config, json: bool) -> Result<()> {
         let reached = health.is_some();
         if json {
             let view = serde_json::json!({ "state": "hub", "hub": url, "reachable": reached });
-            println!("{}", serde_json::to_string_pretty(&view)?);
+            print_json(&view)?;
         } else if reached {
             println!("This machine uses the hub at {url}, which answers.");
         } else {
@@ -206,7 +207,7 @@ pub(super) async fn status(config: &Config, json: bool) -> Result<()> {
                 "running": s.running,
             })),
         });
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        print_json(&view)?;
         return Ok(());
     }
     match &health {

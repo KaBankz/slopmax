@@ -969,7 +969,7 @@ async fn requests(app: &Arc<App>, query: &str) -> Answer {
         query,
         "agent",
         None,
-        "agent is claude-code, codex, or slopmax",
+        "agent is claude-code, codex, grok-build, or slopmax",
     )?;
     let asked = crate::browse::Query {
         account: text(query, "account"),

@@ -26,7 +26,7 @@ use smallvec::SmallVec;
 
 use crate::account::Account;
 use crate::config::Strategy;
-use crate::limits::{Limits, PoolWindows, UNKNOWN_SCORE};
+use crate::limits::{Limits, PoolWindows};
 use crate::provider::ProviderId;
 use crate::provider::credits::Credit;
 use crate::time::{SignedDuration, Timestamp};
@@ -1179,11 +1179,6 @@ impl Ord for Score {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.total_cmp(&other.0)
     }
-}
-
-/// Whether an account has never been measured.
-pub fn is_unmeasured(state: &AccountState, now: Timestamp) -> bool {
-    state.limits.score(now) >= UNKNOWN_SCORE
 }
 
 #[cfg(test)]

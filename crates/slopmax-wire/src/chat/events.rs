@@ -153,7 +153,7 @@ impl Events {
             partial.id
         };
         if self.freeform.contains(&partial.name) {
-            let input = serde_json::from_str::<Value>(&partial.arguments)
+            let input = serde_json::from_slice::<Value>(partial.arguments.as_bytes())
                 .ok()
                 .and_then(|v| v.get("input")?.as_str().map(str::to_owned))
                 .unwrap_or(partial.arguments);

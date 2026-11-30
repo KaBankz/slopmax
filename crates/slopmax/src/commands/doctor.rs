@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 
+use super::print_json;
 use crate::ui;
 use slopmax_core::account::Store;
 use slopmax_core::config::Config;
@@ -53,7 +54,7 @@ pub async fn run(
             .flat_map(|s| &s.findings)
             .any(|f| f.level == Level::Fail);
         let shown = slopmax_core::api::doctor(sections);
-        println!("{}", serde_json::to_string_pretty(&shown)?);
+        print_json(&shown)?;
         return Ok(i32::from(failed));
     }
     for section in sections {

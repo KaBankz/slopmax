@@ -322,7 +322,7 @@ impl Tailscale {
     /// Best-effort: `None` too when it can't be read.
     pub async fn operator(&self) -> Option<String> {
         let output = self.ok(&["debug", "prefs"], READ, false).await.ok()?;
-        let prefs: Value = serde_json::from_str(&output.stdout).ok()?;
+        let prefs: Value = serde_json::from_slice(output.stdout.as_bytes()).ok()?;
         prefs
             .get("OperatorUser")
             .and_then(Value::as_str)
@@ -506,7 +506,8 @@ fn login_of(status: &Value, user_id: Option<&Value>, tagged: bool) -> Option<Str
 /// This machine and the others, from `tailscale status --json`.
 pub fn parse_status(json: &str) -> Result<(Node, Vec<Peer>), TsError> {
     let unreadable = |version: String| TsError::Unreadable { version };
-    let status: Value = serde_json::from_str(json).map_err(|_| unreadable(String::new()))?;
+    let status: Value =
+        serde_json::from_slice(json.as_bytes()).map_err(|_| unreadable(String::new()))?;
     let version = short_version(&text(&status, "Version"));
     let Some(state) = status.get("BackendState").and_then(Value::as_str) else {
         return Err(unreadable(version));
@@ -575,7 +576,7 @@ pub fn parse_whois(json: &str) -> Result<Machine, TsError> {
     let unreadable = || TsError::Unreadable {
         version: String::new(),
     };
-    let whois: Value = serde_json::from_str(json).map_err(|_| unreadable())?;
+    let whois: Value = serde_json::from_slice(json.as_bytes()).map_err(|_| unreadable())?;
     let node = whois
         .get("Node")
         .filter(|node| node.is_object())
@@ -677,15 +678,8 @@ pub const PRIVATE_PREFIX: &str = "/.slopmax-tailnet-";
 /// The private path Tailscale sends the tailnet's requests under, from the
 /// owner key: a secret only this machine knows, which changes with the key.
 pub fn private_path(api_key: &str) -> String {
-    let digest = ring::digest::digest(
-        &ring::digest::SHA256,
-        format!("slopmax tailnet path\n{api_key}").as_bytes(),
-    );
-    let hex: String = digest.as_ref()[..16]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("{PRIVATE_PREFIX}{hex}")
+    let digest = crate::ids::sha256(format!("slopmax tailnet path\n{api_key}").as_bytes());
+    format!("{PRIVATE_PREFIX}{}", crate::ids::hex(&digest[..16]))
 }
 
 /// Where Tailscale may send requests for this home's slopmax: its socket,
@@ -763,7 +757,7 @@ pub fn parse_serve(json: &str) -> Result<ServeState, TsError> {
     let raw: Value = if json.trim().is_empty() {
         Value::Object(Map::new())
     } else {
-        serde_json::from_str(json).map_err(|_| TsError::Unreadable {
+        serde_json::from_slice(json.as_bytes()).map_err(|_| TsError::Unreadable {
             version: String::new(),
         })?
     };

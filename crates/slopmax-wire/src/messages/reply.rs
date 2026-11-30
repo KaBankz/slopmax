@@ -117,7 +117,8 @@ pub fn whole(answer: &Answer, model: &str) -> Value {
         content.push(json!({"type": "text", "text": answer.text}));
     }
     for call in &answer.calls {
-        let input: Value = serde_json::from_str(&input(call)).unwrap_or_else(|_| json!({}));
+        let input: Value =
+            serde_json::from_slice(input(call).as_bytes()).unwrap_or_else(|_| json!({}));
         content.push(json!({"type": "tool_use", "id": call.id, "name": call.name, "input": input}));
     }
     json!({
