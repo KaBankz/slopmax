@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-11-30
+
 ### Changed
 
 - The binary is about a quarter smaller (9.3 MB from 12.6 on Linux) and starts a little faster, and the proxy idles in about 1 MB less memory, at the same speed: the code a request passes through is still built for speed, the rest for size.
@@ -722,7 +724,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/KaBankz/slopmax/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/KaBankz/slopmax/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/KaBankz/slopmax/compare/v0.23.1...v0.24.0
 [0.23.1]: https://github.com/KaBankz/slopmax/compare/v0.23.0...v0.23.1
