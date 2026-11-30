@@ -49,7 +49,7 @@ tools = { rust = "1.91" }
 run = "cargo check --all-targets --all-features --locked"
 
 [tasks.budget]
-description = "Hold the binary's dependencies to 131 crates and the binary to 12 MiB"
+description = "Hold the binary's dependencies to 131 crates and the binary to 12.5 MiB"
 run = '''
 host=$(rustc -vV | sed -n 's/host: //p')
 # Third-party crates only: slopmax's own (path) crates are left out.
@@ -59,7 +59,7 @@ echo "$count crates for $host (budget 131)"
 [ "$count" -le 131 ] || { printf '%s\n' "$crates"; exit 1; }
 cargo build --release --locked -p slopmax
 bytes=$(wc -c < target/release/slopmax | tr -d ' ')
-# 12 MiB. v0.3.0 measured 6.52 MB and the typed API added 0.39 MB (the 7 MiB
+# 12.5 MiB. v0.3.0 measured 6.52 MB and the typed API added 0.39 MB (the 7 MiB
 # of phase 3). Phase 4 made the CLI a client of that API (D6), decoding the
 # API's types through slopmax-client (about 0.6 MB), and added the history
 # index (0.13 MB): 8.13 MB. Retiring /slopmax/* saved 0.17 MB; splitting
@@ -74,10 +74,13 @@ bytes=$(wc -c < target/release/slopmax | tr -d ' ')
 # derive and string helpers and tachyonfx's builder macros) took it to
 # 11.83 MB, past 11 MiB: raised to 12 MiB, and the crates to 130. Reading
 # the request bodies Grok Build sends zstd-compressed took one more crate,
-# ruzstd, a pure-Rust decoder: 131. Raising either needs the reason in the
-# commit.
-echo "$bytes bytes (budget 12582912)"
-[ "$bytes" -le 12582912 ]
+# ruzstd, a pure-Rust decoder: 131. Banked limit resets for all three
+# providers (Grok's reset coupons over gRPC-Web, and the hub answering
+# Claude's and Grok's reset calls) took the binary from 12.49 MB to
+# 12.61 MB, past 12 MiB: raised to 12.5 MiB. Raising either needs the
+# reason in the commit.
+echo "$bytes bytes (budget 13107200)"
+[ "$bytes" -le 13107200 ]
 '''
 
 [tasks.cli-docs]
