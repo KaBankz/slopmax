@@ -5,16 +5,21 @@
 //! that, so every type inside a tagged union gets a second decoder, a large
 //! one for `Event::Status`'s whole report. [`tagged!`] keeps that
 //! attribute for writing, where it costs little, and reads in two passes
-//! over the object's own text instead: one for the `_tag`, then the
-//! variant's fields through the same `serde_json` decoder every other type
-//! is read with. The wire format is unchanged.
+//! over the object's text instead: one for the `_tag`, then the variant's
+//! fields through the same `serde_json` decoder every other type is read
+//! with. The wire format is unchanged.
+//!
+//! The text is the object read as a [`serde_json::Value`] and written back
+//! compactly, not the original bytes: those would need `serde_json`'s
+//! `raw_value` feature, which, once on, is on for every crate in the build
+//! and changes how the proxy reads clients' JSON (an object whose first key
+//! is that feature's private marker reads as something else).
 
 use std::fmt;
 
 use serde::de::{
     self, DeserializeSeed, Deserializer, EnumAccess, IgnoredAny, MapAccess, VariantAccess, Visitor,
 };
-use serde_json::value::RawValue;
 
 /// A `_tag`ged union: the enum, written with `#[serde(tag = "_tag")]`, and
 /// a `Deserialize` that reads the same JSON through [`decode`]. Lead with
@@ -66,11 +71,37 @@ pub(crate) fn decode<'de, D, T>(
 where
     D: Deserializer<'de>,
 {
-    let raw = <Box<RawValue> as serde::Deserialize>::deserialize(d)?;
-    let json = raw.get().as_bytes();
+    let object = d.deserialize_map(Object(name))?;
+    let json = &serde_json::to_vec(&object).map_err(<D::Error as de::Error>::custom)?;
     read_all(json, |de| de.deserialize_map(FindTag(name)))
         .and_then(|tag| variant(Tagged { tag: &tag, json }))
         .map_err(|e| <D::Error as de::Error>::custom(bare(&e)))
+}
+
+/// An object's keys and values, in their order, with one buffering for
+/// every union: values are `serde_json`'s own, shared with the rest of the
+/// build. A key given twice keeps its last value, but a doubled `_tag` is
+/// refused, as serde's reading refuses it.
+struct Object(&'static str);
+
+impl<'de> Visitor<'de> for Object {
+    type Value = serde_json::Map<String, serde_json::Value>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "internally tagged enum {}", self.0)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if key == "_tag" && object.contains_key("_tag") {
+                return Err(de::Error::duplicate_field("_tag"));
+            }
+            let value = map.next_value()?;
+            object.insert(key, value);
+        }
+        Ok(object)
+    }
 }
 
 /// Reads `json` to its end with one decoder.
@@ -362,7 +393,8 @@ mod tests {
         );
         let read: Condition = serde_json::from_str(r#"{"until":1,"_tag":"Ready"}"#).unwrap();
         assert_eq!(read, Condition::Ready);
-        let escaped: Event = serde_json::from_str(r#"{"_tag":"Hello","version":"1.0"}"#).unwrap();
+        let escaped: Event =
+            serde_json::from_str(r#"{"\u005ftag":"Hello","vers\u0069on":"1.0"}"#).unwrap();
         assert_eq!(
             escaped,
             Event::Hello {

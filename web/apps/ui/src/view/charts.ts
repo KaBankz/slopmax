@@ -282,11 +282,13 @@ export const columnSlots =
     const band = buckets === 0 ? 0 : width / buckets
     const room = band * 0.6
     const k = sideBySide ? Math.max(1, series) : 1
-    const raw = Math.max(0, (room - (k - 1) * BAR_GAP) / k)
+    // Too narrow for the gaps: the bars touch rather than vanish.
+    const gap = room - (k - 1) * BAR_GAP > 0 ? BAR_GAP : 0
+    const raw = (room - (k - 1) * gap) / k
     const size = raw > 1 ? Math.floor(raw) : raw
-    const total = size * k + (k - 1) * BAR_GAP
+    const total = size * k + (k - 1) * gap
     const start = left + bucket * band + (band - total) / 2
-    return { x: start + (sideBySide ? part * (size + BAR_GAP) : 0), width: size }
+    return { x: start + (sideBySide ? part * (size + gap) : 0), width: size }
   }
 
 /**

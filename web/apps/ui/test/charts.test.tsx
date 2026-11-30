@@ -93,6 +93,31 @@ describe("charts", () => {
     expect(tip()).toBe("Tue\n2 answered")
   })
 
+  test("a tap shows its bucket's tooltip, which stays when the finger lifts, and new data drops it", async () => {
+    const svg = await render(<Columns buckets={buckets} scale={zeroAxis(5, 1)} tick={countTick} every={1} />)
+    await act(async () => {
+      svg.dispatchEvent(
+        new PointerEvent("pointerdown", { clientX: 330, clientY: 80, bubbles: true, pointerType: "touch" }),
+      )
+    })
+    expect(tip()).toBe("Wed\n3 answered")
+    await act(async () => {
+      svg.dispatchEvent(
+        new PointerEvent("pointerout", { bubbles: true, pointerType: "touch", relatedTarget: browser.document.body }),
+      )
+    })
+    expect(tip()).toBe("Wed\n3 answered")
+    await act(async () => {
+      root?.render(<Columns buckets={buckets.slice(0, 2)} scale={zeroAxis(5, 1)} tick={countTick} every={1} />)
+    })
+    expect(tip()).toBeNull()
+  })
+
+  test("a chart with no buckets is no tab stop", async () => {
+    const svg = await render(<Columns buckets={[]} scale={zeroAxis(5, 1)} tick={countTick} every={1} />)
+    expect(svg.getAttribute("tabindex")).toBe("-1")
+  })
+
   test("a line breaks at a gap and marks a lone value with a dot", async () => {
     const svg = await render(
       <Lines

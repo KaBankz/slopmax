@@ -74,9 +74,9 @@ pub struct TcpEnds {
     pub peer: SocketAddr,
     /// The server's end.
     pub local: SocketAddr,
-    /// Who connected, looked up once for the connection and shared by its
-    /// requests: the owner of a socket doesn't change while it is open.
-    owner: Arc<OnceLock<Option<u32>>>,
+    /// Who connected, once found, shared by the connection's requests: the
+    /// owner of a socket doesn't change while it is open.
+    owner: Arc<OnceLock<u32>>,
 }
 
 impl TcpEnds {
@@ -88,10 +88,15 @@ impl TcpEnds {
         }
     }
 
-    /// The uid that owns the client's end ([`crate::peer::uid`]), read on
-    /// the first request that asks and kept for the rest of the connection.
+    /// The uid that owns the client's end ([`crate::peer::uid`]), kept for
+    /// the rest of the connection once found. A miss isn't kept, so a lookup
+    /// that failed once is tried again on the next request.
     pub fn owner(&self) -> Option<u32> {
-        *self.owner.get_or_init(|| crate::peer::uid(self))
+        if let Some(&uid) = self.owner.get() {
+            return Some(uid);
+        }
+        let uid = crate::peer::uid(self)?;
+        Some(*self.owner.get_or_init(|| uid))
     }
 }
 

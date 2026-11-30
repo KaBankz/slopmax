@@ -161,6 +161,10 @@ describe("chart geometry", () => {
     expect(grouped(0, 0)).toEqual({ x: 10, width: 13 })
     expect(grouped(0, 1)).toEqual({ x: 27, width: 13 })
     expect(columnSlots(0, 100, 0, 1, false)(0, 0).width).toBe(0)
+    // Thirty days in 200px leave 4px a bucket: the gap goes, not the bars.
+    const narrow = columnSlots(0, 200, 30, 2, true)
+    expect(narrow(0, 0).width).toBeCloseTo(2)
+    expect(narrow(0, 1).x).toBeCloseTo(narrow(0, 0).x + 2)
   })
 
   test("labels keep the first and last and drop those that would crowd", () => {

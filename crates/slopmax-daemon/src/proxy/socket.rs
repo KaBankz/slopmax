@@ -800,5 +800,11 @@ mod tests {
         assert!(moved["input"][0].get("encrypted_content").is_none());
         assert!(moved["client_metadata"].get("x-codex-turn-state").is_none());
         assert_eq!(moved["client_metadata"]["session_id"], "s");
+        // Keys spelled with escapes are found and dropped all the same.
+        let escaped = r#"{"type":"response.create","model":"m","previous\u005fresponse_id":"r","client_metadata":{"x-codex-turn\u002dstate":"sticky"}}"#;
+        let moved: Value =
+            serde_json::from_str(&outgoing(escaped.into(), &mut turn, true)).unwrap();
+        assert!(moved.get("previous_response_id").is_none());
+        assert!(moved["client_metadata"].get("x-codex-turn-state").is_none());
     }
 }

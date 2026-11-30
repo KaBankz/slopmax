@@ -52,7 +52,7 @@ const X_AXIS = 30
 const axisText = { fill: "var(--muted-foreground)", fontSize: 12 } as const
 
 /** An element's size, following resizes; 320×200 until measured. */
-function useSize(ref: React.RefObject<HTMLElement | null>) {
+function useSize(ref: React.RefObject<Element | null>) {
   const [size, setSize] = React.useState({ width: 320, height: 200 })
   React.useLayoutEffect(() => {
     const element = ref.current
@@ -87,11 +87,24 @@ const textWidth = (text: string): number => {
   return measure?.measureText(text).width ?? text.length * 6.5
 }
 
-/** Where the tooltip sits: by the pointer, or for a key press by the bucket. */
+/**
+ * The bucket whose tooltip shows, of how many there were when it was picked
+ * (new data drops it), and whether the pointer picked it, so the tooltip
+ * sits by the pointer, or a key, so it sits by the bucket.
+ */
 interface Tip {
   readonly index: number
-  readonly x: number
-  readonly y: number
+  readonly count: number
+  readonly pointer: boolean
+}
+
+/** Whether focus came by keyboard, where the browser can say. */
+const focusVisible = (element: Element) => {
+  try {
+    return element.matches(":focus-visible")
+  } catch {
+    return true
+  }
 }
 
 /**
@@ -132,6 +145,9 @@ export function ChartFrame({
   const tipBox = React.useRef<HTMLDivElement>(null)
   const { width, height } = useSize(box)
   const [tip, setTip] = React.useState<Tip | undefined>(undefined)
+  // The pointer's place, kept out of state: moving within a bucket moves
+  // the tooltip without drawing the chart again.
+  const spot = React.useRef({ x: 0, y: 0 })
   const plot: Plot = {
     left: margin.left + (ticks === undefined ? 0 : Y_AXIS),
     top: margin.top,
@@ -143,34 +159,40 @@ export function ChartFrame({
   const y = (value: number) =>
     high === low ? plot.bottom : plot.bottom - ((value - low) / (high - low)) * (plot.bottom - plot.top)
   const xs = drawn ? place(plot) : []
-  const active = tip !== undefined && tip.index < xs.length ? tip.index : undefined
+  const active = tip !== undefined && tip.count === tips.length && tip.index < xs.length ? tip.index : undefined
   const words = active === undefined ? undefined : tips[active]
 
-  // Beside the pointer, below and right, turned back where it would leave the frame.
-  React.useLayoutEffect(() => {
+  // Beside the pointer, or the bucket picked by key, below and right,
+  // turned back where it would leave the frame.
+  const moveTip = () => {
     const element = tipBox.current
-    if (element === null || tip === undefined) return
+    if (element === null || active === undefined) return
+    const at = tip?.pointer === true ? spot.current : { x: xs[active] ?? 0, y: (plot.top + plot.bottom) / 2 }
     const w = element.offsetWidth
     const h = element.offsetHeight
-    const x = tip.x + 10 + w > width ? Math.max(0, tip.x - 10 - w) : tip.x + 10
-    const top = tip.y + 10 + h > height ? Math.max(0, tip.y - 10 - h) : tip.y + 10
+    const x = at.x + 10 + w > width ? Math.max(0, at.x - 10 - w) : at.x + 10
+    const top = at.y + 10 + h > height ? Math.max(0, at.y - 10 - h) : at.y + 10
     element.style.transform = `translate(${x}px, ${top}px)`
-  }, [tip, width, height, words])
+  }
+  React.useLayoutEffect(moveTip)
 
   const point = (event: React.PointerEvent<SVGSVGElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
     const x = event.clientX - rect.left
     const at = event.clientY - rect.top
+    spot.current = { x, y: at }
     const inside = x >= plot.left && x <= plot.right && at >= plot.top && at <= plot.bottom
     const index = inside ? nearest(xs, x) : undefined
-    setTip(index === undefined ? undefined : { index, x, y: at })
+    if (index === undefined) setTip(undefined)
+    else if (tip?.pointer === true && index === active) moveTip()
+    else setTip({ index, count: tips.length, pointer: true })
   }
   const step = (event: React.KeyboardEvent<SVGSVGElement>) => {
     const by = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0
     if (by === 0 || xs.length === 0) return
     event.preventDefault()
     const index = Math.max(0, Math.min(xs.length - 1, active === undefined ? 0 : active + by))
-    setTip({ index, x: xs[index] ?? 0, y: (plot.top + plot.bottom) / 2 })
+    setTip({ index, count: tips.length, pointer: false })
   }
 
   const shown = labels === undefined || !drawn ? [] : labels(plot)
@@ -189,13 +211,22 @@ export function ChartFrame({
     >
       <svg
         role="application"
-        tabIndex={0}
+        tabIndex={xs.length > 0 ? 0 : -1}
         width={width}
         height={height}
-        className="absolute inset-0 block overflow-visible outline-hidden"
+        className="absolute inset-0 block touch-pan-y overflow-visible outline-hidden"
         onPointerMove={point}
-        onPointerLeave={() => setTip(undefined)}
+        // A tap shows its bucket's tooltip, and it stays when the finger lifts.
+        onPointerDown={point}
+        onPointerLeave={(event) => {
+          if (event.pointerType !== "touch") setTip(undefined)
+        }}
         onKeyDown={step}
+        onFocus={(event) => {
+          // Reached by keyboard: the first bucket's tooltip says where focus is.
+          if (xs.length > 0 && focusVisible(event.currentTarget))
+            setTip({ index: 0, count: tips.length, pointer: false })
+        }}
         onBlur={() => setTip(undefined)}
       >
         {drawn && (
@@ -215,8 +246,8 @@ export function ChartFrame({
                 </text>
               </g>
             ))}
-            {fitted.map((label) => (
-              <text key={label.x} x={label.x} y={plot.bottom + 14} dy="0.71em" textAnchor="middle" {...axisText}>
+            {fitted.map((label, i) => (
+              <text key={i} x={label.x} y={plot.bottom + 14} dy="0.71em" textAnchor="middle" {...axisText}>
                 {label.label}
               </text>
             ))}
@@ -560,15 +591,7 @@ const METER_FLOOR = 0.25
 function ChartMeter({ value, color, className }: { value: number; color: string; className?: string }) {
   const paint = usePaintId("meter")
   const ref = React.useRef<SVGSVGElement>(null)
-  const [width, setWidth] = React.useState(0)
-  React.useLayoutEffect(() => {
-    const element = ref.current
-    if (element === null) return
-    setWidth(element.getBoundingClientRect().width)
-    const observer = new ResizeObserver((entries) => setWidth(entries[0]?.contentRect.width ?? 0))
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
+  const { width } = useSize(ref)
   const height = 4 * CELL
   const full = Math.floor(width / CELL) * CELL
   const end = value > 0 ? Math.min(full, Math.max(2 * CELL, snap(full * Math.min(1, value)))) : 0

@@ -110,10 +110,12 @@ pub fn strip_account_state(body: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Whether `body` may carry state bound to an account: a search of its
-/// bytes, so a body with none, as most are, is never parsed.
+/// bytes, so a body with none, as most are, is never parsed. A body with a
+/// `\u` escape anywhere may spell a key that way, so it is parsed too.
 pub fn may_carry_account_state(body: &[u8]) -> bool {
     memchr::memmem::find(body, b"\"previous_response_id\"").is_some()
         || memchr::memmem::find(body, b"\"encrypted_content\"").is_some()
+        || memchr::memmem::find(body, b"\\u").is_some()
 }
 
 /// [`strip_account_state`] on a body already parsed: whether it changed.
@@ -252,6 +254,10 @@ mod tests {
         let asks = br#"{"include":["reasoning.encrypted_content"],"input":[]}"#;
         assert!(!may_carry_account_state(asks));
         assert!(may_carry_account_state(br#"{"previous_response_id":"r"}"#));
+        // A key spelled with an escape is still found and stripped.
+        let escaped = br#"{"previous\u005fresponse_id":"r","input":[]}"#;
+        assert!(may_carry_account_state(escaped));
+        assert_eq!(strip_account_state(escaped).unwrap(), br#"{"input":[]}"#);
     }
 
     #[test]

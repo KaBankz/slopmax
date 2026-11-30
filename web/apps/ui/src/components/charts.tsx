@@ -402,9 +402,9 @@ export function TrendChart({ view, zone }: { readonly view: TrendView; readonly 
               />
               {view.resets
                 .filter((reset) => inside(reset.t))
-                .map((reset) => (
+                .map((reset, i) => (
                   <line
-                    key={reset.t}
+                    key={`${reset.t}:${i}`}
                     x1={x(reset.t)}
                     x2={x(reset.t)}
                     y1={plot.top}

@@ -45,16 +45,71 @@ pub struct Ctx {
     pub broken: Option<ConfigError>,
 }
 
-/// Prints `value` as indented JSON, for `--json`. It goes through a
-/// `Value`: written compactly first, as the daemon writes the API's types,
-/// so each type's serializer is compiled once rather than again for
-/// indenting. Keys keep their order and numbers read back exactly, so the
-/// output is the same.
+/// Prints `value` as indented JSON, for `--json`. It is written compactly
+/// first, as the daemon writes the API's types, so each type's serializer is
+/// compiled once rather than again for indenting; the compact text is then
+/// indented as `serde_json`'s pretty printer would, token for token, so
+/// every number prints as written.
 pub(crate) fn print_json(value: &impl serde::Serialize) -> Result<()> {
-    let compact = serde_json::to_vec(value)?;
-    let value: serde_json::Value = serde_json::from_slice(&compact)?;
-    println!("{}", serde_json::to_string_pretty(&value)?);
+    println!("{}", indent(&serde_json::to_vec(value)?));
     Ok(())
+}
+
+/// Compact JSON, as `serde_json` writes it, laid out as its pretty printer
+/// lays it out: two spaces a level, `": "` after a key, `{}` and `[]` kept
+/// whole. Only the whitespace between tokens changes.
+fn indent(compact: &[u8]) -> String {
+    let mut out = Vec::with_capacity(compact.len() * 2);
+    let mut depth = 0usize;
+    let mut string = false;
+    let mut escaped = false;
+    let line = |out: &mut Vec<u8>, depth: usize| {
+        out.push(b'\n');
+        out.resize(out.len() + 2 * depth, b' ');
+    };
+    let mut bytes = compact.iter().copied().peekable();
+    while let Some(byte) = bytes.next() {
+        if string {
+            out.push(byte);
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => {
+                string = true;
+                out.push(byte);
+            }
+            b'{' | b'[' => {
+                out.push(byte);
+                let close = if byte == b'{' { b'}' } else { b']' };
+                if bytes.peek() == Some(&close) {
+                    out.push(close);
+                    bytes.next();
+                } else {
+                    depth += 1;
+                    line(&mut out, depth);
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                line(&mut out, depth);
+                out.push(byte);
+            }
+            b',' => {
+                out.push(byte);
+                line(&mut out, depth);
+            }
+            b':' => out.extend_from_slice(b": "),
+            _ => out.push(byte),
+        }
+    }
+    // Bytes copied whole from JSON text, which is UTF-8.
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 #[derive(Debug, Default)]
@@ -997,6 +1052,30 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn json_is_indented_as_serde_json_indents_it_with_numbers_as_written() {
+        let value = serde_json::json!({
+            "used": 51.248178375505404,
+            "empty": {},
+            "none": [],
+            "text": "a \\\"quoted\\\" {brace}, [list]: here\n",
+            "nested": [{"a": [1, 2.5e-7, null, true]}, [], {"b": {}}],
+            "tiny": 5e-324,
+        });
+        let compact = serde_json::to_vec(&value).unwrap();
+        assert_eq!(
+            indent(&compact),
+            serde_json::to_string_pretty(&value).unwrap()
+        );
+        // The number tokens are the compact ones, untouched.
+        let raw = br#"{"used":51.248178375505404,"n":[0.1]}"#;
+        assert_eq!(
+            indent(raw),
+            "{\n  \"used\": 51.248178375505404,\n  \"n\": [\n    0.1\n  ]\n}"
+        );
+        assert_eq!(indent(b"7"), "7");
     }
 
     #[test]
