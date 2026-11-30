@@ -93,21 +93,22 @@ pub fn enabled(level: Level) -> bool {
 #[doc(hidden)]
 pub fn write(level: Level, args: fmt::Arguments<'_>) {
     let now = Timestamp::now();
-    let time = if TERMINAL.load(Ordering::Relaxed) {
-        Clock::local().log_stamp(now)
-    } else {
-        now.display_millis().to_string()
-    };
-    let label = if COLOR.load(Ordering::Relaxed) {
-        format!("\x1b[{}m{}\x1b[0m", level.color(), level.label())
-    } else {
-        level.label().to_owned()
-    };
     // Formatted whole, then written in one call: stderr is unbuffered, and
     // each piece would be a write of its own, interleaving with other
     // threads' lines in the log file.
     let mut line = String::with_capacity(128);
-    let _ = writeln!(line, "{time} {label} {args}");
+    if TERMINAL.load(Ordering::Relaxed) {
+        line.push_str(&Clock::local().log_stamp(now));
+    } else {
+        let _ = write!(line, "{}", now.display_millis());
+    }
+    if COLOR.load(Ordering::Relaxed) {
+        let _ = write!(line, " \x1b[{}m{}\x1b[0m", level.color(), level.label());
+    } else {
+        line.push(' ');
+        line.push_str(level.label());
+    }
+    let _ = writeln!(line, " {args}");
     let _ = std::io::stderr().lock().write_all(line.as_bytes());
 }
 

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::tagged::tagged;
 use crate::{Instant, NoticeKind, Provider, Span, Strategy, Tone};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75,29 +76,30 @@ pub struct AccountView {
     pub served: Usage,
 }
 
-/// Where an account stands, most pressing first.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "_tag")]
-pub enum Condition {
-    /// Its sign-in stopped working; only signing in again fixes it.
-    SignInNeeded {
-        error: String,
-    },
-    Disabled,
-    /// Out of quota until then.
-    Limited {
-        until: Instant,
-    },
-    /// Briefly held back by the provider.
-    Throttled {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        until: Option<Instant>,
-    },
-    /// Serving this many sessions.
-    Active {
-        sessions: u64,
-    },
-    Ready,
+tagged! {
+    /// Where an account stands, most pressing first.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Condition {
+        /// Its sign-in stopped working; only signing in again fixes it.
+        SignInNeeded {
+            error: String,
+        },
+        Disabled,
+        /// Out of quota until then.
+        Limited {
+            until: Instant,
+        },
+        /// Briefly held back by the provider.
+        Throttled {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            until: Option<Instant>,
+        },
+        /// Serving this many sessions.
+        Active {
+            sessions: u64,
+        },
+        Ready,
+    }
 }
 
 impl Condition {
@@ -139,31 +141,32 @@ impl Condition {
     }
 }
 
-/// A note beside an account's condition.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "_tag")]
-pub enum Note {
-    /// Chosen with `slopmax account use` for new sessions.
-    Pinned,
-    Priority {
-        value: i32,
-    },
-    /// The tool whose copy of the tokens slopmax follows.
-    Follows {
-        tool: String,
-    },
-    /// Limit resets the account holds.
-    Resets {
-        count: u64,
-    },
-    /// Requests served since slopmax started, and their tokens.
-    Served {
-        requests: u64,
-        tokens: u64,
-    },
-    LastError {
-        text: String,
-    },
+tagged! {
+    /// A note beside an account's condition.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Note {
+        /// Chosen with `slopmax account use` for new sessions.
+        Pinned,
+        Priority {
+            value: i32,
+        },
+        /// The tool whose copy of the tokens slopmax follows.
+        Follows {
+            tool: String,
+        },
+        /// Limit resets the account holds.
+        Resets {
+            count: u64,
+        },
+        /// Requests served since slopmax started, and their tokens.
+        Served {
+            requests: u64,
+            tokens: u64,
+        },
+        LastError {
+            text: String,
+        },
+    }
 }
 
 impl Note {

@@ -1,276 +1,284 @@
-// shadcn/ui's Chart over Recharts. Two changes:
+// slopmax's charts, drawn as SVG by hand: no chart library, so the bundle
+// carries only what the dashboard draws. Two parts:
 //
-// - The series colors reach CSS as custom properties in the container's own
-//   `style` (`--color-<key>`) instead of an injected <style> element, which
-//   the dashboard's content security policy refuses. So a series takes a
-//   `color` (a CSS value such as `var(--chart-1)`, which follows the theme),
-//   not a per-theme `theme` map.
-// - ChartArea, ChartLine and ChartBar: Recharts' Area, Line and Bar with
-//   slopmax's look as their defaults (an ordered dither in the series' color
-//   under smooth curves and in bars, after Dither Kit's, and the columns not
-//   under the pointer stepping back), so every chart draws alike. Use them in
-//   place of Recharts' own. ChartMeter is the same dither as a bar across,
-//   for a list's rows.
+// - ChartFrame measures itself, lays out a plot with its value axis, its
+//   labels beneath and a grid, and shows a tooltip for the bucket under the
+//   pointer (or picked with the arrow keys). Series colors reach CSS as
+//   custom properties in the frame's own `style` (`--color-<key>`), since
+//   the dashboard's content security policy refuses an injected <style>.
+// - ChartArea, ChartLine and ChartBars draw series in slopmax's look (an
+//   ordered dither in the series' color under smooth curves and in bars,
+//   after Dither Kit's, and the columns not under the pointer stepping
+//   back), so every chart draws alike. ChartMeter is the same dither as a
+//   bar across, for a list's rows.
 import * as React from "react"
 import { cn } from "cn"
-import * as RechartsPrimitive from "recharts"
-import type { TooltipValueType } from "recharts"
+import { fitLabels, nearest } from "../../view/charts.ts"
 
-const INITIAL_DIMENSION = { width: 320, height: 200 } as const
-type TooltipNameType = number | string
-
-export type ChartConfig = Record<
-  string,
-  {
-    label?: React.ReactNode
-    icon?: React.ComponentType
-    color?: string
-  }
->
-
-type ChartContextProps = {
-  config: ChartConfig
+/** The plot's edges, in the chart's pixels. */
+export interface Plot {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
 }
 
-const ChartContext = React.createContext<ChartContextProps | null>(null)
-
-function useChart() {
-  const context = React.useContext(ChartContext)
-
-  if (!context) {
-    throw new Error("useChart must be used within a <ChartContainer />")
-  }
-
-  return context
+/** The room kept around the plot (beyond its axes), in px. */
+export interface Margin {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
 }
 
-function ChartContainer({
-  id,
-  className,
+/** What a frame hands its series: the plot, the value scale, each bucket's x, and the bucket under the pointer. */
+export interface Frame {
+  readonly plot: Plot
+  readonly y: (value: number) => number
+  readonly xs: ReadonlyArray<number>
+  readonly active: number | undefined
+}
+
+/** A label beneath the plot, at `x`. */
+export interface XLabel {
+  readonly x: number
+  readonly label: string
+}
+
+/** The value axis's width at the left, as Recharts' was. */
+const Y_AXIS = 44
+/** The label row's height beneath the plot. */
+const X_AXIS = 30
+const axisText = { fill: "var(--muted-foreground)", fontSize: 12 } as const
+
+/** An element's size, following resizes; 320×200 until measured. */
+function useSize(ref: React.RefObject<Element | null>) {
+  const [size, setSize] = React.useState({ width: 320, height: 200 })
+  React.useLayoutEffect(() => {
+    const element = ref.current
+    if (element === null) return
+    const read = (width: number, height: number) =>
+      setSize((was) => (was.width === width && was.height === height ? was : { width, height }))
+    const box = element.getBoundingClientRect()
+    read(box.width, box.height)
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (rect !== undefined) read(rect.width, rect.height)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [ref])
+  return size
+}
+
+let measure: CanvasRenderingContext2D | null | undefined
+
+/** A label's width at the axis's 12px, measured in the page's font where a canvas can, else estimated. */
+const textWidth = (text: string): number => {
+  if (measure === undefined) {
+    try {
+      measure = document.createElement("canvas").getContext("2d")
+      if (measure !== null) measure.font = `12px ${getComputedStyle(document.body).fontFamily}`
+    } catch {
+      measure = null
+    }
+  }
+  return measure?.measureText(text).width ?? text.length * 6.5
+}
+
+/**
+ * The bucket whose tooltip shows, of how many there were when it was picked
+ * (new data drops it), and whether the pointer picked it, so the tooltip
+ * sits by the pointer, or a key, so it sits by the bucket.
+ */
+interface Tip {
+  readonly index: number
+  readonly count: number
+  readonly pointer: boolean
+}
+
+/** Whether focus came by keyboard, where the browser can say. */
+const focusVisible = (element: Element) => {
+  try {
+    return element.matches(":focus-visible")
+  } catch {
+    return true
+  }
+}
+
+/**
+ * A chart: a frame that fills its box (give the box a height), its
+ * value axis at the left (`domain` and `ticks`, written by `format`) unless
+ * `ticks` is left out, its labels beneath from `labels(plot)` unless left
+ * out, a line across the plot at each tick, and the series `children(frame)`
+ * draws. `place(plot)` gives each bucket's x and `tips` its tooltip's words;
+ * the bucket nearest the pointer is the active one, and with `cursor` a
+ * faint rule marks it.
+ */
+export function ChartFrame({
+  colors,
+  margin,
+  domain,
+  ticks,
+  format = String,
+  labels,
+  gap = 5,
+  place,
+  tips,
+  cursor = false,
   children,
-  config,
-  initialDimension = INITIAL_DIMENSION,
-  style,
-  ...props
-}: React.ComponentProps<"div"> & {
-  config: ChartConfig
-  children: React.ComponentProps<typeof RechartsPrimitive.ResponsiveContainer>["children"]
-  initialDimension?: {
-    width: number
-    height: number
-  }
+}: {
+  readonly colors: Readonly<Record<string, string>>
+  readonly margin: Margin
+  readonly domain: readonly [number, number]
+  readonly ticks?: ReadonlyArray<number>
+  readonly format?: (value: number) => string
+  readonly labels?: (plot: Plot) => ReadonlyArray<XLabel>
+  readonly gap?: number
+  readonly place: (plot: Plot) => ReadonlyArray<number>
+  readonly tips: ReadonlyArray<string>
+  readonly cursor?: boolean
+  readonly children: (frame: Frame) => React.ReactNode
 }) {
-  const uniqueId = React.useId()
-  const chartId = `chart-${id ?? uniqueId.replace(/:/g, "")}`
+  const box = React.useRef<HTMLDivElement>(null)
+  const tipBox = React.useRef<HTMLDivElement>(null)
+  const { width, height } = useSize(box)
+  const [tip, setTip] = React.useState<Tip | undefined>(undefined)
+  // The pointer's place, kept out of state: moving within a bucket moves
+  // the tooltip without drawing the chart again.
+  const spot = React.useRef({ x: 0, y: 0 })
+  const plot: Plot = {
+    left: margin.left + (ticks === undefined ? 0 : Y_AXIS),
+    top: margin.top,
+    right: width - margin.right,
+    bottom: height - margin.bottom - (labels === undefined ? 0 : X_AXIS),
+  }
+  const drawn = plot.right > plot.left && plot.bottom > plot.top
+  const [low, high] = domain
+  const y = (value: number) =>
+    high === low ? plot.bottom : plot.bottom - ((value - low) / (high - low)) * (plot.bottom - plot.top)
+  const xs = drawn ? place(plot) : []
+  // New data drops a tooltip picked among a different number of buckets,
+  // so it cannot come back when the count does.
+  if (tip !== undefined && tip.count !== tips.length) setTip(undefined)
+  const active = tip !== undefined && tip.count === tips.length && tip.index < xs.length ? tip.index : undefined
+  const words = active === undefined ? undefined : tips[active]
 
-  return (
-    <ChartContext.Provider value={{ config }}>
-      <div
-        data-slot="chart"
-        data-chart={chartId}
-        className={cn(
-          "flex aspect-video justify-center text-xs [&_.recharts-cartesian-axis-tick_text]:fill-muted-foreground [&_.recharts-cartesian-grid_line[stroke='#ccc']]:stroke-border/50 [&_.recharts-curve.recharts-tooltip-cursor]:stroke-border [&_.recharts-dot[stroke='#fff']]:stroke-transparent [&_.recharts-layer]:outline-hidden [&_.recharts-polar-grid_[stroke='#ccc']]:stroke-border [&_.recharts-radial-bar-background-sector]:fill-muted [&_.recharts-rectangle.recharts-tooltip-cursor]:fill-muted [&_.recharts-reference-line_[stroke='#ccc']]:stroke-border [&_.recharts-sector]:outline-hidden [&_.recharts-sector[stroke='#fff']]:stroke-transparent [&_.recharts-surface]:outline-hidden",
-          className,
-        )}
-        style={{ ...colorVariables(config), ...style }}
-        {...props}
-      >
-        <RechartsPrimitive.ResponsiveContainer initialDimension={initialDimension}>
-          {children}
-        </RechartsPrimitive.ResponsiveContainer>
-      </div>
-    </ChartContext.Provider>
-  )
-}
+  // Beside the pointer, or the bucket picked by key, below and right,
+  // turned back where it would leave the frame.
+  const moveTip = () => {
+    const element = tipBox.current
+    if (element === null || active === undefined) return
+    const at = tip?.pointer === true ? spot.current : { x: xs[active] ?? 0, y: (plot.top + plot.bottom) / 2 }
+    const w = element.offsetWidth
+    const h = element.offsetHeight
+    const x = at.x + 10 + w > width ? Math.max(0, at.x - 10 - w) : at.x + 10
+    const top = at.y + 10 + h > height ? Math.max(0, at.y - 10 - h) : at.y + 10
+    element.style.transform = `translate(${x}px, ${top}px)`
+  }
+  React.useLayoutEffect(moveTip)
 
-/** Each series' color as `--color-<key>`, for the container's style. */
-const colorVariables = (config: ChartConfig): Record<`--${string}`, string> =>
-  Object.fromEntries(
-    Object.entries(config).flatMap(([key, item]) => (item.color === undefined ? [] : [[`--color-${key}`, item.color]])),
-  )
-
-const ChartTooltip = RechartsPrimitive.Tooltip
-
-function ChartTooltipContent({
-  active,
-  payload,
-  className,
-  indicator = "dot",
-  hideLabel = false,
-  hideIndicator = false,
-  label,
-  labelFormatter,
-  labelClassName,
-  formatter,
-  color,
-  nameKey,
-  labelKey,
-}: React.ComponentProps<typeof RechartsPrimitive.Tooltip> &
-  React.ComponentProps<"div"> & {
-    hideLabel?: boolean
-    hideIndicator?: boolean
-    indicator?: "line" | "dot" | "dashed"
-    nameKey?: string
-    labelKey?: string
-  } & Omit<RechartsPrimitive.DefaultTooltipContentProps<TooltipValueType, TooltipNameType>, "accessibilityLayer">) {
-  const { config } = useChart()
-
-  const tooltipLabel = React.useMemo(() => {
-    if (hideLabel || !payload?.length) {
-      return null
-    }
-
-    const [item] = payload
-    const key = `${labelKey ?? item?.dataKey ?? item?.name ?? "value"}`
-    const itemConfig = getPayloadConfigFromPayload(config, item, key)
-    const value = !labelKey && typeof label === "string" ? (config[label]?.label ?? label) : itemConfig?.label
-
-    if (labelFormatter) {
-      return <div className={cn("font-medium", labelClassName)}>{labelFormatter(value, payload)}</div>
-    }
-
-    if (!value) {
-      return null
-    }
-
-    return <div className={cn("font-medium", labelClassName)}>{value}</div>
-  }, [label, labelFormatter, payload, hideLabel, labelClassName, config, labelKey])
-
-  if (!active || !payload?.length) {
-    return null
+  const point = (event: React.PointerEvent<SVGSVGElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    const x = event.clientX - rect.left
+    const at = event.clientY - rect.top
+    spot.current = { x, y: at }
+    const inside = x >= plot.left && x <= plot.right && at >= plot.top && at <= plot.bottom
+    const index = inside ? nearest(xs, x) : undefined
+    if (index === undefined) setTip(undefined)
+    else if (tip?.pointer === true && index === active) moveTip()
+    else setTip({ index, count: tips.length, pointer: true })
+  }
+  const step = (event: React.KeyboardEvent<SVGSVGElement>) => {
+    const by = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0
+    if (by === 0 || xs.length === 0) return
+    event.preventDefault()
+    const index = Math.max(0, Math.min(xs.length - 1, active === undefined ? 0 : active + by))
+    setTip({ index, count: tips.length, pointer: false })
   }
 
-  const nestLabel = payload.length === 1 && indicator !== "dot"
+  const shown = labels === undefined || !drawn ? [] : labels(plot)
+  const fitted = fitLabels(
+    shown.map((label) => ({ x: label.x, width: textWidth(label.label) })),
+    gap,
+  ).flatMap((i) => shown[i] ?? [])
+  const cursorX = cursor && active !== undefined ? xs[active] : undefined
 
   return (
     <div
-      className={cn(
-        "grid min-w-32 items-start gap-1.5 rounded-lg border border-border/50 bg-background px-2.5 py-1.5 text-xs shadow-xl",
-        className,
-      )}
+      ref={box}
+      data-slot="chart"
+      className="relative size-full text-xs"
+      style={Object.fromEntries(Object.entries(colors).map(([key, color]) => [`--color-${key}`, color]))}
     >
-      {!nestLabel ? tooltipLabel : null}
-      <div className="grid gap-1.5">
-        {payload
-          .filter((item) => item.type !== "none")
-          .map((item, index) => {
-            const key = `${nameKey ?? item.name ?? item.dataKey ?? "value"}`
-            const itemConfig = getPayloadConfigFromPayload(config, item, key)
-            const indicatorColor = color ?? item.payload?.fill ?? item.color
-
-            return (
-              <div
-                key={index}
-                className={cn(
-                  "flex w-full flex-wrap items-stretch gap-2 [&>svg]:h-2.5 [&>svg]:w-2.5 [&>svg]:text-muted-foreground",
-                  indicator === "dot" && "items-center",
-                )}
-              >
-                {formatter && item?.value !== undefined && item.name ? (
-                  formatter(item.value, item.name, item, index, item.payload)
-                ) : (
-                  <>
-                    {itemConfig?.icon ? (
-                      <itemConfig.icon />
-                    ) : (
-                      !hideIndicator && (
-                        <div
-                          className={cn("shrink-0 rounded-[2px] border-(--color-border) bg-(--color-bg)", {
-                            "h-2.5 w-2.5": indicator === "dot",
-                            "w-1": indicator === "line",
-                            "w-0 border-[1.5px] border-dashed bg-transparent": indicator === "dashed",
-                            "my-0.5": nestLabel && indicator === "dashed",
-                          })}
-                          style={
-                            {
-                              "--color-bg": indicatorColor,
-                              "--color-border": indicatorColor,
-                            } as React.CSSProperties
-                          }
-                        />
-                      )
-                    )}
-                    <div
-                      className={cn(
-                        "flex flex-1 justify-between leading-none",
-                        nestLabel ? "items-end" : "items-center",
-                      )}
-                    >
-                      <div className="grid gap-1.5">
-                        {nestLabel ? tooltipLabel : null}
-                        <span className="text-muted-foreground">{itemConfig?.label ?? item.name}</span>
-                      </div>
-                      {item.value != null && (
-                        <span className="font-mono text-foreground tabular-nums">
-                          {typeof item.value === "number" ? item.value.toLocaleString() : String(item.value)}
-                        </span>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )
-          })}
-      </div>
-    </div>
-  )
-}
-
-const ChartLegend = RechartsPrimitive.Legend
-
-function ChartLegendContent({
-  className,
-  hideIcon = false,
-  payload,
-  verticalAlign = "bottom",
-  nameKey,
-}: React.ComponentProps<"div"> & {
-  hideIcon?: boolean
-  nameKey?: string
-} & RechartsPrimitive.DefaultLegendContentProps) {
-  const { config } = useChart()
-
-  if (!payload?.length) {
-    return null
-  }
-
-  return (
-    <div className={cn("flex items-center justify-center gap-4", verticalAlign === "top" ? "pb-3" : "pt-3", className)}>
-      {payload
-        .filter((item) => item.type !== "none")
-        .map((item, index) => {
-          const key = `${nameKey ?? item.dataKey ?? "value"}`
-          const itemConfig = getPayloadConfigFromPayload(config, item, key)
-
-          return (
-            <div
-              key={index}
-              className={cn("flex items-center gap-1.5 [&>svg]:h-3 [&>svg]:w-3 [&>svg]:text-muted-foreground")}
-            >
-              {itemConfig?.icon && !hideIcon ? (
-                <itemConfig.icon />
-              ) : (
-                <div
-                  className="h-2 w-2 shrink-0 rounded-[2px]"
-                  style={{
-                    backgroundColor: item.color,
-                  }}
+      <svg
+        role="application"
+        tabIndex={xs.length > 0 ? 0 : -1}
+        width={width}
+        height={height}
+        className="absolute inset-0 block touch-pan-y touch-pinch-zoom overflow-visible rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        onPointerMove={point}
+        // A tap shows its bucket's tooltip, and it stays when the finger lifts.
+        onPointerDown={point}
+        // A pinch or scroll the browser takes over drops the tap's tooltip.
+        onPointerCancel={() => setTip(undefined)}
+        onPointerLeave={(event) => {
+          if (event.pointerType !== "touch") setTip(undefined)
+        }}
+        onKeyDown={step}
+        onFocus={(event) => {
+          // Reached by keyboard: the first bucket's tooltip says where focus is.
+          if (xs.length > 0 && focusVisible(event.currentTarget))
+            setTip({ index: 0, count: tips.length, pointer: false })
+        }}
+        onBlur={() => setTip(undefined)}
+      >
+        {drawn && (
+          <>
+            {ticks?.map((tick) => (
+              <g key={tick}>
+                <line
+                  x1={plot.left}
+                  x2={plot.right}
+                  y1={y(tick)}
+                  y2={y(tick)}
+                  stroke="var(--border)"
+                  strokeOpacity={0.5}
                 />
-              )}
-              {itemConfig?.label}
-            </div>
-          )
-        })}
+                <text x={plot.left - 8} y={y(tick)} dy="0.355em" textAnchor="end" {...axisText}>
+                  {format(tick)}
+                </text>
+              </g>
+            ))}
+            {fitted.map((label, i) => (
+              <text key={i} x={label.x} y={plot.bottom + 14} dy="0.71em" textAnchor="middle" {...axisText}>
+                {label.label}
+              </text>
+            ))}
+            {cursorX !== undefined && (
+              <line x1={cursorX} x2={cursorX} y1={plot.top} y2={plot.bottom} stroke="var(--border)" />
+            )}
+            {children({ plot, y, xs, active })}
+          </>
+        )}
+      </svg>
+      {tip !== undefined && words !== undefined && (
+        <div ref={tipBox} className="pointer-events-none absolute top-0 left-0 z-10">
+          <div className="grid min-w-32 gap-1.5 rounded-lg border border-border/50 bg-background px-2.5 py-1.5 text-xs whitespace-pre-line shadow-xl">
+            {words}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
 
 // ---------------------------------------------------------------------------
-// slopmax's series: Recharts' Area, Line and Bar with the house look as
-// their defaults, so every chart draws the same way. Each takes its color
-// from the config by its `dataKey` (`--color-<key>`).
+// slopmax's series. Each takes its color from the frame by its key
+// (`--color-<key>`).
 
-/** The series' color, from the container's custom properties. */
+/** The series' color, from the frame's custom properties. */
 const seriesColor = (key: string) => `var(--color-${key})`
 
 /** A paint server's id, unique on the page (`useId` gives colons, which `url(#…)` refuses). */
@@ -282,8 +290,9 @@ function usePaintId(name: string) {
 // fixed grid, lit where the fill's density beats the matrix's threshold, so
 // a fill thins from solid at its foot to a scatter at its top edge. A cell
 // that isn't lit still shows as a faint tint of the color, so the fill
-// keeps its shape where it thins out, on light and dark alike. The density runs over 17 steps, each a 4×4-cell pattern; the cells
-// sit on the page's grid, so neighbouring bars line up.
+// keeps its shape where it thins out, on light and dark alike. The density
+// runs over 17 steps, each a 4×4-cell pattern; the cells sit on the page's
+// grid, so neighbouring bars line up.
 
 /** A dither cell's side, in px. */
 const CELL = 2
@@ -343,17 +352,17 @@ function DitherSteps({ id, color }: { id: string; color: string }) {
  * plot's top, solid at its floor, so the dither deepens as values fall
  * toward it, the same at every x.
  */
-function DitherColumn({ id, color }: { id: string; color: string }) {
-  const plot = RechartsPrimitive.usePlotArea()
-  if (!plot || plot.height <= 0) return null
-  const top = snap(plot.y)
-  const rows = Math.max(1, Math.round(plot.height / CELL))
+function DitherColumn({ id, color, plot }: { id: string; color: string; plot: Plot }) {
+  const height = plot.bottom - plot.top
+  if (height <= 0) return null
+  const top = snap(plot.top)
+  const rows = Math.max(1, Math.round(height / CELL))
   return (
     <defs>
       <pattern id={id} patternUnits="userSpaceOnUse" x={0} y={top} width={4 * CELL} height={rows * CELL}>
         {Array.from({ length: rows }, (_, r) => {
           const density = (r + 0.5) / rows
-          const thresholds = BAYER[(snap(plot.y) / CELL + r) & 3] ?? []
+          const thresholds = BAYER[(top / CELL + r) & 3] ?? []
           return thresholds.map((threshold, i) => (
             <rect
               key={`${r}:${i}`}
@@ -372,86 +381,83 @@ function DitherColumn({ id, color }: { id: string; color: string }) {
   )
 }
 
+/** A dot on a curve, `r` px across its middle. */
+export interface Dot {
+  readonly x: number
+  readonly y: number
+  readonly r: number
+}
+
+const stroke = {
+  strokeWidth: 2,
+  strokeLinejoin: "round",
+  strokeLinecap: "round",
+  fill: "none",
+} as const
+
 /**
- * A curve over its fill: smooth, 2px, round joins, a dot only under the
- * pointer, no entry animation. The fill is the dither (`texture="dither"`, the
- * default) or the color fading out toward the floor (`"fade"`).
+ * A curve over its fill: 2px, round joins, the fill the dither down the
+ * plot at 60% (as Recharts' areas were). `fills` are the closed shapes under the curve, `lines` the curve's
+ * runs, and `dots` its marks (the pointer's, and any lone values).
  */
 function ChartArea({
   dataKey,
-  texture = "dither",
-  ...props
-}: Omit<React.ComponentProps<typeof RechartsPrimitive.Area>, "dataKey" | "ref"> & {
+  plot,
+  fills,
+  lines,
+  dots = [],
+}: {
   dataKey: string
-  texture?: "dither" | "fade"
+  plot: Plot
+  fills: ReadonlyArray<string>
+  lines: ReadonlyArray<string>
+  dots?: ReadonlyArray<Dot>
 }) {
   const paint = usePaintId(`area-${dataKey}`)
   const color = seriesColor(dataKey)
   return (
-    <>
-      {texture === "dither" ? (
-        <DitherColumn id={paint} color={color} />
-      ) : (
-        <defs>
-          <linearGradient id={paint} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={color} stopOpacity={0.32} />
-            <stop offset="100%" stopColor={color} stopOpacity={0} />
-          </linearGradient>
-        </defs>
-      )}
-      <RechartsPrimitive.Area
-        dataKey={dataKey}
-        type="monotone"
-        stroke={color}
-        strokeWidth={2}
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        fill={`url(#${paint})`}
-        dot={false}
-        activeDot={{ r: 3, strokeWidth: 0 }}
-        isAnimationActive={false}
-        {...props}
-      />
-    </>
+    <g>
+      <DitherColumn id={paint} color={color} plot={plot} />
+      {fills.map((d, i) => (
+        <path key={i} d={d} fill={`url(#${paint})`} fillOpacity={0.6} />
+      ))}
+      {lines.map((d, i) => (
+        <path key={i} d={d} stroke={color} {...stroke} />
+      ))}
+      {dots.map((dot, i) => (
+        <circle key={i} cx={dot.x} cy={dot.y} r={dot.r} fill={color} />
+      ))}
+    </g>
   )
 }
 
 /** A curve alone, in the same hand as ChartArea: for a projection or a series that should not fill. */
 function ChartLine({
   dataKey,
-  ...props
-}: Omit<React.ComponentProps<typeof RechartsPrimitive.Line>, "dataKey" | "ref"> & { dataKey: string }) {
+  lines,
+  dots = [],
+  dash,
+}: {
+  dataKey: string
+  lines: ReadonlyArray<string>
+  dots?: ReadonlyArray<Dot>
+  dash?: string
+}) {
   const color = seriesColor(dataKey)
   return (
-    <RechartsPrimitive.Line
-      dataKey={dataKey}
-      type="monotone"
-      stroke={color}
-      strokeWidth={2}
-      strokeLinejoin="round"
-      strokeLinecap="round"
-      dot={false}
-      activeDot={{ r: 3, strokeWidth: 0, fill: color }}
-      isAnimationActive={false}
-      {...props}
-    />
+    <g>
+      {lines.map((d, i) => (
+        <path key={i} d={d} stroke={color} strokeDasharray={dash} {...stroke} />
+      ))}
+      {dots.map((dot, i) => (
+        <circle key={i} cx={dot.x} cy={dot.y} r={dot.r} fill={color} />
+      ))}
+    </g>
   )
 }
 
-/** How a bar is drawn: `dither`, the dither under a soft cap; `solid`, flat with rounded tops. */
-type ChartBarVariant = "dither" | "solid"
-
-type BarShape = RechartsPrimitive.BarShapeProps
-
-/**
- * Where the pointer is: on this bar's column, on another's (this one steps
- * back), or off the chart. `datum` is the bar's row of the chart's data.
- */
-function usePointer(datum: unknown): "here" | "elsewhere" | "away" {
-  const active = RechartsPrimitive.useActiveTooltipDataPoints()
-  if (active === undefined || active.length === 0) return "away"
-  return active.includes(datum) ? "here" : "elsewhere"
-}
+/** Where the pointer is: on this bar's column, on another's (this one steps back), or off the chart. */
+type Pointer = "here" | "elsewhere" | "away"
 
 /** A rectangle's path with its top corners rounded by `r`. */
 const topRounded = (x: number, y: number, width: number, height: number, r: number) => {
@@ -460,32 +466,34 @@ const topRounded = (x: number, y: number, width: number, height: number, r: numb
 }
 
 /**
+ * One part of a column, in px: its bucket, its edges, for a stack the whole
+ * column's top and foot (`column`, so the dither runs over the column as
+ * one), and whether nothing sits on it (`topOfStack`, which takes the cap).
+ */
+export interface BarPart {
+  readonly bucket: number
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly column?: readonly [top: number, foot: number] | undefined
+  readonly topOfStack: boolean
+}
+
+/**
  * A bar dithered from its column's top to its foot: bands of rows at each
  * density step, sparse at the top and solid at the foot, under a soft
  * rounded cap. A stacked part takes its rows' density from the whole
- * column (`column`, the column's top in px), so a stack fades as one. The
- * column under the pointer thickens; the others step back.
+ * column, so a stack fades as one. The column under the pointer thickens;
+ * the others step back.
  */
-function DitherBar({
-  x,
-  y,
-  width,
-  height,
-  fill,
-  payload,
-  stackedBarStart,
-  paint,
-  column,
-  topOfStack,
-}: BarShape & { paint: string; column?: number | undefined; topOfStack: boolean }) {
-  const pointer = usePointer(payload)
-  if (height <= 0) return null
-  const left = snap(x)
-  const right = Math.max(left + CELL, snap(x + width))
-  const top = snap(y)
-  const bottom = snap(y + height)
-  const foot = column === undefined ? bottom : snap(stackedBarStart)
-  const head = column === undefined ? top : snap(column)
+function DitherBar({ part, paint, color, pointer }: { part: BarPart; paint: string; color: string; pointer: Pointer }) {
+  const left = snap(part.x)
+  const right = Math.max(left + CELL, snap(part.x + part.width))
+  const top = snap(part.y)
+  const bottom = snap(part.y + part.height)
+  const head = part.column === undefined ? top : snap(part.column[0])
+  const foot = part.column === undefined ? bottom : snap(part.column[1])
   const depth = Math.max(CELL, foot - head)
   const lift = pointer === "here" ? 2 : 0
   const bands: Array<{ from: number; to: number; step: number }> = []
@@ -508,13 +516,13 @@ function DitherBar({
           fill={`url(#${paint}-${band.step})`}
         />
       ))}
-      {!topOfStack && bottom - top >= CELL * 2 && (
+      {!part.topOfStack && bottom - top >= CELL * 2 && (
         <line x1={left} x2={right} y1={top + 1} y2={top + 1} stroke="var(--card)" strokeWidth={2} />
       )}
-      {topOfStack && (
+      {part.topOfStack && (
         <path
           d={topRounded(left, top - CELL / 2, right - left, 3, 2)}
-          fill={fill}
+          fill={color}
           fillOpacity={pointer === "here" ? 1 : 0.85}
         />
       )}
@@ -522,82 +530,49 @@ function DitherBar({
   )
 }
 
-function SolidBar({
-  x,
-  y,
-  width,
-  height,
-  fill,
-  payload,
-  top,
-  markThinTop,
-}: BarShape & { top: boolean; markThinTop: boolean }) {
-  const pointer = usePointer(payload)
-  if (height <= 0) return null
+/** A column too narrow for the dither: flat, its top marked, and a sliver kept visible. */
+function SolidBar({ part, color, pointer }: { part: BarPart; color: string; pointer: Pointer }) {
+  const { x, y, width, height } = part
   return (
     <g opacity={pointer === "elsewhere" ? 0.5 : 1}>
-      <path d={topRounded(x, y, width, height, top ? 4 : 0)} fill={fill} />
-      {markThinTop && !top && height >= CELL * 2 && (
+      <path d={topRounded(x, y, width, height, part.topOfStack ? 4 : 0)} fill={color} />
+      {!part.topOfStack && height >= CELL * 2 && (
         <line x1={x} x2={x + width} y1={y + 1} y2={y + 1} stroke="var(--card)" strokeWidth={2} />
       )}
-      {markThinTop && top && height < 1 && <line x1={x} x2={x + width} y1={y} y2={y} stroke={fill} strokeWidth={2} />}
+      {part.topOfStack && height < 1 && <line x1={x} x2={x + width} y1={y} y2={y} stroke={color} strokeWidth={2} />}
     </g>
   )
 }
 
-/** The sum of a row's values under `keys`. */
-const stackTotal = (datum: unknown, keys: ReadonlyArray<string>) =>
-  keys.reduce((sum, key) => {
-    const value: unknown = typeof datum === "object" && datum !== null ? Reflect.get(datum, key) : undefined
-    return sum + (typeof value === "number" ? value : 0)
-  }, 0)
-
 /**
- * A bar series in the house look (`dither` unless told otherwise), with the
- * columns not under the pointer stepping back. `top` says this series is the
- * stack's last (or stands alone), whose corners round in the `solid` look.
- * A stacked series names its stack's keys in `stack`, so the dither runs
- * over the whole column. A column narrower than two pattern tiles uses a
- * solid fill. A cap keeps subpixel top segments visible in those columns.
+ * A bar series in the house look, the columns not under the pointer
+ * (`active`, a bucket) stepping back. A column narrower than two pattern
+ * tiles uses a solid fill, with a cap that keeps a subpixel top visible.
  */
-function ChartBar({
+function ChartBars({
   dataKey,
-  variant = "dither",
-  top = true,
-  stack,
-  ...props
-}: Omit<React.ComponentProps<typeof RechartsPrimitive.Bar>, "dataKey" | "ref" | "shape"> & {
+  parts,
+  active,
+}: {
   dataKey: string
-  variant?: ChartBarVariant
-  top?: boolean
-  stack?: ReadonlyArray<string>
+  parts: ReadonlyArray<BarPart>
+  active: number | undefined
 }) {
   const paint = usePaintId(`bar-${dataKey}`)
   const color = seriesColor(dataKey)
-  const scale = RechartsPrimitive.useYAxisScale()
-  const above = stack?.slice(stack.indexOf(dataKey) + 1) ?? []
-  const columnTop = (datum: unknown) =>
-    stack === undefined || scale === undefined ? undefined : scale(stackTotal(datum, stack))
   return (
-    <>
-      {variant === "dither" && <DitherSteps id={paint} color={color} />}
-      <RechartsPrimitive.Bar
-        dataKey={dataKey}
-        fill={color}
-        isAnimationActive={false}
-        activeBar={false}
-        shape={(p: BarShape) => {
-          const topOfStack = variant === "dither" ? stackTotal(p.payload, above) === 0 : top
-          return variant === "dither" && p.width >= 8 * CELL ? (
-            <DitherBar {...p} paint={paint} column={columnTop(p.payload)} topOfStack={topOfStack} />
-          ) : (
-            <SolidBar {...p} top={topOfStack} markThinTop={variant === "dither"} />
-          )
-        }}
-        {...(stack === undefined ? {} : { stackId: stack.join("+") })}
-        {...props}
-      />
-    </>
+    <g>
+      <DitherSteps id={paint} color={color} />
+      {parts.map((part) => {
+        if (part.height <= 0) return null
+        const pointer: Pointer = active === undefined ? "away" : active === part.bucket ? "here" : "elsewhere"
+        return part.width >= 8 * CELL ? (
+          <DitherBar key={part.bucket} part={part} paint={paint} color={color} pointer={pointer} />
+        ) : (
+          <SolidBar key={part.bucket} part={part} color={color} pointer={pointer} />
+        )
+      })}
+    </g>
   )
 }
 
@@ -614,21 +589,14 @@ const METER_FLOOR = 0.25
  * A bar across, in the house dither: a column on its side, solid at its
  * start and thinning toward its end under a soft cap, over a dotted track
  * in the same color. The thinning runs over the whole track, not the bar,
- * so a short bar stays solid and bars in a list fade alike. `value` is how far it reaches, 0 to 1. It only draws:
- * the figure it stands for belongs beside it, in words.
+ * so a short bar stays solid and bars in a list fade alike. `value` is how
+ * far it reaches, 0 to 1. It only draws: the figure it stands for belongs
+ * beside it, in words.
  */
 function ChartMeter({ value, color, className }: { value: number; color: string; className?: string }) {
   const paint = usePaintId("meter")
   const ref = React.useRef<SVGSVGElement>(null)
-  const [width, setWidth] = React.useState(0)
-  React.useLayoutEffect(() => {
-    const element = ref.current
-    if (element === null) return
-    setWidth(element.getBoundingClientRect().width)
-    const observer = new ResizeObserver((entries) => setWidth(entries[0]?.contentRect.width ?? 0))
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
+  const { width } = useSize(ref)
   const height = 4 * CELL
   const full = Math.floor(width / CELL) * CELL
   const end = value > 0 ? Math.min(full, Math.max(2 * CELL, snap(full * Math.min(1, value)))) : 0
@@ -665,40 +633,4 @@ function ChartMeter({ value, color, className }: { value: number; color: string;
   )
 }
 
-function getPayloadConfigFromPayload(config: ChartConfig, payload: unknown, key: string) {
-  if (typeof payload !== "object" || payload === null) {
-    return undefined
-  }
-
-  const payloadPayload =
-    "payload" in payload && typeof payload.payload === "object" && payload.payload !== null
-      ? payload.payload
-      : undefined
-
-  let configLabelKey: string = key
-
-  if (key in payload && typeof payload[key as keyof typeof payload] === "string") {
-    configLabelKey = payload[key as keyof typeof payload] as string
-  } else if (
-    payloadPayload &&
-    key in payloadPayload &&
-    typeof payloadPayload[key as keyof typeof payloadPayload] === "string"
-  ) {
-    configLabelKey = payloadPayload[key as keyof typeof payloadPayload] as string
-  }
-
-  return configLabelKey in config ? config[configLabelKey] : config[key]
-}
-
-export {
-  ChartContainer,
-  ChartTooltip,
-  ChartTooltipContent,
-  ChartLegend,
-  ChartLegendContent,
-  ChartArea,
-  ChartLine,
-  ChartBar,
-  ChartMeter,
-  type ChartBarVariant,
-}
+export { ChartArea, ChartLine, ChartBars, ChartMeter }

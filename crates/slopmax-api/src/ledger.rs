@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::report::Usage;
+use crate::tagged::tagged;
 use crate::{Instant, Provider};
 
 /// Who sent a request: an agent, or slopmax itself (starting a window).
@@ -35,11 +36,12 @@ pub enum Via {
     Socket,
 }
 
-/// A record of the usage ledger.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "_tag")]
-pub enum LedgerRecord {
-    Request(RequestRecord),
+tagged! {
+    /// A record of the usage ledger.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum LedgerRecord {
+        Request(RequestRecord),
+    }
 }
 
 /// One request slopmax answered, or failed to.

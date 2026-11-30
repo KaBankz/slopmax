@@ -1,45 +1,40 @@
 //! The API's errors: each a `_tag`ged body with the HTTP status it goes out
 //! with.
 
-use serde::{Deserialize, Serialize};
+use crate::tagged::tagged;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "_tag")]
-pub enum ApiError {
-    /// The owner key was missing or wrong. Client keys reach the proxy,
-    /// never slopmax's own API.
-    Unauthorized {
-        message: String,
-    },
-    /// Nothing by that name: `no such account`, `no such key`.
-    NotFound {
-        what: String,
-        message: String,
-    },
-    BadRequest {
-        message: String,
-    },
-    /// The request is fine, but the account or setting is not in a state to
-    /// do it.
-    Conflict {
-        message: String,
-    },
-    /// A provider refused or failed what slopmax asked of it.
-    UpstreamFailed {
-        message: String,
-    },
-    Internal {
-        message: String,
-    },
+tagged! {
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum ApiError {
+        /// The owner key was missing or wrong. Client keys reach the proxy,
+        /// never slopmax's own API.
+        Unauthorized {
+            message: String,
+        },
+        /// Nothing by that name: `no such account`, `no such key`.
+        NotFound {
+            what: String,
+            message: String,
+        },
+        BadRequest {
+            message: String,
+        },
+        /// The request is fine, but the account or setting is not in a state to
+        /// do it.
+        Conflict {
+            message: String,
+        },
+        /// A provider refused or failed what slopmax asked of it.
+        UpstreamFailed {
+            message: String,
+        },
+        Internal {
+            message: String,
+        },
+    }
 }
 
 impl ApiError {
-    pub fn unauthorized() -> Self {
-        Self::Unauthorized {
-            message: "missing or invalid slopmax key; see `slopmax agent env`".into(),
-        }
-    }
-
     /// `no such {what}`.
     pub fn not_found(what: &str) -> Self {
         Self::NotFound {

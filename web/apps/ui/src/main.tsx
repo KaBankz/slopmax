@@ -29,3 +29,12 @@ if (element !== null) {
     </StrictMode>,
   )
 }
+
+// Values that change at run time reach CSS as custom properties, set in a
+// `style` that holds only those (`style={{ "--fill": "40%" }}`) and read by
+// classes such as `w-(--fill)`; the classes themselves stay static.
+declare module "react" {
+  interface CSSProperties {
+    [variable: `--${string}`]: string | number | undefined
+  }
+}

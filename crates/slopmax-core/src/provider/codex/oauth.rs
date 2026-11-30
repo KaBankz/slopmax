@@ -134,7 +134,8 @@ pub async fn exchange(
     if !status.is_success() {
         bail!("token exchange failed ({status}): {text}");
     }
-    let token: TokenResponse = serde_json::from_str(&text).context("unexpected token response")?;
+    let token: TokenResponse =
+        serde_json::from_slice(text.as_bytes()).context("unexpected token response")?;
     let mut account = Account::new(
         ProviderId::Codex,
         token.grant().into_tokens(Timestamp::now()),
@@ -194,8 +195,8 @@ pub async fn refresh(http: &Client, refresh_token: &str) -> Result<Grant, Refres
         .await
         .map_err(|e| RefreshError::Transient(e.into()))?;
     if status.is_success() {
-        let token: TokenResponse =
-            serde_json::from_str(&text).map_err(|e| RefreshError::Transient(e.into()))?;
+        let token: TokenResponse = serde_json::from_slice(text.as_bytes())
+            .map_err(|e| RefreshError::Transient(e.into()))?;
         return Ok(token.grant());
     }
     Err(RefreshError::classify(status, &text))

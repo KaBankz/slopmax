@@ -13,7 +13,7 @@ use slopmax_client::api::requests::{
     AccountPatch, AddAccount, ImportOutcome, ImportRequest, ImportSource, RedeemRequest, StartLogin,
 };
 
-use super::daemon;
+use super::{daemon, print_json};
 use crate::cli::{AccountAdd, DialectArg};
 use crate::term;
 use crate::ui;
@@ -668,12 +668,13 @@ pub(super) async fn order(
     let client = daemon(config).await?;
     let accounts = listed(config, store, client.as_ref()).await?;
     if json && queries.is_empty() {
-        println!("{}", serde_json::to_string_pretty(&order_view(&accounts))?);
+        print_json(&order_view(&accounts))?;
         return Ok(());
     }
     if accounts.is_empty() {
         println!(
-            "No accounts yet. Connect one with `slopmax login claude` or `slopmax login codex`."
+            "No accounts yet. Connect one with `slopmax login claude`, `slopmax login codex` or \
+             `slopmax login grok`."
         );
         return Ok(());
     }
@@ -720,7 +721,7 @@ pub(super) async fn order(
     }
     let accounts = listed(config, store, client.as_ref()).await?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&order_view(&accounts))?);
+        print_json(&order_view(&accounts))?;
         return Ok(());
     }
     let provider = accounts
@@ -988,7 +989,7 @@ pub(super) async fn list(ctx: &super::Ctx, json: bool) -> Result<()> {
     let client = daemon(&ctx.config).await?;
     let report = super::status::report(&ctx.config, &ctx.store, client.as_ref()).await?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&report.accounts)?);
+        print_json(&report.accounts)?;
         return Ok(());
     }
     if report.accounts.is_empty() {
@@ -1061,7 +1062,7 @@ pub(super) async fn check(config: &Config, store: &Store, query: &str, json: boo
     let now = Timestamp::now();
     let view = report.accounts.iter().find(|a| a.id == account.id);
     if json {
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        print_json(&view)?;
         return Ok(());
     }
     match view {

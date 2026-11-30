@@ -9,6 +9,7 @@ use crate::ir::{
     Call, Effort, Format, Media, Message, Part, Reasoning, Request, Role, Tool, ToolChoice,
     ToolKind, ToolResult, text_of,
 };
+use crate::str_of;
 
 pub fn decode(body: &Value) -> Result<Request, String> {
     let model = body
@@ -409,14 +410,6 @@ fn tool_choice(choice: &ToolChoice) -> Value {
         ToolChoice::Required => json!("required"),
         ToolChoice::Named(name) => json!({"type": "function", "name": name}),
     }
-}
-
-fn str_of(value: &Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[cfg(test)]

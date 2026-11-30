@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use slopmax_client::api::ledger::{SummaryBy, SummaryRange};
 
+use super::print_json;
 use crate::ui;
 use slopmax_core::account::Store;
 use slopmax_core::config::Config;
@@ -35,7 +36,7 @@ async fn hub(config: &Config, range: &str, by: &str, json: bool) -> Result<()> {
     };
     let answer = client.usage(span, grouped).await?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&answer)?);
+        print_json(&answer)?;
         return Ok(());
     }
     let totals = |t: &slopmax_client::api::ledger::Totals| Totals {
@@ -87,7 +88,7 @@ fn local(config: &Config, store: &Store, range: &str, by: &str, json: bool) -> R
     if json {
         let mut value = serde_json::to_value(&report)?;
         value["left_on_the_table"] = serde_json::to_value(&left)?;
-        println!("{}", serde_json::to_string_pretty(&value)?);
+        print_json(&value)?;
         return Ok(());
     }
     if print(&report, range, by, false) {

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+use super::print_json;
 use crate::ui;
 use slopmax_core::auth;
 use slopmax_core::background::{self, Daemon};
@@ -42,7 +43,7 @@ pub(super) async fn run(config: &Config, check: bool, json: bool) -> Result<i32>
                 "proxy": running,
                 "update": install.update_command(),
             });
-            println!("{}", serde_json::to_string_pretty(&view)?);
+            print_json(&view)?;
             return Ok(0);
         }
         if latest > ours {

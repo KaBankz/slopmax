@@ -102,7 +102,24 @@ fn insert(headers: &mut HeaderMap, name: &'static str, value: &str) {
 /// `previous_response_id`. A compaction item is nothing but its sealed
 /// summary, so it is left as it is. Returns `None` when the body carries none.
 pub fn strip_account_state(body: &[u8]) -> Option<Vec<u8>> {
+    if !may_carry_account_state(body) {
+        return None;
+    }
     let mut json: Value = serde_json::from_slice(body).ok()?;
+    strip_account_state_in(&mut json).then(|| serde_json::to_vec(&json).expect("values serialize"))
+}
+
+/// Whether `body` may carry state bound to an account: a search of its
+/// bytes, so a body with none, as most are, is never parsed. A body with a
+/// `\u` escape anywhere may spell a key that way, so it is parsed too.
+pub fn may_carry_account_state(body: &[u8]) -> bool {
+    memchr::memmem::find(body, b"\"previous_response_id\"").is_some()
+        || memchr::memmem::find(body, b"\"encrypted_content\"").is_some()
+        || memchr::memmem::find(body, b"\\u").is_some()
+}
+
+/// [`strip_account_state`] on a body already parsed: whether it changed.
+pub fn strip_account_state_in(json: &mut Value) -> bool {
     let mut changed = json
         .as_object_mut()
         .and_then(|o| o.remove("previous_response_id"))
@@ -118,7 +135,7 @@ pub fn strip_account_state(body: &[u8]) -> Option<Vec<u8>> {
             }
         }
     }
-    changed.then(|| serde_json::to_vec(&json).expect("values serialize"))
+    changed
 }
 
 /// Whether a 400 says the request carried state minted by another account.
@@ -233,6 +250,14 @@ mod tests {
             .collect();
         assert_eq!(keys, ["model", "input", "stream"]);
         assert!(strip_account_state(br#"{"input":[]}"#).is_none());
+        // Only the include list names it: nothing to strip, nothing parsed.
+        let asks = br#"{"include":["reasoning.encrypted_content"],"input":[]}"#;
+        assert!(!may_carry_account_state(asks));
+        assert!(may_carry_account_state(br#"{"previous_response_id":"r"}"#));
+        // A key spelled with an escape is still found and stripped.
+        let escaped = br#"{"previous\u005fresponse_id":"r","input":[]}"#;
+        assert!(may_carry_account_state(escaped));
+        assert_eq!(strip_account_state(escaped).unwrap(), br#"{"input":[]}"#);
     }
 
     #[test]

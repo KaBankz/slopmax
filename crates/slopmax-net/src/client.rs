@@ -706,14 +706,9 @@ impl Response {
             .map_err(|e| Error::new(Kind::Connect, e))
     }
 
-    /// The body as hyper delivers it, with no timeout: for a caller that
-    /// watches for stalls itself.
-    pub fn into_incoming(self) -> Incoming {
-        self.inner.into_body()
-    }
-
-    /// The status, the headers, and the body as [`Response::into_incoming`]
-    /// gives it: the headers handed over, not copied.
+    /// The status, the headers, and the body as hyper delivers it, with no
+    /// timeout, for a caller that watches for stalls itself: the headers
+    /// handed over, not copied.
     pub fn into_parts(self) -> (StatusCode, HeaderMap, Incoming) {
         let (parts, body) = self.inner.into_parts();
         (parts.status, parts.headers, body)

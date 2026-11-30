@@ -81,11 +81,7 @@ impl Resume {
         signed.extend_from_slice(body.as_bytes());
         signed.push(b':');
         signed.extend_from_slice(self.token.as_bytes());
-        let mac: String = digest(&SHA256, &signed)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let mac = slopmax_common::ids::hex(digest(&SHA256, &signed).as_ref());
         format!("\x1b]7577;{body}:mac={mac}\x1b\\")
     }
 }

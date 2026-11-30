@@ -12,6 +12,8 @@ publish = false
 anyhow.workspace = true
 base64.workspace = true
 http.workspace = true
+# Searching a request's bytes before deciding to parse it; already the wire's.
+memchr.workspace = true
 # SHA-256 of downloaded releases; already rustls's.
 ring.workspace = true
 serde.workspace = true

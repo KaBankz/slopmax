@@ -225,7 +225,7 @@ impl Account {
     /// Recomputes `id` from the identity; call after identity fields change.
     pub fn assign_id(&mut self) {
         let digest = ids::sha256(self.identity_key().as_bytes());
-        let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+        let hex = ids::hex(&digest[..4]);
         self.id = format!("{}-{hex}", self.provider);
     }
 

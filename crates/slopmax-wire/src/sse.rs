@@ -423,6 +423,14 @@ fn event(dialect: Dialect, line: &[u8], outcome: &mut Outcome) {
     let Some(data) = data(line) else { return };
     let worth = match kind(data) {
         Some(kind) => dialect.observes(kind),
+        // Chat servers asked for usage send `"usage":null` on every chunk
+        // before the last: only a chunk with counts in it is parsed.
+        None if dialect == Dialect::Chat => {
+            names_usage(data)
+                || [&b"error"[..], b"failed"]
+                    .iter()
+                    .any(|needle| memchr::memmem::find(data, needle).is_some())
+        }
         // No type up front: look for what the dialect reads.
         None => [&b"usage"[..], b"error", b"failed"]
             .iter()
@@ -440,6 +448,18 @@ fn event(dialect: Dialect, line: &[u8], outcome: &mut Outcome) {
     if !read && let Ok(event) = serde_json::from_slice::<Value>(data) {
         dialect.observe(&event, outcome);
     }
+}
+
+/// Whether `data` has a `"usage"` key whose value isn't `null`, or may:
+/// a chunk with a `\u` escape anywhere may spell the key that way.
+fn names_usage(data: &[u8]) -> bool {
+    memchr::memmem::find(data, b"\\u").is_some()
+        || memchr::memmem::find_iter(data, b"\"usage\"").any(|at| {
+            let rest = data[at + b"\"usage\"".len()..].trim_ascii_start();
+            // A key only when a colon follows; a string "usage" is no key.
+            rest.strip_prefix(b":")
+                .is_some_and(|value| !value.trim_ascii_start().starts_with(b"null"))
+        })
 }
 
 /// Judges how a stream opens, event by event, for [`Dialect::holds_start`].
@@ -510,6 +530,20 @@ mod tests {
 
     use super::*;
     use crate::Usage;
+
+    #[test]
+    fn chat_chunks_with_null_usage_are_not_parsed() {
+        assert!(!names_usage(br#"{"choices":[],"usage":null}"#));
+        assert!(!names_usage(br#"{"usage" : null}"#));
+        assert!(names_usage(
+            br#"{"usage":null,"x":{"usage":{"prompt_tokens":1}}}"#
+        ));
+        assert!(names_usage(br#"{"usage": {"prompt_tokens":1}}"#));
+        assert!(!names_usage(br#"{"content":"usage"}"#));
+        assert!(names_usage(
+            br#"{"content":"usage","\u0075sage":{"prompt_tokens":1}}"#
+        ));
+    }
 
     #[test]
     fn kinds_are_read_from_the_first_bytes() {
@@ -592,6 +626,11 @@ mod tests {
     fn chat_usage_comes_from_an_untyped_chunk() {
         let mut tap = Tap::new(Dialect::Chat, Shape::Events);
         tap.feed(b"data: {\"id\":\"c\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n");
+        let usage = tap.finish().usage;
+        assert_eq!((usage.input_tokens, usage.output_tokens), (9, 2));
+        // The key spelled with an escape, beside a string that reads "usage".
+        let mut tap = Tap::new(Dialect::Chat, Shape::Events);
+        tap.feed(b"data: {\"note\":\"usage\",\"\\u0075sage\":{\"prompt_tokens\":9,\"completion_tokens\":2}}\n\n");
         let usage = tap.finish().usage;
         assert_eq!((usage.input_tokens, usage.output_tokens), (9, 2));
     }

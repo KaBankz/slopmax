@@ -14,7 +14,7 @@ use crate::server::TcpEnds;
 /// The uid that owns the client's end of `ends`, a connection from this
 /// machine. `None` when that socket isn't listed (it has closed, or came
 /// from elsewhere) or the system doesn't say.
-pub fn uid(ends: TcpEnds) -> Option<u32> {
+pub fn uid(ends: &TcpEnds) -> Option<u32> {
     #[cfg(target_os = "linux")]
     {
         ["/proc/net/tcp", "/proc/net/tcp6"].iter().find_map(|file| {
@@ -32,7 +32,7 @@ pub fn uid(ends: TcpEnds) -> Option<u32> {
 /// The uid of the row in a `/proc/net/tcp` `table` whose own address is
 /// the peer's and whose remote address is the server's.
 #[cfg(any(target_os = "linux", test))]
-fn find(table: &str, ends: TcpEnds) -> Option<u32> {
+fn find(table: &str, ends: &TcpEnds) -> Option<u32> {
     let peer = canonical(ends.peer);
     let local = canonical(ends.local);
     table.lines().skip(1).find_map(|row| {
@@ -81,10 +81,7 @@ mod tests {
     use super::*;
 
     fn ends(peer: &str, local: &str) -> TcpEnds {
-        TcpEnds {
-            peer: peer.parse().unwrap(),
-            local: local.parse().unwrap(),
-        }
+        TcpEnds::new(peer.parse().unwrap(), local.parse().unwrap())
     }
 
     /// A row as the machine writes it: its words in its own byte order.
@@ -103,18 +100,18 @@ mod tests {
         );
         // 0x1D8F is 7567, 0xA2B4 is 41652.
         assert_eq!(
-            find(&table, ends("127.0.0.1:41652", "127.0.0.1:7567")),
+            find(&table, &ends("127.0.0.1:41652", "127.0.0.1:7567")),
             Some(0)
         );
         assert_eq!(
-            find(&table, ends("127.0.0.1:41653", "127.0.0.1:7567")),
+            find(&table, &ends("127.0.0.1:41653", "127.0.0.1:7567")),
             None
         );
         // A dual-stack listener sees an IPv4 client as IPv4-mapped.
         assert_eq!(
             find(
                 &table,
-                ends("[::ffff:127.0.0.1]:41652", "[::ffff:127.0.0.1]:7567")
+                &ends("[::ffff:127.0.0.1]:41652", "[::ffff:127.0.0.1]:7567")
             ),
             Some(0)
         );
@@ -142,12 +139,10 @@ mod tests {
             .await
             .unwrap();
         let (server, peer) = listener.accept().await.unwrap();
-        let ends = TcpEnds {
-            peer,
-            local: server.local_addr().unwrap(),
-        };
+        let ends = TcpEnds::new(peer, server.local_addr().unwrap());
         let me = std::fs::metadata("/proc/self").unwrap().uid();
-        assert_eq!(uid(ends), Some(me));
+        assert_eq!(uid(&ends), Some(me));
+        assert_eq!(ends.owner(), Some(me));
         drop(client);
     }
 }

@@ -194,7 +194,7 @@ async fn from_cliproxyapi(http: &Client, home: &Home) -> Vec<Found> {
 /// why it can't be read, in a person's words.
 fn cliproxy_file(path: &Path) -> Result<Option<CliProxyFile>> {
     let text = fs::read_to_string(path).map_err(|e| anyhow::anyhow!("can't be read ({e})"))?;
-    let value: Value = serde_json::from_str(&text)
+    let value: Value = serde_json::from_slice(text.as_bytes())
         .ok()
         .filter(|v: &Value| v.get("type").is_some_and(Value::is_string))
         .context("not a CLIProxyAPI login file")?;
@@ -234,7 +234,7 @@ pub fn linked_tokens(link: &Link) -> Result<Tokens> {
         "cliproxyapi" => {
             let text = fs::read_to_string(&link.path)
                 .with_context(|| format!("reading {}", link.path.display()))?;
-            let file: CliProxyFile = serde_json::from_str(&text)
+            let file: CliProxyFile = serde_json::from_slice(text.as_bytes())
                 .with_context(|| format!("parsing {}", link.path.display()))?;
             cliproxy_tokens(&file)
         }

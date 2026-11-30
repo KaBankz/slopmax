@@ -67,10 +67,18 @@ impl Transcode {
             return Vec::new();
         }
         let mut events = Vec::new();
-        while let Some(newline) = chunk.iter().position(|b| *b == b'\n') {
-            self.buffer.extend_from_slice(&chunk[..newline]);
-            let line = std::mem::take(&mut self.buffer);
-            self.line(&line, &mut events);
+        while let Some(newline) = memchr::memchr(b'\n', chunk) {
+            if self.buffer.is_empty() {
+                // The whole line is in this chunk: read it where it is.
+                self.line(&chunk[..newline], &mut events);
+            } else {
+                self.buffer.extend_from_slice(&chunk[..newline]);
+                let line = std::mem::take(&mut self.buffer);
+                self.line(&line, &mut events);
+                // Kept for the next line split across chunks.
+                self.buffer = line;
+                self.buffer.clear();
+            }
             chunk = &chunk[newline + 1..];
         }
         self.buffer.extend_from_slice(chunk);

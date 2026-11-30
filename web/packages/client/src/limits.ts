@@ -75,8 +75,6 @@ export const upcomingReset = (window: Window, now: DateTime.Utc): Option.Option<
     ? Option.some(window.resetsAt)
     : Option.none()
 
-export const isFull = (window: Window, now: DateTime.Utc): boolean => usedAt(window, now) >= 100
-
 /** The window over every request for `span`. */
 export const windowOf = <W extends { readonly span: Span; readonly model?: string }>(
   windows: ReadonlyArray<W>,

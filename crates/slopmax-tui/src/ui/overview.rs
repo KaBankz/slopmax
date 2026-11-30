@@ -87,6 +87,7 @@ pub fn draw(app: &App, flow: &mut Flow<'_>, now: &Now) {
         for (command, what) in [
             ("slopmax login claude", "sign in to a Claude account"),
             ("slopmax login codex", "sign in to a ChatGPT account"),
+            ("slopmax login grok", "sign in to a SuperGrok account"),
             (
                 "slopmax account import",
                 "bring over the logins your agents hold",

@@ -877,9 +877,17 @@ impl Index {
 /// The index the daemon keeps of its own ledger, and of the windows that
 /// reset: none until it is built (the daemon builds it as it starts), then
 /// the last month's, kept current as requests settle.
+///
+/// A request that settles never waits on a page reading it: [`Kept::add`]
+/// runs on the daemon's one runtime thread, under the ledger's lock, so
+/// when a reader holds the index it leaves the entry in `pending` instead,
+/// and whoever takes the index next counts it first.
 #[derive(Debug, Default)]
 pub struct Kept {
     stage: Mutex<Stage>,
+    /// What settled while the index was held, oldest first. Held only to
+    /// push or take, never across other work or another lock.
+    pending: Mutex<Vec<Entry>>,
     /// Held through a build, so a second caller waits for the first's
     /// rather than reading the ledger again.
     building: Mutex<()>,
@@ -902,17 +910,55 @@ struct Ready {
     lapses: Vec<crate::waste::Record>,
 }
 
-impl Kept {
-    fn stage(&self) -> std::sync::MutexGuard<'_, Stage> {
-        self.stage.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// Counts a request that settled, once the index is kept.
-    pub fn add(&self, entry: &Entry) {
-        match &mut *self.stage() {
+impl Stage {
+    fn add(&mut self, entry: &Entry) {
+        match self {
             Stage::Cold => {}
             Stage::Building(waiting, _) => waiting.push(entry.clone()),
             Stage::Ready(ready) => ready.index.add(entry),
+        }
+    }
+}
+
+impl Kept {
+    /// The index, with what settled while it was held counted first.
+    fn stage(&self) -> std::sync::MutexGuard<'_, Stage> {
+        let mut stage = self.stage.lock().unwrap_or_else(|p| p.into_inner());
+        self.catch_up(&mut stage);
+        stage
+    }
+
+    /// Counts what [`Kept::add`] left pending, oldest first. Each entry is
+    /// taken out once, so it is counted once.
+    fn catch_up(&self, stage: &mut Stage) {
+        let pending = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|p| p.into_inner()));
+        for entry in &pending {
+            stage.add(entry);
+        }
+    }
+
+    /// Counts a request that settled, once the index is kept. Never waits
+    /// for the index: while a reader holds it the entry is left pending,
+    /// for the next to take it. Called under the ledger's lock, as
+    /// [`Ledger::record_then`](crate::ledger::Ledger::record_then) runs
+    /// it, so it and a build's start agree on which entries the build
+    /// reads.
+    pub fn add(&self, entry: &Entry) {
+        match self.stage.try_lock() {
+            Ok(mut stage) => {
+                self.catch_up(&mut stage);
+                stage.add(entry);
+            }
+            Err(std::sync::TryLockError::Poisoned(p)) => {
+                let mut stage = p.into_inner();
+                self.catch_up(&mut stage);
+                stage.add(entry);
+            }
+            Err(std::sync::TryLockError::WouldBlock) => self
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(entry.clone()),
         }
     }
 
@@ -978,20 +1024,36 @@ impl Kept {
     }
 
     /// What the Requests page's `query` from `since` on came to, when the
-    /// index is kept; else `None`, and [`Kept::build`] is due.
+    /// index is kept, and the ledger's lengths `mark` gave as it was
+    /// counted: the rows within them are the ones counted. Else `None`,
+    /// and [`Kept::build`] is due.
+    ///
+    /// The index is held from before `mark` until counted, so nothing
+    /// settled after the mark is added meanwhile: it waits pending. Under
+    /// `mark`, the ledger's lock, what settled before it is caught up. The
+    /// count runs after, with the ledger free for requests to settle.
+    ///
+    /// The ledger's lock is taken here under the index's, the other way
+    /// round from a build's start; a build reaches its start only before
+    /// the index is kept, and this only after, so the two never meet.
     pub fn requests(
         &self,
         query: &crate::browse::Query,
         since: Timestamp,
         now: Timestamp,
         prices: &BTreeMap<String, pricing::Custom>,
-    ) -> Option<crate::browse::Tally> {
+        mark: impl FnOnce(&mut dyn FnMut()) -> Vec<(PathBuf, u64)>,
+    ) -> Option<(crate::browse::Tally, Vec<(PathBuf, u64)>)> {
         let mut stage = self.stage();
-        let Stage::Ready(ready) = &mut *stage else {
+        if !matches!(*stage, Stage::Ready(_)) {
             return None;
+        }
+        let lengths = mark(&mut || self.catch_up(&mut stage));
+        let Stage::Ready(ready) = &mut *stage else {
+            unreachable!("a kept index stays kept");
         };
         ready.index.keep_from(hour_of(now) - 24 * KEPT_DAYS);
-        Some(ready.index.requests(query, since, prices))
+        Some((ready.index.requests(query, since, prices), lengths))
     }
 
     /// The history over `range`, when the index is kept; else `None`, and
@@ -1199,6 +1261,169 @@ mod tests {
             Vec::new()
         });
         assert_eq!(marks.load(Ordering::SeqCst), 1);
+    }
+
+    fn settled(at: Timestamp, session: &str) -> Entry {
+        Entry {
+            at,
+            account: "claude-1".into(),
+            provider: ProviderId::Claude,
+            model: Some("claude-opus-5-5".into()),
+            status: 200,
+            input: 100,
+            output: 300,
+            cache_read: 1_000,
+            cache_write: 10,
+            ms: 9_000,
+            first_byte_ms: Some(400),
+            attempts: 1,
+            agent: Some("claude".into()),
+            session: Some(session.into()),
+            end: None,
+            machine: None,
+        }
+    }
+
+    /// A kept index, built from an empty ledger.
+    fn kept_ready(now: Timestamp) -> (Kept, crate::testkit::TempDir) {
+        let dir = crate::testkit::temp_dir("kept-pending");
+        let kept = Kept::default();
+        kept.build(&dir.join("usage"), &dir.join("windows"), now, |start| {
+            start();
+            Vec::new()
+        });
+        assert!(kept.is_ready());
+        (kept, dir)
+    }
+
+    fn answered(kept: &Kept, now: Timestamp) -> u64 {
+        let (models, plans) = (BTreeMap::new(), BTreeMap::new());
+        let prices = Prices {
+            models: &models,
+            plans: &plans,
+        };
+        kept.history(Range::Month, now, &prices, &HashMap::new())
+            .unwrap()
+            .total
+            .requests
+    }
+
+    /// Runs `then` while another thread holds the index, as a page
+    /// reading it does, and gives back how long `then` took.
+    fn while_held(kept: &Kept, then: impl FnOnce()) -> std::time::Duration {
+        use std::sync::mpsc;
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<std::time::Duration>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _held = kept.stage.lock().unwrap();
+                held_tx.send(()).unwrap();
+                // Held until `then` returns, or for long enough to tell.
+                let _ = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+            });
+            held_rx.recv().unwrap();
+            let started = std::time::Instant::now();
+            then();
+            let took = started.elapsed();
+            let _ = done_tx.send(took);
+            took
+        })
+    }
+
+    #[test]
+    fn a_request_that_settles_while_a_page_reads_waits_for_nothing() {
+        let now = Timestamp::now();
+        let (kept, _dir) = kept_ready(now);
+        kept.add(&settled(now, "a"));
+        let took = while_held(&kept, || {
+            kept.add(&settled(now, "b"));
+            kept.add(&settled(now, "c"));
+        });
+        assert!(
+            took < std::time::Duration::from_secs(1),
+            "add waited {took:?} for the reader"
+        );
+        assert_eq!(kept.pending.lock().unwrap().len(), 2, "left pending");
+        // The next read counts them, and each once however often it reads.
+        assert_eq!(answered(&kept, now), 3);
+        assert!(kept.pending.lock().unwrap().is_empty());
+        assert_eq!(answered(&kept, now), 3);
+        // Pending ones are counted before the next that settles.
+        while_held(&kept, || kept.add(&settled(now, "d")));
+        kept.add(&settled(now, "e"));
+        assert!(kept.pending.lock().unwrap().is_empty());
+        assert_eq!(answered(&kept, now), 5);
+    }
+
+    #[test]
+    fn what_settles_before_a_build_starts_is_left_to_the_build() {
+        let now = Timestamp::now();
+        let dir = crate::testkit::temp_dir("kept-cold");
+        let kept = Kept::default();
+        // Settled while the index was cold and held: the build reads it from
+        // the ledger, up to the lengths its mark gives, so it is not counted
+        // again from pending.
+        while_held(&kept, || kept.add(&settled(now, "before")));
+        assert_eq!(kept.pending.lock().unwrap().len(), 1);
+        kept.build(&dir.join("usage"), &dir.join("windows"), now, |start| {
+            start();
+            Vec::new()
+        });
+        assert_eq!(answered(&kept, now), 0);
+        // Settled after the build started: counted.
+        kept.add(&settled(now, "after"));
+        assert_eq!(answered(&kept, now), 1);
+    }
+
+    #[test]
+    fn requests_count_what_settled_before_their_mark_and_nothing_after() {
+        let now = Timestamp::now();
+        let (kept, _dir) = kept_ready(now);
+        let prices = BTreeMap::new();
+        let query = crate::browse::Query::default();
+        let since = now - crate::time::SignedDuration::from_hours(1);
+        kept.add(&settled(now, "a"));
+        while_held(&kept, || kept.add(&settled(now, "b")));
+        let (tally, lengths) = kept
+            .requests(&query, since, now, &prices, |start| {
+                // What settled before the mark is caught up under it.
+                start();
+                // What settles after, while the count runs, waits pending.
+                std::thread::scope(|scope| {
+                    scope.spawn(|| kept.add(&settled(now, "late")));
+                });
+                vec![(PathBuf::from("ledger.jsonl"), 42)]
+            })
+            .unwrap();
+        assert_eq!(tally.matched, 2);
+        assert_eq!(lengths, vec![(PathBuf::from("ledger.jsonl"), 42)]);
+        assert_eq!(kept.pending.lock().unwrap().len(), 1);
+        let (tally, _) = kept
+            .requests(&query, since, now, &prices, |start| {
+                start();
+                Vec::new()
+            })
+            .unwrap();
+        assert_eq!(tally.matched, 3, "and the next count has it, once");
+    }
+
+    #[test]
+    fn requests_ask_for_a_build_before_the_index_is_kept() {
+        let kept = Kept::default();
+        let now = Timestamp::now();
+        let mut marked = false;
+        let counted = kept.requests(
+            &crate::browse::Query::default(),
+            now,
+            now,
+            &BTreeMap::new(),
+            |_| {
+                marked = true;
+                Vec::new()
+            },
+        );
+        assert!(counted.is_none());
+        assert!(!marked, "the ledger is not marked for nothing");
     }
 }
 

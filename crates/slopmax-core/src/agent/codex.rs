@@ -205,7 +205,7 @@ impl Agent for Codex {
         let file = home.codex().join("auth.json");
         fs::read_to_string(file)
             .ok()
-            .and_then(|text| serde_json::from_str::<AuthFile>(&text).ok())
+            .and_then(|text| serde_json::from_slice::<AuthFile>(text.as_bytes()).ok())
             .is_some_and(|auth| auth.tokens.is_some())
     }
 
@@ -259,7 +259,7 @@ struct AuthTokens {
 /// The Codex CLI's login in `~/.codex/auth.json`.
 fn account_from(path: &Path) -> Result<Account> {
     let text = fs::read_to_string(path).map_err(|e| anyhow!("can't be read ({e})"))?;
-    let file: AuthFile = serde_json::from_str(&text).map_err(|_| {
+    let file: AuthFile = serde_json::from_slice(text.as_bytes()).map_err(|_| {
         anyhow!("not a signed-in Codex login. Run `codex login`, then import again.")
     })?;
     let Some(tokens) = file.tokens else {

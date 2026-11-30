@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 
-use super::{daemon, ensure_running, home};
+use super::{daemon, ensure_running, home, print_json};
 use crate::cli::{AgentArg, AgentRun};
 use crate::ui;
 use slopmax_core::account::Store;
@@ -19,7 +19,7 @@ fn agent_of(arg: AgentArg) -> &'static dyn Agent {
 pub(super) fn list(config: &Config, json: bool) -> Result<()> {
     let agents = slopmax_core::api::agents(config, home());
     if json {
-        println!("{}", serde_json::to_string_pretty(&agents)?);
+        print_json(&agents)?;
         return Ok(());
     }
     let width = agents.iter().map(|a| a.title.len()).max().unwrap_or(0);

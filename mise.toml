@@ -49,7 +49,7 @@ tools = { rust = "1.91" }
 run = "cargo check --all-targets --all-features --locked"
 
 [tasks.budget]
-description = "Hold the binary's dependencies to 131 crates and the binary to 12.5 MiB"
+description = "Hold the binary's dependencies to 131 crates and the binary to 10 MiB"
 run = '''
 host=$(rustc -vV | sed -n 's/host: //p')
 # Third-party crates only: slopmax's own (path) crates are left out.
@@ -77,10 +77,12 @@ bytes=$(wc -c < target/release/slopmax | tr -d ' ')
 # ruzstd, a pure-Rust decoder: 131. Banked limit resets for all three
 # providers (Grok's reset coupons over gRPC-Web, and the hub answering
 # Claude's and Grok's reset calls) took the binary from 12.49 MB to
-# 12.61 MB, past 12 MiB: raised to 12.5 MiB. Raising either needs the
-# reason in the commit.
-echo "$bytes bytes (budget 13107200)"
-[ "$bytes" -le 13107200 ]
+# 12.61 MB, past 12 MiB: raised to 12.5 MiB. Building for size but for
+# the crates a request passes through (Cargo.toml, [profile.release]) took
+# it to 9.59 MB at the same speed: lowered to 10 MiB. Raising either needs
+# the reason in the commit.
+echo "$bytes bytes (budget 10485760)"
+[ "$bytes" -le 10485760 ]
 '''
 
 [tasks.cli-docs]

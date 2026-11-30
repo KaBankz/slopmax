@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow, bail};
 use slopmax_client::api::ApiError;
 use slopmax_client::api::tailnet::{self as api, TailnetPatch};
 
-use super::home;
+use super::{home, print_json};
 use crate::cli::TailscaleOn;
 use crate::ui;
 use slopmax_core::config::{AdminMachine, Config, TAILNET_TOKEN, Tailnet};
@@ -41,7 +41,7 @@ pub async fn run(config: &Config, args: Args) -> Result<()> {
         return match args {
             Args::Status { json: true } => {
                 let hub = serde_json::json!({ "hub": url });
-                println!("{}", serde_json::to_string_pretty(&hub)?);
+                print_json(&hub)?;
                 Ok(())
             }
             Args::Status { json: false } => {
@@ -467,7 +467,7 @@ async fn status(config: &Config, json: bool) -> Result<()> {
             _ => None,
         };
         let view = from_daemon.unwrap_or_else(|| tailscale::with_config(inspection.view(), config));
-        println!("{}", serde_json::to_string_pretty(&view)?);
+        print_json(&view)?;
         return Ok(());
     }
     let row = |label: &str, text: String| println!("{}  {text}", ui::pad(label, 11));
@@ -712,7 +712,7 @@ async fn users(config: &Config, op: ListOp) -> Result<()> {
                 logins.join(" or ")
             );
         }
-        ListOp::List(true) => println!("{}", serde_json::to_string_pretty(&tailnet.users)?),
+        ListOp::List(true) => print_json(&tailnet.users)?,
         ListOp::List(false) => {
             if tailnet.users.is_empty() {
                 println!(
@@ -767,7 +767,7 @@ async fn admins(config: &Config, op: ListOp) -> Result<()> {
                 .iter()
                 .map(|a| serde_json::json!({ "machine": a.machine, "id": a.id }))
                 .collect();
-            println!("{}", serde_json::to_string_pretty(&admins)?);
+            print_json(&admins)?;
         }
         ListOp::List(false) => {
             if tailnet.admins.is_empty() {

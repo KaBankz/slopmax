@@ -5,13 +5,19 @@ import {
   axis,
   cacheAxis,
   cacheTip,
+  columnSlots,
   firstByteTip,
+  fitLabels,
   labelEvery,
   levels,
+  linearPath,
+  monotonePath,
   moneyTick,
+  nearest,
   places,
   requestsTip,
   rhythm,
+  runs,
   secondsTick,
   tickValues,
   tokensTick,
@@ -106,5 +112,71 @@ describe("when you work", () => {
     ])
     expect(rhythm([[0, 0]])).toEqual([])
     expect(activityTip(1, 9, 1)).toBe("Tue 09:00 | 1 answered")
+  })
+})
+
+describe("chart geometry", () => {
+  test("a monotone curve passes through every point and never overshoots a flat stretch", () => {
+    const path = monotonePath([
+      [0, 10],
+      [10, 0],
+      [20, 0],
+      [30, 5],
+    ])
+    expect(path.startsWith("M0,10C")).toBe(true)
+    for (const end of ["10,0", "20,0", "30,5"]) expect(path).toContain(`,${end}`)
+    // Between two equal values the tangents are flat, so the curve stays on them.
+    const flat = path.split("C")[2]?.split(",").map(Number) ?? []
+    expect(flat[1]).toBe(0)
+    expect(flat[3]).toBe(0)
+    expect(
+      monotonePath([
+        [0, 1],
+        [5, 2],
+      ]),
+    ).toBe(
+      linearPath([
+        [0, 1],
+        [5, 2],
+      ]),
+    )
+    expect(
+      linearPath([
+        [0, 1],
+        [5, 2],
+      ]),
+    ).toBe("M0,1L5,2")
+  })
+
+  test("a line breaks where a value is missing", () => {
+    expect(runs([1, 2, undefined, 3, undefined, undefined, 4, 5])).toEqual([[0, 1], [3], [6, 7]])
+    expect(runs([undefined])).toEqual([])
+  })
+
+  test("columns stand in the middle three fifths of their bucket, side by side 4px apart", () => {
+    const stacked = columnSlots(0, 100, 2, 2, false)
+    expect(stacked(0, 1)).toEqual({ x: 10, width: 30 })
+    expect(stacked(1, 0)).toEqual({ x: 60, width: 30 })
+    const grouped = columnSlots(0, 100, 2, 2, true)
+    expect(grouped(0, 0)).toEqual({ x: 10, width: 13 })
+    expect(grouped(0, 1)).toEqual({ x: 27, width: 13 })
+    expect(columnSlots(0, 100, 0, 1, false)(0, 0).width).toBe(0)
+    // Thirty days in 200px leave 4px a bucket: the gap goes, not the bars.
+    const narrow = columnSlots(0, 200, 30, 2, true)
+    expect(narrow(0, 0).width).toBeCloseTo(2)
+    expect(narrow(0, 1).x).toBeCloseTo(narrow(0, 0).x + 2)
+  })
+
+  test("labels keep the first and last and drop those that would crowd", () => {
+    const labels = [0, 10, 20, 30, 40, 50].map((x) => ({ x, width: 8 }))
+    expect(fitLabels(labels, 5)).toEqual([0, 2, 5])
+    expect(fitLabels([{ x: 0, width: 50 }], 5)).toEqual([0])
+    expect(fitLabels([], 5)).toEqual([])
+  })
+
+  test("the pointer picks the nearest bucket", () => {
+    expect(nearest([10, 30, 50], 38)).toBe(1)
+    expect(nearest([10, 30, 50], 41)).toBe(2)
+    expect(nearest([], 4)).toBeUndefined()
   })
 })

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use super::StatusArgs;
+use super::{StatusArgs, print_json};
 use crate::ui;
 use slopmax_client::api::report::{AccountView, Condition, PoolView, Report, Window};
 use slopmax_client::api::{Provider, Span};
@@ -30,7 +30,7 @@ pub(super) async fn run(config: &Config, store: &Store, args: StatusArgs) -> Res
         None => offline(config, store, args.refresh).await?,
     };
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        print_json(&report)?;
     } else {
         print!("{}", render(&report, Timestamp::now()));
         // A hub's proxy is the hub's to update; this machine runs none.
@@ -187,9 +187,9 @@ fn render(report: &Report, now: Timestamp) -> String {
     let mut out = String::new();
     if report.accounts.is_empty() {
         out.push_str(
-            "No accounts yet. Connect one with `slopmax login claude` or `slopmax login codex`,\n",
+            "No accounts yet. Connect one with `slopmax login claude`, `slopmax login codex`\n\
+             or `slopmax login grok`, or bring existing logins over with `slopmax account import`.\n",
         );
-        out.push_str("or bring existing logins over with `slopmax account import`.\n");
         return out;
     }
     let name_width = report

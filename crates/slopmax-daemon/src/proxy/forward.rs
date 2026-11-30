@@ -169,9 +169,9 @@ impl Inbound {
     /// The body to send for `step`: as the agent sent it, except for asking
     /// for the step's model when routing renamed it (in Claude's advisor
     /// tool too), leaving out the advisor results the account cannot read
-    /// (`readable` says which it can), and dropping state bound to another
-    /// account when the session moved.
-    fn body(&self, step: &Step, strip_state: bool, readable: impl Fn(&str) -> bool) -> Sent {
+    /// (`readable` says which it can; none when it can read them all).
+    /// State bound to another account is dropped after, by [`rebound`].
+    fn body(&self, step: &Step, readable: Option<impl Fn(&str) -> bool>) -> Sent {
         if !self.json {
             return self.as_sent();
         }
@@ -188,12 +188,10 @@ impl Inbound {
             }
         }
         if self.target.dialect == Dialect::Messages
+            && let Some(readable) = readable
             && let Some(kept) = messages::strip_advisor(&body, readable)
         {
             body = Cow::Owned(kept);
-        }
-        if strip_state && let Some(rebound) = step.provider.get().rebind(&body) {
-            body = Cow::Owned(rebound);
         }
         match body {
             Cow::Borrowed(_) => self.as_sent(),
@@ -953,6 +951,20 @@ async fn offload<T: Send + 'static>(size: usize, work: impl FnOnce() -> T + Send
     }
 }
 
+/// `sent` without the state bound to another account `provider` finds in
+/// it (`Provider::rebind`). That can mean parsing a conversation of
+/// megabytes, so a large one is edited off the runtime thread.
+async fn rebound(provider: &'static dyn Provider, inbound: &Inbound, sent: Sent) -> Sent {
+    let body = match &sent {
+        Sent::Plain(edited) => edited.clone(),
+        Sent::AsItCame(_) => inbound.body.clone(),
+    };
+    match offload(body.len(), move || provider.rebind(&body)).await {
+        Some(rebound) => Sent::Plain(rebound.into()),
+        None => sent,
+    }
+}
+
 /// The request for `account`: the client's own, or translated into `lane`.
 /// `stripped` drops state bound to another account.
 async fn outbound(
@@ -967,9 +979,22 @@ async fn outbound(
     let provider = step.provider.get();
     let base = provider.api(account).trim_end_matches('/');
     let Some(upstream) = lane else {
-        let advisors = app.advisors.lock().unwrap_or_else(|p| p.into_inner());
+        // Only another account's advisor results need leaving out; with none
+        // remembered the conversation isn't looked through.
+        let sent = {
+            let advisors = Some(app.advisors.lock().unwrap_or_else(|p| p.into_inner()))
+                .filter(|advisors| advisors.others_made(&account.id));
+            let readable = advisors
+                .as_ref()
+                .map(|advisors| |call: &str| advisors.readable(call, &account.id));
+            inbound.body(step, readable)
+        };
+        let sent = match stripped && inbound.json {
+            true => rebound(provider, inbound, sent).await,
+            false => sent,
+        };
         let mut headers = provider.headers(&inbound.parts.headers, account, moved);
-        let body = match inbound.body(step, stripped, |call| advisors.readable(call, &account.id)) {
+        let body = match sent {
             Sent::AsItCame(body) => body,
             // An edited body goes as plain JSON, whatever it came as.
             Sent::Plain(body) => {

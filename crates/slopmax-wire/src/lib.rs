@@ -21,6 +21,15 @@ use serde_json::Value;
 
 use slopmax_common::time::Timestamp;
 
+/// The string at `key` in `value`, or an empty one.
+pub(crate) fn str_of(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// A request and response format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
