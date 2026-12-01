@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- GPT-5.6 Sol is priced at its standard rates, $5 per million input tokens, $30 output and $0.50 cached ($10, $45 and $1 past 272K input tokens), now that its promotional price has ended. Its usage was valued at the promotion's $4, $20 and $0.40.
+
 ## [0.26.0] - 2026-11-30
 
 ### Changed

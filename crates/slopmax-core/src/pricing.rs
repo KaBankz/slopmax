@@ -70,8 +70,7 @@ const CLAUDE: &[(&str, f64, f64, f64)] = &[
     ("claude-haiku-4-5", 1.0, 5.0, 0.10),
 ];
 
-/// OpenAI API list prices as of 2026-11-18 (GPT-5.6 Sol's is a promotion
-/// that ends 2026-11-30). Cached input is a tenth of input or less, and a
+/// OpenAI API list prices as of 2026-12-01. Cached input is a tenth of input or less, and a
 /// 30-minute cache write costs 1.25× input.
 const OPENAI: &[(&str, f64, f64, f64)] = &[
     // (model, input, output, cache read)
@@ -82,7 +81,7 @@ const OPENAI: &[(&str, f64, f64, f64)] = &[
     ("gpt-6.1-terra", 1.0, 5.0, 0.05),
     ("gpt-6-sol", 2.0, 10.0, 0.20),
     ("gpt-6-luna", 0.10, 0.50, 0.01),
-    ("gpt-5.6-sol", 4.0, 20.0, 0.40),
+    ("gpt-5.6-sol", 5.0, 30.0, 0.50),
     ("gpt-5.6-terra", 2.0, 12.0, 0.20),
     ("gpt-5.6-luna", 0.20, 1.20, 0.02),
 ];
@@ -118,7 +117,7 @@ const LONG: &[(&str, u64, f64, f64, f64)] = &[
     ("gpt-6.1-terra", 272_000, 2.0, 7.5, 0.10),
     ("gpt-6-sol", 272_000, 4.0, 15.0, 0.40),
     ("gpt-6-luna", 272_000, 0.20, 0.75, 0.02),
-    ("gpt-5.6-sol", 272_000, 8.0, 30.0, 0.80),
+    ("gpt-5.6-sol", 272_000, 10.0, 45.0, 1.0),
     ("gpt-5.6-terra", 272_000, 4.0, 18.0, 0.40),
     ("gpt-5.6-luna", 272_000, 0.40, 1.80, 0.04),
     ("grok-4.7", 199_999, 4.0, 12.0, 1.0),
@@ -535,7 +534,7 @@ mod tests {
             ("gpt-6-astra", 10.0, 50.0, 1.0),
             ("gpt-6.1-sol", 2.0, 10.0, 0.10),
             ("gpt-6.1-terra", 1.0, 5.0, 0.05),
-            ("gpt-5.6-sol", 4.0, 20.0, 0.40),
+            ("gpt-5.6-sol", 5.0, 30.0, 0.50),
             ("gpt-5.6-terra", 2.0, 12.0, 0.20),
             ("gpt-5.6-luna", 0.20, 1.20, 0.02),
             ("grok-4.7", 2.0, 6.0, 0.50),
