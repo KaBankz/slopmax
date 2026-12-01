@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-01
+
 ### Fixed
 
 - Claude Code on a ChatGPT account tells GPT which of its earlier answers were commentary on the way to a tool call and which were final answers, as Codex does. slopmax replayed them with no phase, and GPT models answer worse on history that doesn't say.
@@ -729,7 +731,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.26.1...HEAD
+[0.26.1]: https://github.com/KaBankz/slopmax/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/KaBankz/slopmax/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/KaBankz/slopmax/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/KaBankz/slopmax/compare/v0.23.1...v0.24.0
