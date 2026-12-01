@@ -94,6 +94,7 @@ impl Provider for Codex {
         if let Some(fields) = body.as_object_mut() {
             fields.remove("max_output_tokens");
         }
+        wire::mark_phases(body);
     }
 
     fn limits(&self, headers: &HeaderMap, now: Timestamp) -> Option<Limits> {

@@ -138,6 +138,33 @@ pub fn strip_account_state_in(json: &mut Value) -> bool {
     changed
 }
 
+/// Names the phase of each assistant message in a conversation slopmax
+/// translated, as Codex names its own: text the model went on from, to a
+/// call, its reasoning or more text, was commentary, and text that ended
+/// its turn was the final answer. GPT models are trained on history that
+/// says which is which and answer worse when it doesn't.
+pub fn mark_phases(body: &mut Value) {
+    let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let assistant = |item: &Value| {
+        item.get("type").and_then(Value::as_str) == Some("message")
+            && item.get("role").and_then(Value::as_str) == Some("assistant")
+    };
+    for at in 0..items.len() {
+        if !assistant(&items[at]) {
+            continue;
+        }
+        let ended = items.get(at + 1).is_none_or(|next| {
+            next.get("type").and_then(Value::as_str) == Some("message") && !assistant(next)
+        });
+        let phase = if ended { "final_answer" } else { "commentary" };
+        if let Some(fields) = items[at].as_object_mut() {
+            fields.entry("phase").or_insert_with(|| phase.into());
+        }
+    }
+}
+
 /// Whether a 400 says the request carried state minted by another account.
 pub fn rejects_account_state(body: &[u8]) -> bool {
     let text = String::from_utf8_lossy(body).to_ascii_lowercase();
@@ -164,6 +191,57 @@ mod tests {
             map.insert(*k, HeaderValue::from_static(v));
         }
         map
+    }
+
+    #[test]
+    fn translated_history_names_assistant_phases() {
+        let text = |role: &str, text: &str| {
+            serde_json::json!({"type": "message", "role": role,
+                "content": [{"type": "output_text", "text": text}]})
+        };
+        let mut body = serde_json::json!({"input": [
+            text("user", "Fix the test"),
+            text("assistant", "Reading it first."),
+            {"type": "function_call", "call_id": "c1", "name": "Read", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "..."},
+            text("assistant", "Fixed."),
+            text("user", "Thanks. Now the docs"),
+            text("assistant", "Looking."),
+            text("assistant", "Before I"),
+            {"type": "reasoning", "summary": [], "encrypted_content": "sealed"},
+            {"type": "custom_tool_call", "call_id": "c2", "name": "apply_patch", "input": "..."},
+            {"type": "custom_tool_call_output", "call_id": "c2", "output": "ok"},
+            {"type": "message", "role": "assistant", "phase": "commentary",
+                "content": [{"type": "output_text", "text": "Done."}]},
+        ]});
+        mark_phases(&mut body);
+        let phases: Vec<Option<&str>> = body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.get("phase").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            phases,
+            [
+                None,
+                Some("commentary"),
+                None,
+                None,
+                Some("final_answer"),
+                None,
+                Some("commentary"),
+                Some("commentary"),
+                None,
+                None,
+                None,
+                // A phase the client named stays.
+                Some("commentary"),
+            ]
+        );
+        let mut empty = serde_json::json!({"model": "gpt-6.2-sol"});
+        mark_phases(&mut empty);
+        assert_eq!(empty, serde_json::json!({"model": "gpt-6.2-sol"}));
     }
 
     #[test]
