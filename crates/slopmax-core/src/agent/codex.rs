@@ -9,9 +9,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{Item, Table, value};
 
-use super::{Agent, shell_quote};
+use super::{Agent, read_toml, shell_quote};
 use crate::account::{Account, Tokens};
 use crate::auth::jwt;
 use crate::config::Config;
@@ -230,16 +230,6 @@ impl Agent for Codex {
             account: account_from(&file),
         });
         Box::pin(std::future::ready(found))
-    }
-}
-
-fn read_toml(path: &Path) -> Result<DocumentMut> {
-    match fs::read_to_string(path) {
-        Ok(text) => text
-            .parse()
-            .with_context(|| format!("parsing {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DocumentMut::new()),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
 }
 
