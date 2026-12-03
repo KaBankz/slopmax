@@ -120,30 +120,37 @@ export const hourShifted = (hour: number, shift: number): string => {
   return hours === "h23" ? `${two(h)}:${two(m)}` : `${h % 12 === 0 ? 12 : h % 12}:${two(m)} ${h < 12 ? "AM" : "PM"}`
 }
 
-interface ClockFormats {
-  readonly time: Intl.DateTimeFormat
-  readonly weekday: Intl.DateTimeFormat
-  readonly monthDay: Intl.DateTimeFormat
-}
+// Building an Intl formatter costs far more than using one, and a page
+// shows many times in the same zone, so each is kept.
+const formats = new Map<string, Intl.DateTimeFormat>()
 
-// Building an Intl formatter costs far more than using one, and a window
-// shows many times in the same zone, so each zone's formatters are kept.
-const clockFormats = new Map<string, ClockFormats>()
-
-const formatsIn = (zone: DateTime.TimeZone): ClockFormats => {
+/**
+ * An `en-US` formatter in `zone`, from `options` the first time `kind` is
+ * asked for in this zone and hour cycle: one `kind` always means the same
+ * options.
+ */
+export const formatIn = (
+  zone: DateTime.TimeZone,
+  kind: string,
+  options: () => Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat => {
   const timeZone = DateTime.zoneToString(zone)
-  const key = `${hours} ${timeZone}`
-  let formats = clockFormats.get(key)
-  if (formats === undefined) {
-    formats = {
-      time: new Intl.DateTimeFormat("en-US", { timeZone, ...timeOfDay() }),
-      weekday: new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }),
-      monthDay: new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" }),
-    }
-    clockFormats.set(key, formats)
+  const key = `${kind} ${hours} ${timeZone}`
+  let format = formats.get(key)
+  if (format === undefined) {
+    format = new Intl.DateTimeFormat("en-US", { timeZone, ...options() })
+    formats.set(key, format)
   }
-  return formats
+  return format
 }
+
+/** `14:05`, or `2:05 PM`. */
+export const timeIn = (zone: DateTime.TimeZone): Intl.DateTimeFormat => formatIn(zone, "time", timeOfDay)
+/** `Wed`. */
+export const weekdayIn = (zone: DateTime.TimeZone): Intl.DateTimeFormat =>
+  formatIn(zone, "weekday", () => ({ weekday: "short" }))
+const monthDayIn = (zone: DateTime.TimeZone): Intl.DateTimeFormat =>
+  formatIn(zone, "monthDay", () => ({ month: "short", day: "numeric" }))
 
 /** How many calendar days in `zone` lie from `from`'s date to `to`'s. */
 const daysBetween = (from: DateTime.DateTime, to: DateTime.DateTime, zone: DateTime.TimeZone): number => {
@@ -158,18 +165,17 @@ const daysBetween = (from: DateTime.DateTime, to: DateTime.DateTime, zone: DateT
  * `10:59 PM` and `Wed 8:27 PM`.
  */
 export const clock = (at: DateTime.DateTime, now: DateTime.DateTime, zone: DateTime.TimeZone): string => {
-  const formats = formatsIn(zone)
-  const time = DateTime.formatIntl(at, formats.time)
+  const time = DateTime.formatIntl(at, timeIn(zone))
   const ahead = daysBetween(now, at, zone)
   if (ahead === 0) return time
-  if (ahead >= 1 && ahead <= 6) return `${DateTime.formatIntl(at, formats.weekday)} ${time}`
-  return DateTime.formatIntl(at, formats.monthDay)
+  if (ahead >= 1 && ahead <= 6) return `${DateTime.formatIntl(at, weekdayIn(zone))} ${time}`
+  return DateTime.formatIntl(at, monthDayIn(zone))
 }
 
 /** The day `at` fell on, in `zone`: `today`, `yesterday`, or `Sep 21`. */
 export const day = (at: DateTime.DateTime, now: DateTime.DateTime, zone: DateTime.TimeZone): string => {
   const back = daysBetween(at, now, zone)
-  return back === 0 ? "today" : back === 1 ? "yesterday" : DateTime.formatIntl(at, formatsIn(zone).monthDay)
+  return back === 0 ? "today" : back === 1 ? "yesterday" : DateTime.formatIntl(at, monthDayIn(zone))
 }
 
 /** When an account was last used, coarsely: `used just now`, `used 3m ago`, `used 2h ago`, `used 4d ago`. */
@@ -283,7 +289,7 @@ const daemonClock =
  * another zone, or write hours otherwise.
  */
 export const retimed = (message: string, at: DateTime.DateTime | undefined, zone: DateTime.TimeZone): string =>
-  at === undefined ? message : message.replace(daemonClock, DateTime.formatIntl(at, formatsIn(zone).time))
+  at === undefined ? message : message.replace(daemonClock, DateTime.formatIntl(at, timeIn(zone)))
 
 /** A notification's body: the notice's message, its time on the clock in `zone`, without the backticks around commands. */
 export const noticeBody = (notice: Notice, zone: DateTime.TimeZone): string =>

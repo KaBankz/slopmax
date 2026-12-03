@@ -4,7 +4,7 @@
 // served, and its last day of requests in half hours. Pure: the detail, the
 // names, `now` and the zone come in as arguments.
 import type { AccountDetail, HealthCell, PoolDetail, Span, Tone, Trend, WindowSpend } from "@slopmax/client"
-import { clock, compact, fixed, grouped, hourCycle, timeOfDay, until } from "@slopmax/client/format"
+import { clock, compact, fixed, formatIn, grouped, timeIn, timeOfDay, until, weekdayIn } from "@slopmax/client/format"
 import { DateTime } from "effect"
 import { spanTitle } from "./groups.ts"
 import { dollars } from "./words.ts"
@@ -53,28 +53,6 @@ export interface TrendView {
 
 const ms = (at: DateTime.DateTime): number => DateTime.toEpochMillis(at)
 
-// Intl formatters cost far more to build than to use, so each is kept by zone.
-const formats = new Map<string, Intl.DateTimeFormat>()
-
-const formatIn = (zone: DateTime.TimeZone, kind: "time" | "weekday" | "weekdayTime"): Intl.DateTimeFormat => {
-  const timeZone = DateTime.zoneToString(zone)
-  const key = `${kind} ${hourCycle()} ${timeZone}`
-  let format = formats.get(key)
-  if (format === undefined) {
-    const time = timeOfDay()
-    format = new Intl.DateTimeFormat(
-      "en-US",
-      kind === "time"
-        ? { timeZone, ...time }
-        : kind === "weekday"
-          ? { timeZone, weekday: "short" }
-          : { timeZone, weekday: "short", ...time },
-    )
-    formats.set(key, format)
-  }
-  return format
-}
-
 const at = (t: number): DateTime.Utc => DateTime.makeUnsafe(t)
 
 const hour = 3_600_000
@@ -104,10 +82,14 @@ const timeTicks = (from: number, to: number, zone: DateTime.TimeZone): ReadonlyA
 
 /** A tick's words: `18:00` (or `6:00 PM`) within a day, else the weekday, `Tue`. */
 export const tickLabel = (t: number, span: Span, zone: DateTime.TimeZone): string => {
-  return DateTime.formatIntl(at(t), formatIn(zone, span === "5h" ? "time" : "weekday"))
+  return DateTime.formatIntl(at(t), span === "5h" ? timeIn(zone) : weekdayIn(zone))
 }
 
-const when = (t: number, zone: DateTime.TimeZone): string => DateTime.formatIntl(at(t), formatIn(zone, "weekdayTime"))
+const when = (t: number, zone: DateTime.TimeZone): string =>
+  DateTime.formatIntl(
+    at(t),
+    formatIn(zone, "weekdayTime", () => ({ weekday: "short", ...timeOfDay() })),
+  )
 
 const figures = (
   trend: Trend,
@@ -383,7 +365,7 @@ export const health = (
 ): Health => {
   const cells = account.health.map((cell, i): HealthView => {
     const start = DateTime.add(since, { minutes: i * minutes })
-    const time = DateTime.formatIntl(start, formatIn(zone, "time"))
+    const time = DateTime.formatIntl(start, timeIn(zone))
     const words =
       cell.answered + cell.failed === 0
         ? "no requests"
