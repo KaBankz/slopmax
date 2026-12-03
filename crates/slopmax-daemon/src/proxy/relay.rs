@@ -210,8 +210,13 @@ where
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let this = &mut *self;
+        // hyper stops polling a body once it says it has ended, as one of a
+        // known length does with its last chunk: that chunk ends the record.
         if let Some(chunk) = this.held.pop_front() {
             this.sent(Instant::now());
+            if this.is_end_stream() {
+                this.end(End::Complete);
+            }
             return Poll::Ready(Some(Ok(Frame::data(chunk))));
         }
         if let Some(error) = this.broke.take() {
@@ -225,6 +230,9 @@ where
                 if let Some(chunk) = frame.data_ref() {
                     this.tap.feed(chunk);
                     this.sent(now);
+                }
+                if this.is_end_stream() {
+                    this.end(End::Complete);
                 }
                 return Poll::Ready(Some(Ok(frame)));
             }
@@ -255,7 +263,7 @@ where
     }
 
     fn is_end_stream(&self) -> bool {
-        self.held.is_empty() && self.inner.is_end_stream()
+        self.held.is_empty() && self.broke.is_none() && self.inner.is_end_stream()
     }
 
     fn size_hint(&self) -> SizeHint {

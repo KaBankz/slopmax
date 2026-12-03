@@ -33,5 +33,7 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 workspace = true
 
 [dev-dependencies]
+# Property tests of the invariants the code relies on (prop_invariants.rs).
+proptest.workspace = true
 # Paused time, for idle connections tested without waiting them out.
 tokio = { workspace = true, features = ["test-util"] }

@@ -30,17 +30,24 @@ pub fn uid(ends: &TcpEnds) -> Option<u32> {
 }
 
 /// The uid of the row in a `/proc/net/tcp` `table` whose own address is
-/// the peer's and whose remote address is the server's.
+/// the peer's and whose remote address is the server's, while that socket
+/// is open (`ESTABLISHED`). Once its owner closes it, the kernel lists it
+/// with uid 0, as if root's: a socket no process holds (finishing its
+/// close, or in time-wait) names no owner. A client that sends a request
+/// and hangs up at once must not pass for root.
 #[cfg(any(target_os = "linux", test))]
-fn find(table: &str, ends: &TcpEnds) -> Option<u32> {
+pub(crate) fn find(table: &str, ends: &TcpEnds) -> Option<u32> {
+    /// `TCP_ESTABLISHED` in the `st` column.
+    const ESTABLISHED: &str = "01";
     let peer = canonical(ends.peer);
     let local = canonical(ends.local);
     table.lines().skip(1).find_map(|row| {
         let mut fields = row.split_whitespace();
         let own = address(fields.nth(1)?)?;
         let remote = address(fields.next()?)?;
-        let uid = fields.nth(4)?.parse().ok()?;
-        (own == peer && remote == local).then_some(uid)
+        let state = fields.next()?;
+        let uid = fields.nth(3)?.parse().ok()?;
+        (own == peer && remote == local && state == ESTABLISHED).then_some(uid)
     })
 }
 

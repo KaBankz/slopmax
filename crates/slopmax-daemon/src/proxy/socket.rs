@@ -27,7 +27,7 @@ use crate::log;
 use crate::net::body;
 use crate::net::server::{Request, Response};
 use crate::net::ws::{self, Message, Reader, Writer};
-use crate::pool::{DEFAULT_BLOCK, DEFAULT_THROTTLE, Pick};
+use crate::pool::{DEFAULT_THROTTLE, Pick, spent_until};
 use crate::provider::ProviderId;
 use crate::provider::codex::{limits, wire};
 use crate::route;
@@ -602,7 +602,7 @@ async fn from_chatgpt(
                 // socket, which opens on another account.
                 match refusal {
                     Refusal::Exhausted { until, model } => {
-                        let until = until.unwrap_or(now + DEFAULT_BLOCK);
+                        let until = spent_until(until, now);
                         app.pool
                             .block(id, until, model.as_deref(), "usage limit reached");
                         log::info!("{id}: limited inside a websocket; closing it");

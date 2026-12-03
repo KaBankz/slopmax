@@ -1,0 +1,364 @@
+//! The invariants routing and the pool keep without checking, held to
+//! property tests: Claude serves Claude Code alone and nothing is
+//! translated into Anthropic's format, a subscription comes before the keys
+//! that back it, a pick never lands on an account that may not serve, an
+//! account found spent sits out, and counts upstreams report never stop
+//! `state.toml` from saving.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use http::{HeaderMap, HeaderValue, StatusCode};
+use proptest::prelude::*;
+
+use crate::account::{Account, Endpoint, Tokens};
+use crate::config::Strategy;
+use crate::pool::{DEFAULT_BLOCK, Pick, Pool, State, spent_until};
+use crate::provider::{Billing, ProviderId, Verdict};
+use crate::route::{self, Table};
+use crate::time::{SignedDuration, Timestamp};
+use crate::wire::translate::can_translate;
+use crate::wire::{Dialect, Usage};
+
+fn cases(default: u32) -> ProptestConfig {
+    ProptestConfig::with_cases(
+        std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(default),
+    )
+}
+
+fn account(provider: ProviderId, n: usize) -> Account {
+    Account::new(
+        provider,
+        Tokens {
+            access_token: format!("token-{n}"),
+            refresh_token: Some(format!("refresh-{n}")),
+            ..Tokens::default()
+        },
+    )
+}
+
+fn now() -> Timestamp {
+    "2026-12-03T12:00:00Z".parse().unwrap()
+}
+
+fn pick<'a>(provider: ProviderId, session: Option<&'a str>, model: Option<&'a str>) -> Pick<'a> {
+    Pick {
+        provider,
+        session,
+        affinity: None,
+        housekeeping: false,
+        model,
+        candidates: None,
+        exclude: &[],
+    }
+}
+
+/// xAI says a SuperGrok account is spent with `Retry-After: 0` (or an HTTP
+/// date this machine's clock has passed): the verdict's reset is now, and a
+/// block until now blocked nothing, so every request went to the spent
+/// account first. It sits out for the default block instead.
+#[test]
+fn an_account_spent_with_a_reset_already_past_sits_out() {
+    let now = now();
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", HeaderValue::from_static("0"));
+    let verdict =
+        ProviderId::Grok
+            .get()
+            .verdict(StatusCode::PAYMENT_REQUIRED, &headers, b"{}", None, now);
+    let Verdict::Exhausted { until, .. } = verdict else {
+        panic!("spent: {verdict:?}");
+    };
+    assert_eq!(until, Some(now), "the reset xAI gave is now");
+    let grok = account(ProviderId::Grok, 0);
+    let pool = Pool::new(
+        Strategy::FillFirst,
+        SignedDuration::from_mins(60),
+        State::default(),
+    );
+    pool.sync(vec![grok.clone()]);
+    pool.block(
+        &grok.id,
+        spent_until(until, now),
+        None,
+        "usage limit reached",
+    );
+    assert!(pool.pick(&pick(ProviderId::Grok, None, None), now).is_err());
+    assert!(pool.state(&grok.id).is_blocked(now));
+}
+
+/// An upstream that reports a count past what TOML holds (any compatible
+/// server may) used to make every later save of `state.toml` fail, so a
+/// restart lost every session and block.
+#[test]
+fn any_usage_upstreams_report_still_saves() {
+    let codex = account(ProviderId::Codex, 0);
+    let pool = Pool::new(
+        Strategy::FillFirst,
+        SignedDuration::from_mins(60),
+        State::default(),
+    );
+    pool.sync(vec![codex.clone()]);
+    let huge = Usage {
+        requests: 1,
+        input_tokens: u64::MAX,
+        output_tokens: 9_300_000_000_000_000_000,
+        cache_read_tokens: i64::MAX as u64,
+        cache_write_tokens: 1,
+    };
+    pool.add_usage(&codex.id, &huge);
+    pool.add_usage(&codex.id, &huge);
+    let (state, _) = pool.snapshot(now());
+    let text = toml_edit::ser::to_string_pretty(&state).expect("state.toml is written");
+    let read: State = toml_edit::de::from_str(&text).unwrap();
+    assert_eq!(read.accounts[&codex.id].usage.input_tokens, Usage::MAX);
+    assert_eq!(read.accounts[&codex.id].usage.requests, 2);
+}
+
+/// A month file's readers skip a line they cannot read ("a partial
+/// write"). One that a crash or a full disk cut inside a character is not
+/// UTF-8, and it used to end the reading there: every request after it in
+/// the month was gone from usage, history and the pools' forecasts.
+#[test]
+fn a_line_cut_inside_a_character_hides_no_other() {
+    use crate::ledger;
+    let dir = std::env::temp_dir().join(format!("slopmax-ledger-{}", crate::ids::token()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |at: &str, model: &str| {
+        format!(
+            r#"{{"at":"{at}","account":"claude-1","provider":"claude","status":200,"ms":5,"model":"{model}"}}"#
+        )
+    };
+    let torn = line("2026-10-02T00:00:01Z", "é");
+    let cut = torn.find('é').unwrap() + 1;
+    let mut text = format!("{}\n", line("2026-10-02T00:00:00Z", "a")).into_bytes();
+    text.extend_from_slice(&torn.as_bytes()[..cut]);
+    text.push(b'\n');
+    text.extend_from_slice(format!("{}\n", line("2026-10-02T00:00:02Z", "b")).as_bytes());
+    let path = dir.join("2026-10.jsonl");
+    std::fs::write(&path, &text).unwrap();
+    let since = Timestamp::UNIX_EPOCH;
+    let lengths = [(path, text.len() as u64)];
+    let models = |entries: Vec<ledger::Entry>| -> Vec<String> {
+        entries.into_iter().filter_map(|e| e.model).collect()
+    };
+    assert_eq!(models(ledger::read(&dir, since)), ["a", "b"]);
+    assert_eq!(models(ledger::read_upto(&dir, since, &lengths)), ["a", "b"]);
+    let mut between = Vec::new();
+    let from = "2026-10-01T00:00:00Z".parse().unwrap();
+    ledger::between(&dir, from, now(), &lengths, |e| between.push(e));
+    assert_eq!(models(between), ["a", "b"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+proptest! {
+    #![proptest_config(cases(256))]
+
+    /// Whatever the provider gave, an account found spent sits out past
+    /// now (short of the end of time, where nothing is later).
+    #[test]
+    fn a_spent_account_always_sits_out(until in proptest::option::of(any::<i64>()), now in any::<i64>()) {
+        let now = Timestamp::from_millisecond(now / 1_000_000).unwrap();
+        let until = until.and_then(|ms| Timestamp::from_millisecond(ms / 1_000_000));
+        let out = spent_until(until, now);
+        if now < Timestamp::MAX - DEFAULT_BLOCK {
+            prop_assert!(out > now);
+        }
+        if let Some(until) = until.filter(|u| *u > now) {
+            prop_assert_eq!(out, until);
+        }
+    }
+
+    /// Over any accounts, models (selectors, aliases and fallbacks among
+    /// them), formats and clients, a plan:
+    /// - offers an `agent_only` provider (Claude, SuperGrok) to its own
+    ///   agent alone;
+    /// - offers only accounts of the step's provider that speak the
+    ///   client's format or one it translates into, never Anthropic's
+    ///   for another client;
+    /// - puts a subscription before the keys that back it;
+    /// - never has an empty step.
+    #[test]
+    fn plans_keep_policy_format_and_order(
+        accounts in prop::collection::vec(
+            (prop::sample::select(ProviderId::ALL.to_vec()),
+             prop::sample::select(vec![None, Some("work"), Some("me@x.com"), Some("openai")]),
+             prop::sample::select(vec![None, Some("me@x.com")]),
+             prop::sample::select(vec![Dialect::Messages, Dialect::Responses, Dialect::Chat]),
+             prop::sample::select(vec![vec![], vec!["*"], vec!["gpt-*"], vec!["claude-*", "qwen/*"]])),
+            0..7,
+        ),
+        model in prop::sample::select(vec![
+            "claude-opus-5-5", "claude-fable-5", "gpt-6-sol", "grok-5", "qwen/qwen3",
+            "work/gpt-6-sol", "me@x.com/claude-opus-5-5", "openai/gpt-6-sol",
+            "claude/x", "anthropic/claude-opus-5-5", "gemini-3", "alias", "",
+        ]),
+        dialect in prop::sample::select(vec![Dialect::Messages, Dialect::Responses, Dialect::Chat]),
+        agent in prop::sample::select(vec![None, Some("claude"), Some("codex"), Some("grok")]),
+        alias in prop::sample::select(vec!["claude-opus-5-5", "gpt-6-sol", "grok-5", "work/x"]),
+        fallback in proptest::option::of(prop::sample::select(vec!["claude-opus-5-5", "gpt-6-sol", "qwen/qwen3"])),
+        paid_overflow in any::<bool>(),
+    ) {
+        let accounts: Vec<Arc<Account>> = accounts
+            .into_iter()
+            .enumerate()
+            .map(|(n, (provider, label, email, endpoint_dialect, models))| {
+                let mut account = account(provider, n);
+                account.label = label.map(str::to_owned);
+                account.email = email.map(str::to_owned);
+                if provider == ProviderId::Compat {
+                    account.endpoint = Some(Endpoint {
+                        base_url: format!("http://compat-{n}/v1"),
+                        dialect: endpoint_dialect,
+                        models: models.iter().map(|m| m.to_string()).collect(),
+                    });
+                }
+                Arc::new(account)
+            })
+            .collect();
+        let aliases = BTreeMap::from([("alias".to_owned(), alias.to_owned())]);
+        let fallbacks: BTreeMap<String, Vec<String>> = fallback
+            .map(|f| (model.to_owned(), vec![f.to_owned()]))
+            .into_iter()
+            .collect();
+        let table = Table { accounts: &accounts, aliases: &aliases, fallbacks: &fallbacks, paid_overflow };
+        let default = match dialect {
+            Dialect::Messages => Some(ProviderId::Claude),
+            Dialect::Responses => Some(ProviderId::Codex),
+            Dialect::Chat => None,
+        };
+        let request = route::Request { model, dialect, agent, default };
+        let Ok(steps) = route::plan(&table, &request) else {
+            return Ok(());
+        };
+        let selected = [Some(model), (model == "alias").then_some(alias), fallback]
+            .into_iter()
+            .flatten()
+            .any(|m| m.contains('/'));
+        prop_assert!(!steps.is_empty());
+        for (i, step) in steps.iter().enumerate() {
+            let spec = step.provider.spec();
+            prop_assert!(
+                spec.agent_only.is_none_or(|only| agent == Some(only)),
+                "{:?} offered to {:?}", step.provider, agent
+            );
+            prop_assert!(!step.accounts.is_empty());
+            for id in &step.accounts {
+                let account = accounts.iter().find(|a| a.id == *id).unwrap();
+                prop_assert_eq!(account.provider, step.provider);
+                let speaks = step.provider.get().dialects(account);
+                prop_assert!(
+                    speaks.iter().any(|d| *d == dialect || can_translate(dialect, *d)),
+                    "{} speaks {:?}, the client {:?}", id, speaks, dialect
+                );
+            }
+            // A key that backs a subscription never comes before it, but
+            // where a selector (`openai/gpt-6-sol`) asked for the key.
+            for later in &steps[i + 1..] {
+                if let Billing::Metered { backs: Some(sub) } = spec.billing
+                    && !selected
+                {
+                    prop_assert!(
+                        !(later.provider == sub && later.model == step.model),
+                        "{:?} before the {:?} it backs", step.provider, sub
+                    );
+                }
+            }
+        }
+    }
+
+    /// Whatever the accounts' standing (disabled, signed out, blocked,
+    /// throttled, blocked for the model, already tried, not among the
+    /// candidates, pinned, bound to the session) and the strategy, a pick
+    /// lands on an account that may serve now, and finds one whenever
+    /// there is one.
+    #[test]
+    fn a_pick_lands_on_an_account_that_may_serve(
+        standings in prop::collection::vec(
+            (any::<bool>(), any::<bool>(), 0u8..5, 0i32..3, any::<bool>(), any::<bool>()),
+            1..6,
+        ),
+        strategy in prop::sample::select(Strategy::ALL.to_vec()),
+        pinned in any::<prop::sample::Index>(),
+        session in proptest::option::of("[ab]"),
+        affinity in proptest::option::of(any::<bool>()),
+        model in proptest::option::of(prop::sample::select(vec!["gpt-6-sol", "GPT-6-SOL", "gpt-6-terra"])),
+    ) {
+        let now = now();
+        let pool = Pool::new(strategy, SignedDuration::from_mins(60), State::default());
+        let accounts: Vec<Account> = standings
+            .iter()
+            .enumerate()
+            .map(|(n, (disabled, signed_out, _, priority, _, _))| {
+                let mut account = account(ProviderId::Codex, n);
+                account.disabled = *disabled;
+                account.auth_error = signed_out.then(|| "signed out".to_owned());
+                account.priority = *priority;
+                account
+            })
+            .collect();
+        // Another provider's account, never to be picked for Codex.
+        let mut all = accounts.clone();
+        all.push(account(ProviderId::Grok, 99));
+        pool.sync(all);
+        pool.pin(ProviderId::Codex, &accounts[pinned.index(accounts.len())].id);
+        // The session's account, before anything happened to it.
+        if session.is_some() {
+            let first = pool.pick(&pick(ProviderId::Codex, session.as_deref(), model), now);
+            prop_assume!(first.is_ok() || accounts.iter().all(|a| a.disabled || a.auth_error.is_some()));
+        }
+        let soon = now + SignedDuration::from_mins(10);
+        let past = now - SignedDuration::from_mins(10);
+        for (account, (_, _, hold, _, _, _)) in accounts.iter().zip(&standings) {
+            match hold {
+                1 => pool.block(&account.id, soon, None, "spent"),
+                2 => pool.throttle(&account.id, soon),
+                3 => pool.block(&account.id, soon, Some("gpt-6-sol"), "model spent"),
+                4 => pool.block(&account.id, past, None, "spent long ago"),
+                _ => {}
+            }
+        }
+        let exclude: Vec<Arc<Account>> = accounts
+            .iter()
+            .zip(&standings)
+            .filter(|(_, s)| s.4)
+            .map(|(a, _)| Arc::new(a.clone()))
+            .collect();
+        let candidates: Vec<&str> = accounts
+            .iter()
+            .zip(&standings)
+            .filter(|(_, s)| !s.5)
+            .map(|(a, _)| a.id.as_str())
+            .collect();
+        let request = Pick {
+            affinity,
+            candidates: Some(&candidates),
+            exclude: &exclude,
+            ..pick(ProviderId::Codex, session.as_deref(), model)
+        };
+        let may_serve = |a: &Account, s: &(bool, bool, u8, i32, bool, bool)| {
+            let blocked = match s.2 {
+                1 | 2 => true,
+                3 => model.is_some_and(|m| m.eq_ignore_ascii_case("gpt-6-sol")),
+                _ => false,
+            };
+            !a.disabled && a.auth_error.is_none() && !blocked && !s.4 && !s.5
+        };
+        let servable: Vec<&str> = accounts
+            .iter()
+            .zip(&standings)
+            .filter(|(a, s)| may_serve(a, s))
+            .map(|(a, _)| a.id.as_str())
+            .collect();
+        match pool.pick(&request, now) {
+            Ok(choice) => prop_assert!(
+                servable.contains(&choice.account.id.as_str()),
+                "picked {} of {:?}", choice.account.id, servable
+            ),
+            Err(_) => prop_assert!(servable.is_empty(), "none picked of {:?}", servable),
+        }
+    }
+}

@@ -28,6 +28,8 @@ pub mod pool;
 pub mod pricing;
 #[cfg(test)]
 mod prop_regressions;
+#[cfg(test)]
+mod prop_invariants;
 pub mod provider;
 pub mod quota;
 pub mod report;

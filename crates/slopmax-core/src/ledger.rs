@@ -76,7 +76,10 @@ pub enum End {
 impl Entry {
     /// Every token the request moved: input, output, and both kinds of cache.
     pub fn tokens(&self) -> u64 {
-        self.input + self.output + self.cache_read + self.cache_write
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
     }
 
     /// Whether it ended in an error instead of an answer.
@@ -316,13 +319,19 @@ pub fn lines_upto(
         let Ok(file) = fs::File::open(path) else {
             continue;
         };
-        for line in BufReader::new(file.take(*len))
-            .lines()
-            .map_while(Result::ok)
-        {
+        for line in text_lines(BufReader::new(file.take(*len))) {
             each(&line);
         }
     }
+}
+
+/// A file's lines as text, but for any that is not UTF-8 (a write a crash
+/// cut inside a character), which is skipped rather than ending the file.
+fn text_lines(reader: impl BufRead) -> impl Iterator<Item = String> {
+    reader
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| String::from_utf8(line).ok())
 }
 
 /// Every entry at or after `since`, oldest first. Unreadable lines (a
@@ -343,7 +352,7 @@ pub fn read(dir: &Path, since: Timestamp) -> Vec<Entry> {
         let Ok(file) = fs::File::open(&path) else {
             continue;
         };
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
+        for line in text_lines(BufReader::new(file)) {
             if floor.before(&line) {
                 continue;
             }
@@ -398,10 +407,10 @@ pub fn between(
         if reader.seek(SeekFrom::Start(pos)).is_err() {
             continue;
         }
-        let mut line = String::new();
+        let mut bytes = Vec::new();
         loop {
-            line.clear();
-            match reader.read_line(&mut line) {
+            bytes.clear();
+            match reader.read_until(b'\n', &mut bytes) {
                 Ok(0) | Err(_) => break,
                 Ok(read) => pos += read as u64,
             }
@@ -409,7 +418,11 @@ pub fn between(
             if pos > *len {
                 break;
             }
-            if floor.before(&line) {
+            // A line a crash cut inside a character is skipped.
+            let Ok(line) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            if floor.before(line) {
                 continue;
             }
             let Ok(entry) = serde_json::from_slice::<Entry>(line.as_bytes()) else {

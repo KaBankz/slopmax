@@ -9,6 +9,18 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 - The usage by machine the dashboard and the terminal UI show (and `/slopmax/api/usage` for today, 7 days and 30 days) is counted from the history slopmax keeps in memory instead of read from the ledger each time: with a year of history at 4,000 requests a day, 30 days take 0.8 ms instead of 115 ms and 7 days 0.4 ms instead of 36. Costs can differ from before in the 15th digit, from adding in another order. `--range all` still reads the ledger.
 - A Claude conversation that moves to another account drops the advisor results the old account made in one pass over the request instead of one per result: 0.8 ms instead of 29 for a 4.5 MB conversation with 400 of them, time every other stream used to wait out.
 
+### Fixed
+
+- A request to the tailnet's private path from another local user is no longer taken for Tailscale's when it closes its connection right after sending. Linux lists a closed socket as root's, and slopmax read that as tailscaled's, so it believed the tailnet identity the request claimed. Only an open connection's owner counts now.
+- An account its provider calls spent with a reset already past (`Retry-After: 0`, or a date this machine's clock has passed) sits out for the default five minutes. It was blocked until a moment already gone, so every request tried the spent account first, and a Codex WebSocket reconnected to it.
+- An agent served in translation by a Chat endpoint that sends each tool call whole and without an index, as Gemini's does, gets each call on its own. The calls were merged into one, with both names run together and both argument objects back to back.
+- An answer of known length (one not streamed, a token count) is recorded as complete. It was recorded as abandoned by the agent, or as cut short and failed when slopmax was stopping.
+- A line of the usage ledger cut inside a character (by a crash or a full disk) is skipped like any other unreadable line. Reading stopped there, so every request after it that month was missing from usage, the history and the pools' forecasts.
+- A token count past what TOML holds, which a compatible server may report, no longer stops `state.toml` from saving until a restart, losing every session and block. Counts stop at the largest TOML can write.
+- Where the clocks change at midnight (Chile, Paraguay, Cuba, the Azores), "today" in usage and the history starts at that day's first moment, not an hour into the day before, or an hour late where its first hour comes twice.
+- A WebSocket close reason too long for its frame is cut between characters, so the frame stays valid UTF-8.
+- Counts just under a thousand of a unit read `1.0M`, not `1000.0k`, and a timestamp with seconds past 60 is refused rather than read as 59.
+
 ## [0.26.1] - 2026-12-01
 
 ### Fixed

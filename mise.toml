@@ -33,6 +33,16 @@ run = [
 # Windows has no TZ database for the daylight saving check.
 run_windows = "cargo test --locked --no-fail-fast"
 
+[tasks.kani]
+description = "Prove the Kani harnesses (kani_proofs.rs): date, frame and token arithmetic"
+# Bounded model checking, minutes rather than seconds, so not part of
+# `test`. Needs Kani: `cargo install --locked kani-verifier && cargo kani setup`.
+run = [
+  "cargo kani -p slopmax-common",
+  "cargo kani -p slopmax-net",
+  "cargo kani -p slopmax-wire",
+]
+
 [tasks.web]
 description = "Check the web UI and @slopmax/client: format, types, lint, tests, and the contract fixtures"
 dir = "web"

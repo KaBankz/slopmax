@@ -16,4 +16,11 @@ mise run install-script  # lint install.sh and install the latest release with i
 mise run demo      # a throwaway slopmax with fake accounts, for working on the dashboard
 ```
 
-`crates/slopmax-daemon/tests/proxy.rs` runs the proxy end to end against mock providers. [ARCHITECTURE.md](../ARCHITECTURE.md) maps the code, walks through adding a provider, an agent, or an API format, and lists the current numbers.
+`crates/slopmax-daemon/tests/proxy.rs` runs the proxy end to end against mock providers.
+
+The invariants the code relies on without checking at run time are held to tests in each crate's `prop_invariants.rs`: property tests with adversarial input (chunk boundaries anywhere, escaped and duplicate keys, any header spelling, any instant, any offset change), and exhaustive checks where the domain is small (every format pair, every short JSON-like text, every hourly clock change). `mise run test` runs them; `PROPTEST_CASES=10000` runs more cases. The arithmetic beneath them (dates, WebSocket frames, token counts) is proved for every input within stated bounds by [Kani](https://model-checking.github.io/kani/) harnesses in `kani_proofs.rs`, built only under `cargo kani`:
+
+```sh
+cargo install --locked kani-verifier && cargo kani setup   # once
+mise run kani      # every proof harness, in slopmax-common, slopmax-net and slopmax-wire
+``` [ARCHITECTURE.md](../ARCHITECTURE.md) maps the code, walks through adding a provider, an agent, or an API format, and lists the current numbers.
