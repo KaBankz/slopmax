@@ -232,13 +232,6 @@ impl Limits {
             long,
         }
     }
-
-    /// The soonest moment some spare capacity on this account expires, if
-    /// any is known to.
-    pub fn expiring_at(&self, now: Timestamp) -> Option<Timestamp> {
-        let urgency = self.urgency(now);
-        urgency.week_ending.or(urgency.short).or(urgency.long)
-    }
 }
 
 /// How close a long window's reset must be for its spare quota to come
@@ -683,16 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn expiring_at_prefers_started_windows_with_headroom() {
-        let three_days = 1000 + 3 * 86_400;
-        let limits = Limits {
-            windows: vec![
-                Window::new("5h", 40.0, Some(ts(2000))),
-                Window::new("7d", 60.0, Some(ts(three_days))),
-            ],
-            ..Limits::default()
-        };
-        assert_eq!(limits.expiring_at(ts(1000)), Some(ts(2000)));
+    fn urgency_orders_started_windows_with_headroom() {
         // A week with room left that ends within the day comes first.
         let ending = Limits {
             windows: vec![
@@ -701,7 +685,7 @@ mod tests {
             ],
             ..Limits::default()
         };
-        assert_eq!(ending.expiring_at(ts(1000)), Some(ts(9000)));
+        assert_eq!(ending.urgency(ts(1000)).week_ending, Some(ts(9000)));
         assert_eq!(ending.urgency(ts(1000)).short, Some(ts(2000)));
         // With too little room left, a week ending is nothing to save.
         let spent = Limits {
@@ -712,11 +696,6 @@ mod tests {
             ..Limits::default()
         };
         assert_eq!(spent.urgency(ts(1000)).week_ending, None);
-        assert_eq!(spent.expiring_at(ts(1000)), Some(ts(2000)));
-        let idle = Limits {
-            windows: vec![Window::new("5h", 0.0, None)],
-            ..Limits::default()
-        };
-        assert_eq!(idle.expiring_at(ts(1000)), None);
+        assert_eq!(spent.urgency(ts(1000)).short, Some(ts(2000)));
     }
 }
