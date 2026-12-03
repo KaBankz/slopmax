@@ -402,12 +402,17 @@ proptest! {
 
     /// 2536fb7: a full window with no reset time blocked an account for as
     /// long as the stale reading stood. Once a reading is five minutes old,
-    /// only a full window with a reset still ahead keeps the account out.
+    /// only a full window with a reset still ahead keeps the account out,
+    /// and one no further than any window lasts past the reading (a reset
+    /// further off is read as none).
     #[test]
     fn stale_full_windows_never_park_an_account(windows in reading(), age in 300i64..30 * 86_400) {
         let now = ts(NOW);
         let limits = limits_of(&windows, NOW - age);
-        let reopens = limits.windows.iter().any(|w| w.is_full(now) && w.upcoming_reset(now).is_some());
+        let believable = |at: Timestamp| at <= ts(NOW - age) + limits::LONGEST_RESET;
+        let reopens = limits.windows.iter().any(|w| {
+            w.is_full(now) && w.upcoming_reset(now).is_some_and(believable)
+        });
         prop_assert_eq!(limits.is_exhausted(now), reopens, "{:?}", limits);
     }
 

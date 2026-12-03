@@ -131,6 +131,111 @@ fn a_spent_account_returns_however_far_off_its_reset() {
     assert!(pool.pick(&codex_pick, later).is_ok());
 }
 
+fn full_codex_window(reset: &str, at: Timestamp) -> crate::limits::Limits {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-codex-primary-used-percent",
+        HeaderValue::from_static("100"),
+    );
+    headers.insert(
+        "x-codex-primary-window-minutes",
+        HeaderValue::from_static("10080"),
+    );
+    headers.insert(
+        "x-codex-primary-reset-at",
+        HeaderValue::from_str(reset).unwrap(),
+    );
+    ProviderId::Codex
+        .get()
+        .limits(&headers, at)
+        .expect("a reading")
+}
+
+/// A full window whose reset, as Codex's headers give it, lies centuries
+/// off kept the account out until then. It is read as a full window with
+/// no reset: out while the reading is fresh, as the provider says, and
+/// back once it is not; given again, it stays out, recording no reset.
+#[test]
+fn a_full_window_reset_centuries_off_blocks_only_while_fresh() {
+    let now = now();
+    let codex = account(ProviderId::Codex, 0);
+    let pool = Pool::new(
+        Strategy::FillFirst,
+        SignedDuration::from_mins(60),
+        State::default(),
+    );
+    pool.sync(vec![codex.clone()]);
+    let codex_pick = pick(ProviderId::Codex, None, None);
+    pool.observe(&codex.id, full_codex_window("9000000000", now), now);
+    assert!(
+        pool.pick(&codex_pick, now + SignedDuration::from_mins(1))
+            .is_err()
+    );
+    let again = now + SignedDuration::from_mins(4);
+    pool.observe(&codex.id, full_codex_window("9000000000", again), again);
+    assert!(
+        pool.pick(&codex_pick, now + SignedDuration::from_mins(6))
+            .is_err()
+    );
+    assert!(
+        pool.take_lapses(now + SignedDuration::from_mins(6))
+            .is_empty()
+    );
+    assert!(
+        pool.pick(&codex_pick, now + SignedDuration::from_mins(10))
+            .is_ok()
+    );
+    // A believable reset blocks until it, as ever.
+    let week = Timestamp::from_second(now.as_second() + 7 * 86_400).unwrap();
+    let other = account(ProviderId::Codex, 1);
+    pool.sync(vec![other.clone()]);
+    pool.observe(
+        &other.id,
+        full_codex_window(&week.as_second().to_string(), now),
+        now,
+    );
+    assert!(
+        pool.pick(&codex_pick, now + SignedDuration::from_hours(24))
+            .is_err()
+    );
+}
+
+/// Codex's usage polls are partial readings, which keep the windows they
+/// leave out: one with a reset centuries off was kept, and with it the
+/// account's block. A reading that leaves it out drops it.
+#[test]
+fn a_reading_that_leaves_out_a_far_off_window_drops_it() {
+    let now = now();
+    let codex = account(ProviderId::Codex, 0);
+    let pool = Pool::new(
+        Strategy::FillFirst,
+        SignedDuration::from_mins(60),
+        State::default(),
+    );
+    pool.sync(vec![codex.clone()]);
+    pool.observe(&codex.id, full_codex_window("9000000000", now), now);
+    let mut partial = HeaderMap::new();
+    partial.insert(
+        "x-codex-secondary-used-percent",
+        HeaderValue::from_static("10"),
+    );
+    partial.insert(
+        "x-codex-secondary-window-minutes",
+        HeaderValue::from_static("300"),
+    );
+    let seen = now + SignedDuration::from_mins(1);
+    let partial = ProviderId::Codex
+        .get()
+        .limits(&partial, seen)
+        .expect("a reading");
+    pool.observe(&codex.id, partial, seen);
+    assert_eq!(pool.state(&codex.id).limits.windows.len(), 1);
+    assert!(
+        pool.pick(&pick(ProviderId::Codex, None, None), seen)
+            .is_ok()
+    );
+}
+
 /// A `state.toml` written before refusals' resets were capped may hold a
 /// block centuries off: capped as it is read.
 #[test]

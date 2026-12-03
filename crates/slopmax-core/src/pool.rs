@@ -36,11 +36,9 @@ use crate::wire::Usage;
 pub const DEFAULT_BLOCK: SignedDuration = SignedDuration::from_mins(5);
 
 /// The longest an account its provider called spent sits out on the
-/// provider's word: a little past the longest window any provider has
-/// (SuperGrok's month). A reset further out is a bad value, and would
-/// keep the account out of the pool for years. (A full window's reset
-/// needs no cap: the usage polled every few minutes replaces it.)
-pub const LONGEST_BLOCK: SignedDuration = SignedDuration::from_hours(31 * 24);
+/// provider's word ([`crate::limits::LONGEST_RESET`]). A reset further out
+/// is a bad value, and would keep the account out of the pool for years.
+pub const LONGEST_BLOCK: SignedDuration = crate::limits::LONGEST_RESET;
 
 /// Until when an account its provider called spent sits out: the reset the
 /// provider gave while it is still ahead, at most [`LONGEST_BLOCK`] away,
