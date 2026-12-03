@@ -638,7 +638,7 @@ async fn forward(ends: &mut Ends, message: &Message) -> Next {
 }
 
 /// A failure event that is the account's rather than the request's.
-fn refusal(event: &Value, now: Timestamp) -> Option<Refusal> {
+pub(super) fn refusal(event: &Value, now: Timestamp) -> Option<Refusal> {
     use crate::wire::responses::{spent, throttled};
     let error = crate::limits::event_error(event)?;
     let codes = || {

@@ -32,6 +32,8 @@ terminal-trx = "=0.2.6"
 
 [dev-dependencies]
 insta = "=1.49.0"
+# Generated inputs, for the properties every fixed bug is held to.
+proptest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

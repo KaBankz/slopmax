@@ -16,6 +16,9 @@ pub mod responses;
 pub mod sse;
 pub mod translate;
 
+#[cfg(test)]
+mod prop_regressions;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

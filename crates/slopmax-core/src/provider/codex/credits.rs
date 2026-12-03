@@ -36,7 +36,7 @@ struct Listed {
 const CODEX_RESETS: &str = "codex_rate_limits";
 
 #[derive(Debug, Deserialize)]
-struct CreditList {
+pub(crate) struct CreditList {
     #[serde(default)]
     credits: Vec<Listed>,
 }
@@ -91,7 +91,7 @@ async fn list(http: &Client, account: &Account) -> Result<Vec<Credit>> {
 }
 
 /// Unspent credits that reset Codex's windows, soonest-expiring first.
-fn available(list: CreditList) -> Vec<Credit> {
+pub(crate) fn available(list: CreditList) -> Vec<Credit> {
     let mut credits: Vec<Credit> = list
         .credits
         .into_iter()
