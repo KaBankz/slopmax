@@ -111,6 +111,39 @@ fn whole_calls_without_an_index_stay_apart() {
     assert_eq!(calls, [("a", "read", "{}"), ("b", "write", "{}")]);
 }
 
+/// A fragment that carries an id but no name continues the call gathering
+/// at its index, so a server that stamps a fresh id on every argument delta
+/// still gives one call, not one per fragment.
+#[test]
+fn argument_deltas_with_their_own_ids_stay_one_call() {
+    let mut events = Events::new(HashSet::new());
+    let mut out = Vec::new();
+    let chunks = [
+        json!({"index": 0, "id": "a", "type": "function", "function": {"name": "read", "arguments": ""}}),
+        json!({"index": 0, "id": "a2", "function": {"arguments": "{\"path\":"}}),
+        json!({"index": 0, "id": "a3", "function": {"arguments": "\"x\"}"}}),
+    ];
+    for call in chunks {
+        events.feed(
+            &json!({"choices": [{"delta": {"tool_calls": [call]}}]}),
+            &mut out,
+        );
+    }
+    events.feed(
+        &json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+        &mut out,
+    );
+    events.finish(&mut out);
+    let calls: Vec<_> = out
+        .iter()
+        .filter_map(|e| match e {
+            Event::Call(call) => Some((call.name.as_str(), call.input.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, [("read", "{\"path\":\"x\"}")]);
+}
+
 /// Tool calls with distinct ids, names, and argument texts.
 fn calls() -> impl Strategy<Value = Vec<Call>> {
     prop::collection::vec(("[a-z_]{1,8}", "\\PC{0,24}"), 1..5).prop_map(|calls| {

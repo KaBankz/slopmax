@@ -104,14 +104,19 @@ impl Events {
                 .and_then(Value::as_u64)
                 .unwrap_or(position as u64);
             let id = call.get("id").and_then(Value::as_str);
-            // Another id where a call is already gathering is another call:
-            // servers that send each call whole and without an index
-            // (Gemini's among them) put every one at position 0.
+            let name = call.pointer("/function/name").and_then(Value::as_str);
+            // Another id and a name where a call is already gathering is
+            // another call: servers that send each call whole and without
+            // an index (Gemini's among them) put every one at position 0.
+            // A fragment without a name continues the call, whatever id it
+            // carries.
+            let starts = name.is_some_and(|name| !name.is_empty());
             let key = match self.calls.range((index, 0)..=(index, u32::MAX)).next_back() {
                 Some((&(_, turn), held))
-                    if id.is_some_and(|id| {
-                        !id.is_empty() && !held.id.is_empty() && id != held.id
-                    }) =>
+                    if starts
+                        && id.is_some_and(|id| {
+                            !id.is_empty() && !held.id.is_empty() && id != held.id
+                        }) =>
                 {
                     (index, turn.saturating_add(1))
                 }
@@ -122,7 +127,7 @@ impl Events {
             if let Some(id) = id {
                 partial.id = id.to_owned();
             }
-            if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
+            if let Some(name) = name {
                 partial.name.push_str(name);
             }
             if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str) {
