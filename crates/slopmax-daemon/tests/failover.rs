@@ -50,6 +50,21 @@ where
     format!("http://{addr}")
 }
 
+/// A body that never sends a byte nor ends.
+struct Silent;
+
+impl hyper::body::Body for Silent {
+    type Data = Bytes;
+    type Error = body::BoxError;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, body::BoxError>>> {
+        std::task::Poll::Pending
+    }
+}
+
 fn reply(status: u16, content_type: &str, body: impl Into<Bytes>) -> Response {
     let mut response = Response::new(body::full(body));
     *response.status_mut() = StatusCode::from_u16(status).unwrap();
@@ -126,6 +141,15 @@ async fn mock(log: Log, request: Request) -> Response {
         (Method::GET, "/api/oauth/profile", _) => reply(200, json, "{}"),
         (Method::POST, "/v1/messages", "Bearer tok-ok" | "Bearer tok-renewed") => {
             reply(200, sse, CLAUDE_STREAM)
+        }
+        // A 429 whose body never comes: the headers, then silence.
+        (Method::POST, "/v1/messages", "Bearer tok-stalled") => {
+            let mut response = Response::new(body::boxed(Silent));
+            *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+            response
+                .headers_mut()
+                .insert("content-type", json.parse().unwrap());
+            response
         }
         // Briefly held back: a 429 that names no spent window.
         (Method::POST, "/v1/messages", "Bearer tok-busy") => reply(
@@ -461,6 +485,30 @@ async fn a_throttled_account_is_set_aside_briefly_not_blocked() {
     let busy = h.app.pool.state(&h.ids[0]);
     assert!(busy.throttled_until.is_some_and(|until| until > now));
     assert!(!busy.is_blocked(now));
+}
+
+/// An upstream that sends an error's headers and then nothing held the
+/// request until the connection closed: its body was read with no deadline,
+/// so the next account was never tried.
+#[tokio::test]
+async fn an_error_whose_body_never_comes_fails_over() {
+    let h = harness(
+        |_| {
+            vec![
+                oauth(ProviderId::Claude, "a", "tok-stalled", "refresh-a", 1000),
+                oauth(ProviderId::Claude, "b", "tok-ok", "refresh-b", 1001),
+            ]
+        },
+        false,
+    )
+    .await;
+    let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(30), claude_code(&h))
+        .await
+        .expect("the request moved on to the next account");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seen = h.log.lock().unwrap().clone();
+    let tried: Vec<_> = seen.iter().map(|s| s.authorization.as_str()).collect();
+    assert_eq!(tried, ["Bearer tok-stalled", "Bearer tok-ok"]);
 }
 
 #[tokio::test]

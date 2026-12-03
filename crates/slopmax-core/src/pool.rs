@@ -35,13 +35,21 @@ use crate::wire::Usage;
 /// How long to sit out an account after a quota refusal without a reset time.
 pub const DEFAULT_BLOCK: SignedDuration = SignedDuration::from_mins(5);
 
+/// The longest an account its provider called spent sits out on the
+/// provider's word: a little past the longest window any provider has
+/// (SuperGrok's month). A reset further out is a bad value, and would
+/// keep the account out of the pool for years.
+pub const LONGEST_BLOCK: SignedDuration = SignedDuration::from_hours(31 * 24);
+
 /// Until when an account its provider called spent sits out: the reset the
-/// provider gave while it is still ahead, else [`DEFAULT_BLOCK`]. A reset
-/// already past (`Retry-After: 0`, a date behind this machine's clock)
-/// would block nothing, and every request would try the spent account
-/// first.
+/// provider gave while it is still ahead, at most [`LONGEST_BLOCK`] away,
+/// else [`DEFAULT_BLOCK`]. A reset already past (`Retry-After: 0`, a date
+/// behind this machine's clock) would block nothing, and every request
+/// would try the spent account first.
 pub fn spent_until(until: Option<Timestamp>, now: Timestamp) -> Timestamp {
-    until.filter(|at| *at > now).unwrap_or(now + DEFAULT_BLOCK)
+    until
+        .filter(|at| *at > now)
+        .map_or(now + DEFAULT_BLOCK, |at| at.min(now + LONGEST_BLOCK))
 }
 /// How long to sit out an account after short-term throttling.
 pub const DEFAULT_THROTTLE: SignedDuration = SignedDuration::from_secs(30);

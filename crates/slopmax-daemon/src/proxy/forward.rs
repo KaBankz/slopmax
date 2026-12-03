@@ -51,6 +51,11 @@ const ACCOUNT_BLOCK: SignedDuration = SignedDuration::from_mins(30);
 /// How long to wait before trying an account again after a passing server
 /// error.
 const TRANSIENT_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long an upstream's error may take to send its body once its headers
+/// are in. An error body is a few hundred bytes sent with its headers; one
+/// that never comes would hold the request, and so failover to the next
+/// account, until the connection closed.
+const ERROR_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Whether a status says the provider failed this once, so the same
 /// request may well succeed on a second try: an internal error, a bad or
@@ -379,7 +384,13 @@ impl Failure {
     async fn read(response: Upstream, provider: ProviderId) -> Self {
         let status = response.status();
         let headers = response.headers().clone();
-        let body = response.bytes().await.unwrap_or_default();
+        let body = match tokio::time::timeout(ERROR_BODY_WAIT, response.bytes()).await {
+            Ok(read) => read.unwrap_or_default(),
+            Err(_) => {
+                log::info!("{provider}: the error's body did not arrive in time");
+                Bytes::new()
+            }
+        };
         Self {
             status,
             headers,

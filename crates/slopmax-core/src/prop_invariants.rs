@@ -13,7 +13,7 @@ use proptest::prelude::*;
 
 use crate::account::{Account, Endpoint, Tokens};
 use crate::config::Strategy;
-use crate::pool::{DEFAULT_BLOCK, Pick, Pool, State, spent_until};
+use crate::pool::{DEFAULT_BLOCK, LONGEST_BLOCK, Pick, Pool, State, spent_until};
 use crate::provider::{Billing, ProviderId, Verdict};
 use crate::route::{self, Table};
 use crate::time::{SignedDuration, Timestamp};
@@ -90,6 +90,47 @@ fn an_account_spent_with_a_reset_already_past_sits_out() {
     assert!(pool.state(&grok.id).is_blocked(now));
 }
 
+/// Codex reads a spent account's reset from the refusal's body. A reset
+/// centuries away (a bad `resets_in_seconds`) kept the account out of the
+/// pool for good; it now sits out no longer than any provider's window,
+/// and serves again after that.
+#[test]
+fn a_spent_account_returns_however_far_off_its_reset() {
+    let now = now();
+    let body = br#"{"error":{"type":"usage_limit_reached","resets_in_seconds":9000000000000}}"#;
+    let verdict = ProviderId::Codex.get().verdict(
+        StatusCode::TOO_MANY_REQUESTS,
+        &HeaderMap::new(),
+        body,
+        None,
+        now,
+    );
+    let Verdict::Exhausted { until, .. } = verdict else {
+        panic!("spent: {verdict:?}");
+    };
+    assert!(
+        until.is_some_and(|at| at > now + LONGEST_BLOCK),
+        "{until:?}"
+    );
+    let codex = account(ProviderId::Codex, 0);
+    let pool = Pool::new(
+        Strategy::FillFirst,
+        SignedDuration::from_mins(60),
+        State::default(),
+    );
+    pool.sync(vec![codex.clone()]);
+    pool.block(
+        &codex.id,
+        spent_until(until, now),
+        None,
+        "usage limit reached",
+    );
+    let codex_pick = pick(ProviderId::Codex, None, None);
+    assert!(pool.pick(&codex_pick, now).is_err());
+    let later = now + LONGEST_BLOCK + SignedDuration::from_secs(1);
+    assert!(pool.pick(&codex_pick, later).is_ok());
+}
+
 /// An upstream that reports a count past what TOML holds (any compatible
 /// server may) used to make every later save of `state.toml` fail, so a
 /// restart lost every session and block.
@@ -158,7 +199,8 @@ proptest! {
     #![proptest_config(cases(256))]
 
     /// Whatever the provider gave, an account found spent sits out past
-    /// now (short of the end of time, where nothing is later).
+    /// now (short of the end of time, where nothing is later), and for no
+    /// longer than any provider's window.
     #[test]
     fn a_spent_account_always_sits_out(until in proptest::option::of(any::<i64>()), now in any::<i64>()) {
         let now = Timestamp::from_millisecond(now / 1_000_000).unwrap();
@@ -167,8 +209,9 @@ proptest! {
         if now < Timestamp::MAX - DEFAULT_BLOCK {
             prop_assert!(out > now);
         }
+        prop_assert!(out <= now + LONGEST_BLOCK);
         if let Some(until) = until.filter(|u| *u > now) {
-            prop_assert_eq!(out, until);
+            prop_assert_eq!(out, until.min(now + LONGEST_BLOCK));
         }
     }
 
