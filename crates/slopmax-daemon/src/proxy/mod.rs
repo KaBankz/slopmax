@@ -11,6 +11,10 @@ mod api;
 mod forward;
 mod hub;
 mod models;
+#[cfg(test)]
+mod prop_invariants;
+#[cfg(test)]
+mod prop_regressions;
 mod relay;
 mod socket;
 mod start;
@@ -459,6 +463,14 @@ impl App {
             });
     }
 
+    /// Forgets the index kept of the ledger when another process wrote to
+    /// the ledger since (the daemon this one took over from, finishing its
+    /// answers), so the next read counts what it wrote. Blocks while a
+    /// build runs: for a blocking thread.
+    fn keep_up(&self) {
+        self.hours.forget_if(|| self.ledger.written_elsewhere());
+    }
+
     /// What went through over `range`, by display name, from the index
     /// kept of the ledger: built as the daemon starts, or else the first
     /// time it is asked for.
@@ -477,6 +489,7 @@ impl App {
             let config = app.config();
             let prices = crate::history::Prices::of(&config);
             let now = Timestamp::now();
+            app.keep_up();
             if let Some(history) = app.hours.history(range, now, &prices, &names) {
                 return history;
             }
@@ -487,6 +500,47 @@ impl App {
             app.hours
                 .history(range, now, &prices, &names)
                 .unwrap_or_else(|| crate::history::load(&app.home, range, now, &prices, &names))
+        })
+        .await
+    }
+
+    /// The usage from `since` on grouped `by` something, by display name:
+    /// from the index kept of the ledger when it holds `since` (built the
+    /// first time), else read from the ledger. `here` names the machine of
+    /// the requests sent with the owner key.
+    pub async fn usage(
+        self: &Arc<Self>,
+        since: Timestamp,
+        by: &'static str,
+        here: &'static str,
+    ) -> crate::summary::Summary {
+        let app = Arc::clone(self);
+        crate::blocking::run(move || {
+            let names: HashMap<String, String> = app
+                .pool
+                .accounts()
+                .iter()
+                .map(|a| (a.id.clone(), a.name()))
+                .collect();
+            let (config, usage) = (app.config(), app.home.usage());
+            let now = Timestamp::now();
+            app.keep_up();
+            let counted = || {
+                app.hours
+                    .summary(since, now, by, &config.prices, &names, here)
+            };
+            if crate::history::index::Kept::holds(since, now) {
+                let counted = counted().or_else(|| {
+                    app.hours.build(&usage, &app.home.windows(), now, |start| {
+                        app.ledger.mark(start)
+                    });
+                    counted()
+                });
+                if let Some(summary) = counted {
+                    return summary;
+                }
+            }
+            crate::summary::build(&usage, since, by, &config.prices, &names, here)
         })
         .await
     }
@@ -504,6 +558,7 @@ impl App {
         crate::blocking::run(move || {
             let (config, usage) = (app.config(), app.home.usage());
             let now = Timestamp::now();
+            app.keep_up();
             // Counted as of the ledger's lengths then, so the rows read
             // are the ones counted; the ledger is not held while counting.
             let count = || {

@@ -61,6 +61,9 @@ usage-rs = { version = "7.4.0", default-features = false, features = ["help", "d
 # an update (slopmax-daemon's handoff), and taking the socket systemd or
 # launchd keeps and giving it to systemd to keep (slopmax-daemon's supervisor).
 unsafe_code = "deny"
+# Kani's proof harnesses (`kani_proofs.rs`, `mise run kani`) build only
+# under `cargo kani`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [profile.release]
 lto = "fat"

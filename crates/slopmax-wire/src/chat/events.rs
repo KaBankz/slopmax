@@ -25,7 +25,14 @@ pub struct Events {
     /// Tools the client declared as freeform, whose calls carry
     /// `{"input": …}` here.
     freeform: HashSet<String>,
-    calls: BTreeMap<u64, Partial>,
+    /// Calls by the round they came in, then their index: a server that
+    /// sends each call whole and without an index starts a new round at
+    /// every chunk's position 0, so the calls keep the order they came in.
+    calls: BTreeMap<(u32, u64), Partial>,
+    /// The latest round a call started in.
+    round: u32,
+    /// The round of the latest call at each index.
+    latest: BTreeMap<u64, u32>,
     finish: Option<String>,
     usage: Option<Usage>,
     done: bool,
@@ -101,11 +108,37 @@ impl Events {
                 .get("index")
                 .and_then(Value::as_u64)
                 .unwrap_or(position as u64);
-            let partial = self.calls.entry(index).or_default();
-            if let Some(id) = call.get("id").and_then(Value::as_str) {
+            let id = call.get("id").and_then(Value::as_str);
+            let name = call.pointer("/function/name").and_then(Value::as_str);
+            // Another id and a name where a call is already gathering is
+            // another call: servers that send each call whole and without
+            // an index (Gemini's among them) put every one at position 0.
+            // A fragment without a name continues the call, whatever id it
+            // carries.
+            let starts = name.is_some_and(|name| !name.is_empty());
+            let held = self
+                .latest
+                .get(&index)
+                .and_then(|&round| Some(((round, index), self.calls.get(&(round, index))?)));
+            let key = match held {
+                Some(((round, _), held))
+                    if starts
+                        && id.is_some_and(|id| {
+                            !id.is_empty() && !held.id.is_empty() && id != held.id
+                        }) =>
+                {
+                    self.round = self.round.max(round.saturating_add(1));
+                    (self.round, index)
+                }
+                Some((key, _)) => key,
+                None => (self.round, index),
+            };
+            self.latest.insert(index, key.0);
+            let partial = self.calls.entry(key).or_default();
+            if let Some(id) = id {
                 partial.id = id.to_owned();
             }
-            if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
+            if let Some(name) = name {
                 partial.name.push_str(name);
             }
             if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str) {

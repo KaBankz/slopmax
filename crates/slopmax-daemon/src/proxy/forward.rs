@@ -34,7 +34,7 @@ use crate::net::body;
 use crate::net::client::{self, Response as Upstream};
 use crate::net::headers::keep_returnable;
 use crate::net::server::{Request, Response};
-use crate::pool::{Choice, DEFAULT_BLOCK, DEFAULT_THROTTLE, Pick, Unavailable};
+use crate::pool::{Choice, DEFAULT_BLOCK, DEFAULT_THROTTLE, Pick, Unavailable, spent_until};
 use crate::provider::credits::Outcome;
 use crate::provider::{Provider, ProviderId, Verdict};
 use crate::route::{self, NoRoute, Step, Steps};
@@ -51,6 +51,11 @@ const ACCOUNT_BLOCK: SignedDuration = SignedDuration::from_mins(30);
 /// How long to wait before trying an account again after a passing server
 /// error.
 const TRANSIENT_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long an upstream's error may take to send its body once its headers
+/// are in. An error body is a few hundred bytes sent with its headers; one
+/// that never comes would hold the request, and so failover to the next
+/// account, until the connection closed.
+const ERROR_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Whether a status says the provider failed this once, so the same
 /// request may well succeed on a second try: an internal error, a bad or
@@ -240,7 +245,7 @@ impl Inbound {
 }
 
 /// How many times the body's top level names a `model`.
-fn models_named(body: &[u8]) -> usize {
+pub(super) fn models_named(body: &[u8]) -> usize {
     use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
     struct Count;
     impl<'de> Visitor<'de> for Count {
@@ -379,7 +384,13 @@ impl Failure {
     async fn read(response: Upstream, provider: ProviderId) -> Self {
         let status = response.status();
         let headers = response.headers().clone();
-        let body = response.bytes().await.unwrap_or_default();
+        let body = match tokio::time::timeout(ERROR_BODY_WAIT, response.bytes()).await {
+            Ok(read) => read.unwrap_or_default(),
+            Err(_) => {
+                log::info!("{provider}: the error's body did not arrive in time");
+                Bytes::new()
+            }
+        };
         Self {
             status,
             headers,
@@ -723,7 +734,7 @@ async fn attempt(
                             .and_then(|event| refused(provider, event, &headers, model, now));
                         let exhausted = match verdict {
                             Some(Verdict::Exhausted { until, model }) => {
-                                let until = until.unwrap_or(now + DEFAULT_BLOCK);
+                                let until = spent_until(until, now);
                                 app.pool
                                     .block(&id, until, model.as_deref(), "usage limit reached");
                                 log::info!(
@@ -828,7 +839,7 @@ async fn attempt(
             }
             Verdict::Exhausted { until, model } => {
                 failure.exhausted = true;
-                let until = until.unwrap_or(now + DEFAULT_BLOCK);
+                let until = spent_until(until, now);
                 app.pool
                     .block(&id, until, model.as_deref(), "usage limit reached");
                 log::info!("{id}: limited until {until}; switching accounts");
@@ -1200,6 +1211,7 @@ impl Opened {
             Some(error) => relay.broken(error),
             None => relay,
         }
+        .settled_if_ended()
     }
 }
 
@@ -1381,7 +1393,7 @@ fn limit_reached(dialect: Dialect, provider: ProviderId, until: Timestamp) -> Re
 /// Code tells a session keyed to a gateway nothing of the reset headers, so
 /// clients that run it, such as T3 Code, read when it can serve again from
 /// the error's text.
-fn reset_after(secs: i64) -> String {
+pub(super) fn reset_after(secs: i64) -> String {
     let parts: Vec<String> = [
         (secs / 3600, "h"),
         (secs % 3600 / 60, "m"),

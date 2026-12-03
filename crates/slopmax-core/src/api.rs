@@ -2,7 +2,7 @@
 //! that decides how an account, a pool or a request reads to a front end.
 
 use slopmax_api as api;
-use slopmax_api::report::{AccountView, Condition, LimitReset, Note, PoolView, PoolWindow};
+use slopmax_api::report::{AccountView, LimitReset, PoolView, PoolWindow};
 
 use crate::config::{self, Config};
 use crate::ledger::Entry;
@@ -10,7 +10,7 @@ use crate::limits::Window;
 use crate::notify;
 use crate::pool::Reason;
 use crate::provider::ProviderId;
-use crate::report::{self, AccountReport, PoolReport, Report};
+use crate::report::{AccountReport, PoolReport, Report};
 use crate::time::Timestamp;
 use crate::wire;
 
@@ -102,32 +102,8 @@ pub fn report(report: &Report, config: &Config, now: Timestamp) -> api::report::
 
 pub fn account(a: &AccountReport, now: Timestamp) -> AccountView {
     let state = &a.state;
-    let condition = match a.condition(now) {
-        report::Condition::SignInNeeded(error) => Condition::SignInNeeded { error },
-        report::Condition::Disabled => Condition::Disabled,
-        report::Condition::Limited(until) => Condition::Limited { until },
-        report::Condition::Throttled => Condition::Throttled {
-            until: state.throttled_until,
-        },
-        report::Condition::Active(sessions) => Condition::Active {
-            sessions: sessions as u64,
-        },
-        report::Condition::Ready => Condition::Ready,
-    };
-    let notes = a
-        .notes(now)
-        .into_iter()
-        .map(|note| match note {
-            report::Note::Pinned => Note::Pinned,
-            report::Note::Priority(value) => Note::Priority { value },
-            report::Note::Follows(tool) => Note::Follows { tool },
-            report::Note::ResetCredits(count) => Note::Resets {
-                count: count.into(),
-            },
-            report::Note::Served { requests, tokens } => Note::Served { requests, tokens },
-            report::Note::LastError(text) => Note::LastError { text },
-        })
-        .collect();
+    let condition = a.condition(now);
+    let notes = a.notes(now);
     let mut resets: Vec<LimitReset> = state
         .unexpired_credits(now)
         .map(|c| LimitReset {

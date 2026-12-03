@@ -16,9 +16,6 @@ pub const RANGES: &[&str] = &["today", "7d", "30d", "all"];
 /// The row, by account, of failures no account could take.
 pub const NO_ACCOUNT: &str = "(no account free)";
 
-/// How a summary groups requests.
-pub const GROUPS: &[&str] = &["day", "model", "account", "machine"];
-
 /// The machine, by machine, of the requests sent with the owner key, read
 /// on the machine that sent them.
 pub const HERE_LOCAL: &str = "this machine";
@@ -135,8 +132,8 @@ pub fn since(range: &str, now: Timestamp) -> Option<Timestamp> {
     Some(Timestamp::local_midnight(y, m, d).unwrap_or(now))
 }
 
-/// Summarizes the ledger in `dir` from `since`, grouped `by` one of
-/// [`GROUPS`]. `names` gives accounts their display names; `here` names
+/// Summarizes the ledger in `dir` from `since`, grouped `by` day, model,
+/// account or machine. `names` gives accounts their display names; `here` names
 /// the machine of requests sent with the owner key, by machine: one of
 /// [`HERE_LOCAL`] and [`HERE_HUB`].
 pub fn build(
@@ -151,7 +148,7 @@ pub fn build(
     summarize(&entries, since, by, prices, names, here)
 }
 
-fn summarize(
+pub(crate) fn summarize(
     entries: &[Entry],
     since: Timestamp,
     by: &str,
@@ -309,7 +306,6 @@ mod tests {
                 ("laptop".to_owned(), 2)
             ]
         );
-        assert!(GROUPS.contains(&"machine"));
     }
 
     #[test]

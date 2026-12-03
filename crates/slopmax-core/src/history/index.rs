@@ -40,6 +40,8 @@ struct Cell {
     account: Arc<str>,
     model: Option<Arc<str>>,
     agent: Option<Arc<str>>,
+    /// The machine that sent them, when another than this one did.
+    machine: Option<Arc<str>>,
     /// Whether these requests' prompts were long enough for the model's
     /// long-prompt prices, which each request pays on its own.
     long: bool,
@@ -439,6 +441,7 @@ impl Index {
             account: self.name(&entry.account),
             model: entry.model.as_deref().map(|m| self.name(m)),
             agent: entry.agent.as_deref().map(|a| self.name(a)),
+            machine: entry.machine.as_deref().map(|m| self.name(m)),
             long: answered
                 && entry.model.as_deref().is_some_and(|m| {
                     pricing::is_long(m, entry.input + entry.cache_read + entry.cache_write)
@@ -576,6 +579,65 @@ impl Index {
                 .collect(),
         };
         tally
+    }
+
+    /// What the requests from `since` on came to, grouped `by` day, model,
+    /// account or machine, as [`summary::build`] counts them from the
+    /// ledger: counted here, so no line is read. `since` starts a local
+    /// hour (the ranges start at midnight): the index holds whole hours.
+    /// `names` and `here` are as [`summary::build`] takes them.
+    pub fn summary(
+        &self,
+        since: Timestamp,
+        by: &str,
+        prices: &BTreeMap<String, pricing::Custom>,
+        names: &HashMap<String, String>,
+        here: &str,
+    ) -> summary::Summary {
+        let mut priced: HashMap<Arc<str>, Option<Pricing>, Fast> = HashMap::default();
+        let mut rows: BTreeMap<String, Totals> = BTreeMap::new();
+        let mut total = Totals::default();
+        let mut day = (i64::MIN, String::new());
+        for (&hour, span) in self.hours.range(hour_of(since)..) {
+            if by == "day" && day.0 != day_of(hour) {
+                // The hour's local date, as a ledger summary dates each
+                // request by its own local offset.
+                let (y, m, d) = Timestamp::add_days((1970, 1, 1), day_of(hour));
+                day = (day_of(hour), format!("{y:04}-{m:02}-{d:02}"));
+            }
+            for (cell, sums) in &span.cells {
+                let price = cell.model.as_ref().and_then(|model| {
+                    priced
+                        .entry(model.clone())
+                        .or_insert_with(|| pricing::price(model, prices))
+                        .map(|p| p.tier(cell.long))
+                });
+                let totals = sums.totals(price);
+                let key: &str = match by {
+                    "model" => cell.model.as_deref().unwrap_or("-"),
+                    "machine" => cell.machine.as_deref().unwrap_or(here),
+                    // Failures that reached no account: every one was limited.
+                    "account" if cell.account.is_empty() => summary::NO_ACCOUNT,
+                    "account" => names
+                        .get(&*cell.account)
+                        .map_or(&*cell.account, String::as_str),
+                    _ => &day.1,
+                };
+                match rows.get_mut(key) {
+                    Some(row) => row.merge(&totals),
+                    None => {
+                        rows.insert(key.to_owned(), totals.clone());
+                    }
+                }
+                total.merge(&totals);
+            }
+        }
+        summary::Summary {
+            since,
+            by: by.to_owned(),
+            rows,
+            total,
+        }
     }
 
     /// Forgets the hours before `hour`, and the days they made.
@@ -972,6 +1034,19 @@ impl Kept {
         }
     }
 
+    /// Forgets the index when `stale` says the ledger holds what it lacks
+    /// (another process, a daemon this one took over from, wrote to it),
+    /// for the next reader to read the ledger again. Readers asking at
+    /// once wait for each other, so none passes with the index stale while
+    /// another forgets it; and for a build under way. Blocks: for a
+    /// blocking thread.
+    pub fn forget_if(&self, stale: impl FnOnce() -> bool) {
+        let _one = self.building.lock().unwrap_or_else(|p| p.into_inner());
+        if stale() {
+            *self.stage() = Stage::Cold;
+        }
+    }
+
     /// Whether the index is kept already, so a history needs no file.
     pub fn is_ready(&self) -> bool {
         matches!(*self.stage(), Stage::Ready(_))
@@ -1098,6 +1173,36 @@ impl Kept {
         );
         history.left = crate::waste::left(&lapsed, prices.plans, names);
         Some(history)
+    }
+
+    /// The usage from `since` on grouped `by` something, as
+    /// [`Index::summary`] counts it, when the index is kept and holds
+    /// `since`; else `None`: a build is due, or the ledger is to be read.
+    pub fn summary(
+        &self,
+        since: Timestamp,
+        now: Timestamp,
+        by: &str,
+        prices: &BTreeMap<String, pricing::Custom>,
+        names: &HashMap<String, String>,
+        here: &str,
+    ) -> Option<summary::Summary> {
+        if !Self::holds(since, now) {
+            return None;
+        }
+        let mut stage = self.stage();
+        let Stage::Ready(ready) = &mut *stage else {
+            return None;
+        };
+        ready.index.keep_from(hour_of(now) - 24 * KEPT_DAYS);
+        Some(ready.index.summary(since, by, prices, names, here))
+    }
+
+    /// Whether the index, once kept, holds every request from `since` on:
+    /// it keeps the last [`KEPT_DAYS`] days, the first of its hours only
+    /// in part.
+    pub fn holds(since: Timestamp, now: Timestamp) -> bool {
+        hour_of(since) > hour_of(now) - 24 * KEPT_DAYS
     }
 }
 
@@ -1407,6 +1512,42 @@ mod tests {
         assert_eq!(tally.matched, 3, "and the next count has it, once");
     }
 
+    /// A daemon handed the proxy keeps an index while the one it took
+    /// over from still records the answers it finishes: those went
+    /// uncounted for as long as the index was kept. The ledger tells what
+    /// another process wrote from what this one did, and the index,
+    /// forgotten then, reads it.
+    #[test]
+    fn what_another_daemon_wrote_is_counted() {
+        let now = Timestamp::now();
+        let dir = crate::testkit::temp_dir("kept-forget");
+        let usage = dir.join("usage");
+        let (ours, theirs) = (
+            crate::ledger::Ledger::at(usage.clone()),
+            crate::ledger::Ledger::at(usage.clone()),
+        );
+        let kept = Kept::default();
+        let build = || {
+            kept.build(&usage, &dir.join("windows"), now, |start| ours.mark(start));
+        };
+        assert!(!ours.written_elsewhere(), "nothing known before a mark");
+        theirs.record(&settled(now, "a"));
+        build();
+        assert_eq!(answered(&kept, now), 1);
+        ours.record_then(&settled(now, "b"), |entry| kept.add(entry));
+        assert!(!ours.written_elsewhere(), "its own answer");
+        assert_eq!(answered(&kept, now), 2);
+        theirs.record(&settled(now, "c"));
+        assert_eq!(answered(&kept, now), 2, "not in the index");
+        // A requests page marks the ledger too; that tells nothing away.
+        ours.mark(&mut || {});
+        kept.forget_if(|| ours.written_elsewhere());
+        assert!(!kept.is_ready(), "the other daemon's answer");
+        assert!(!ours.written_elsewhere(), "told once");
+        build();
+        assert_eq!(answered(&kept, now), 3);
+    }
+
     #[test]
     fn requests_ask_for_a_build_before_the_index_is_kept() {
         let kept = Kept::default();
@@ -1424,6 +1565,119 @@ mod tests {
         );
         assert!(counted.is_none());
         assert!(!marked, "the ledger is not marked for nothing");
+    }
+
+    #[test]
+    fn usage_counted_here_is_the_ledgers_summary() {
+        let now = Timestamp::now();
+        let models = [
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
+            "gpt-6-sol",
+            "compat-model",
+            "custom-model",
+        ];
+        // A month of answers, failures and housekeeping: from three
+        // machines, to several accounts and models, some with prompts long
+        // enough for the long-prompt prices.
+        let entries: Vec<Entry> = (0..2_000i64)
+            .map(|i| {
+                let failed = i % 9 == 0;
+                let chores = i % 23 == 0;
+                Entry {
+                    at: now - crate::time::SignedDuration::from_mins(i * 21 + i % 7),
+                    account: match i % 6 {
+                        0 if failed => String::new(),
+                        0 | 1 => "claude-1".into(),
+                        2 | 3 => "claude-2".into(),
+                        _ => "codex-1".into(),
+                    },
+                    provider: match i % 6 {
+                        0..=3 => ProviderId::Claude,
+                        _ => ProviderId::Codex,
+                    },
+                    model: (i % 17 != 0).then(|| models[i as usize % models.len()].into()),
+                    status: if failed { 429 } else { 200 },
+                    input: if chores { 0 } else { 100 + i as u64 * 37 },
+                    output: if chores { 0 } else { 300 + i as u64 % 1_000 },
+                    cache_read: match (chores, i % 5) {
+                        (true, _) => 0,
+                        (_, 0) => 150_000,
+                        _ => 1_000 * (i as u64 % 13),
+                    },
+                    cache_write: if chores { 0 } else { 10 },
+                    ms: 9_000,
+                    first_byte_ms: Some(400),
+                    attempts: 1 + (i % 3) as u32,
+                    agent: Some("claude".into()),
+                    session: Some(format!("s{}", i % 40)),
+                    end: None,
+                    machine: match i % 4 {
+                        1 => Some("mac".into()),
+                        2 => Some("ci".into()),
+                        _ => None,
+                    },
+                }
+            })
+            .collect();
+        let prices = BTreeMap::from([(
+            "custom-model".to_owned(),
+            pricing::Custom {
+                input: 1.5,
+                output: 7.0,
+                cache_read: None,
+                cache_write: Some(2.0),
+            },
+        )]);
+        let names = HashMap::from([("claude-1".to_owned(), "work".to_owned())]);
+        let index = Index::of(&entries);
+        for range in ["today", "7d", "30d"] {
+            let since = summary::since(range, now).unwrap();
+            let mut read = entries.clone();
+            read.retain(|e| e.at >= since);
+            read.sort_by_key(|e| e.at);
+            for by in ["day", "model", "account", "machine"] {
+                for here in [summary::HERE_LOCAL, summary::HERE_HUB] {
+                    let counted = index.summary(since, by, &prices, &names, here);
+                    let summed = summary::summarize(&read, since, by, &prices, &names, here);
+                    let what = format!("{range} by {by} for {here}");
+                    assert_eq!(counted.since, summed.since, "{what}");
+                    assert_eq!(counted.by, summed.by, "{what}");
+                    let keys = |s: &summary::Summary| s.rows.keys().cloned().collect::<Vec<_>>();
+                    assert_eq!(keys(&counted), keys(&summed), "{what}");
+                    let rows = counted.rows.values().zip(summed.rows.values());
+                    for (a, b) in rows.chain([(&counted.total, &summed.total)]) {
+                        let whole = |t: &Totals| {
+                            let n = (t.requests, t.input, t.output, t.cache_read);
+                            (n, t.cache_write, t.unpriced, t.failed)
+                        };
+                        assert_eq!(whole(a), whole(b), "{what}");
+                        // Summed in another order: the same to far below a
+                        // micro-dollar, the most an answer shows.
+                        assert!((a.cost - b.cost).abs() < 1e-9, "{what}: {a:?} {b:?}");
+                    }
+                    assert!(summed.total.requests > 0 || range == "today", "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn usage_beyond_the_kept_month_is_left_to_the_ledger() {
+        let now = Timestamp::now();
+        let (kept, _dir) = kept_ready(now);
+        let usage = |range| {
+            let since = summary::since(range, now).unwrap();
+            let (prices, names) = (BTreeMap::new(), HashMap::new());
+            kept.summary(since, now, "day", &prices, &names, summary::HERE_LOCAL)
+        };
+        assert!(usage("30d").is_some());
+        assert!(usage("all").is_none());
+        let cold = Kept::default();
+        let since = summary::since("today", now).unwrap();
+        let (prices, names) = (BTreeMap::new(), HashMap::new());
+        let counted = cold.summary(since, now, "day", &prices, &names, summary::HERE_LOCAL);
+        assert!(counted.is_none(), "a build is due first");
     }
 }
 

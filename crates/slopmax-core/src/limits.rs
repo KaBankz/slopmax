@@ -109,6 +109,13 @@ pub const UNKNOWN_SCORE: f64 = 101.0;
 /// Age after which a reading without reset times no longer blocks.
 const STALE_AFTER: SignedDuration = SignedDuration::from_mins(5);
 
+/// The furthest a provider's reset is taken at its word: a little past the
+/// longest window any provider has (SuperGrok's month). A reset further
+/// off is a bad value. A window giving one is read as having no reset (it
+/// blocks only while its reading is fresh), and is dropped by a later
+/// reading that leaves it out, so it can't keep an account out for years.
+pub const LONGEST_RESET: SignedDuration = SignedDuration::from_hours(31 * 24);
+
 impl Limits {
     /// A reading taken at `now`, or `None` when it carries no windows.
     pub(crate) fn observed(windows: Vec<Window>, now: Timestamp) -> Option<Self> {
@@ -125,7 +132,9 @@ impl Limits {
         let now = newer.observed_at.unwrap_or_else(Timestamp::now);
         self.windows.retain(|old| {
             !newer.windows.iter().any(|w| w.same_slot(old))
-                && old.resets_at.is_none_or(|at| at > now)
+                && old
+                    .resets_at
+                    .is_none_or(|at| at > now && at <= now + LONGEST_RESET)
         });
         self.windows.extend(newer.windows);
         self.windows
@@ -186,13 +195,23 @@ impl Limits {
             .observed_at
             .is_some_and(|at| now.duration_since(at) < STALE_AFTER);
         self.shared()
-            .filter(move |w| w.is_full(now) && (fresh || w.upcoming_reset(now).is_some()))
+            .filter(move |w| w.is_full(now) && (fresh || self.reopens(w, now).is_some()))
+    }
+
+    /// When a window reopens, if ahead and believable: a reset further
+    /// than [`LONGEST_RESET`] past the reading is taken as none.
+    fn reopens(&self, window: &Window, now: Timestamp) -> Option<Timestamp> {
+        let at = window.upcoming_reset(now)?;
+        let far = self
+            .observed_at
+            .is_some_and(|seen| at > seen + LONGEST_RESET);
+        (!far).then_some(at)
     }
 
     /// If a shared window is full, when the account is usable again: the
     /// latest reset among full windows, since every one of them must reopen.
     pub fn exhausted_until(&self, now: Timestamp) -> Option<Timestamp> {
-        self.full(now).filter_map(|w| w.upcoming_reset(now)).max()
+        self.full(now).filter_map(|w| self.reopens(w, now)).max()
     }
 
     pub fn is_exhausted(&self, now: Timestamp) -> bool {
@@ -231,13 +250,6 @@ impl Limits {
             short,
             long,
         }
-    }
-
-    /// The soonest moment some spare capacity on this account expires, if
-    /// any is known to.
-    pub fn expiring_at(&self, now: Timestamp) -> Option<Timestamp> {
-        let urgency = self.urgency(now);
-        urgency.week_ending.or(urgency.short).or(urgency.long)
     }
 }
 
@@ -683,16 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn expiring_at_prefers_started_windows_with_headroom() {
-        let three_days = 1000 + 3 * 86_400;
-        let limits = Limits {
-            windows: vec![
-                Window::new("5h", 40.0, Some(ts(2000))),
-                Window::new("7d", 60.0, Some(ts(three_days))),
-            ],
-            ..Limits::default()
-        };
-        assert_eq!(limits.expiring_at(ts(1000)), Some(ts(2000)));
+    fn urgency_orders_started_windows_with_headroom() {
         // A week with room left that ends within the day comes first.
         let ending = Limits {
             windows: vec![
@@ -701,7 +704,7 @@ mod tests {
             ],
             ..Limits::default()
         };
-        assert_eq!(ending.expiring_at(ts(1000)), Some(ts(9000)));
+        assert_eq!(ending.urgency(ts(1000)).week_ending, Some(ts(9000)));
         assert_eq!(ending.urgency(ts(1000)).short, Some(ts(2000)));
         // With too little room left, a week ending is nothing to save.
         let spent = Limits {
@@ -712,11 +715,6 @@ mod tests {
             ..Limits::default()
         };
         assert_eq!(spent.urgency(ts(1000)).week_ending, None);
-        assert_eq!(spent.expiring_at(ts(1000)), Some(ts(2000)));
-        let idle = Limits {
-            windows: vec![Window::new("5h", 0.0, None)],
-            ..Limits::default()
-        };
-        assert_eq!(idle.expiring_at(ts(1000)), None);
+        assert_eq!(spent.urgency(ts(1000)).short, Some(ts(2000)));
     }
 }

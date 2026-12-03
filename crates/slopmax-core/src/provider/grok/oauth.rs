@@ -133,33 +133,19 @@ pub async fn login(http: &Client, options: LoginOptions, prompt: Prompt) -> Resu
 
 /// Redeems a refresh token. xAI may hand back a new one, which replaces it.
 pub async fn refresh(http: &Client, refresh_token: &str) -> Result<Grant, RefreshError> {
-    let response = http
-        .post(format!("{ISSUER}/oauth2/token"))
-        .form([
-            ("grant_type", "refresh_token"),
-            ("client_id", CLIENT_ID),
-            ("refresh_token", refresh_token),
-        ])
-        .send()
-        .await
-        .map_err(|e| RefreshError::Transient(e.into()))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|e| RefreshError::Transient(e.into()))?;
-    if status.is_success() {
-        let token: TokenResponse = serde_json::from_slice(text.as_bytes())
-            .map_err(|e| RefreshError::Transient(e.into()))?;
-        let mut grant = token.grant(Timestamp::now());
-        // A refresh that returns no new refresh token leaves the old one in
-        // force.
-        grant
-            .refresh_token
-            .get_or_insert_with(|| refresh_token.to_owned());
-        return Ok(grant);
-    }
-    Err(RefreshError::classify(status, &text))
+    let request = http.post(format!("{ISSUER}/oauth2/token")).form([
+        ("grant_type", "refresh_token"),
+        ("client_id", CLIENT_ID),
+        ("refresh_token", refresh_token),
+    ]);
+    let token: TokenResponse = auth::refreshed(request).await?;
+    let mut grant = token.grant(Timestamp::now());
+    // A refresh that returns no new refresh token leaves the old one in
+    // force.
+    grant
+        .refresh_token
+        .get_or_insert_with(|| refresh_token.to_owned());
+    Ok(grant)
 }
 
 /// Fills the email and the xAI user from the token claims.

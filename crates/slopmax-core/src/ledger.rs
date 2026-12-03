@@ -2,6 +2,7 @@
 //! answered or failed, in monthly files (`~/.slopmax/usage/2026-10.jsonl`).
 //! `slopmax usage` reads it back.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -76,7 +77,10 @@ pub enum End {
 impl Entry {
     /// Every token the request moved: input, output, and both kinds of cache.
     pub fn tokens(&self) -> u64 {
-        self.input + self.output + self.cache_read + self.cache_write
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
     }
 
     /// Whether it ended in an error instead of an answer.
@@ -118,6 +122,11 @@ struct Writer {
     line: Vec<u8>,
     /// Entries a failed write lost since the daemon started.
     dropped: u64,
+    /// Each month file's length as this process last saw it: at the last
+    /// [`Ledger::mark`], plus what it wrote since. Unknown before a mark.
+    known: Option<HashMap<PathBuf, u64>>,
+    /// Another process wrote to the ledger since `known` was taken.
+    foreign: bool,
 }
 
 impl Ledger {
@@ -154,8 +163,46 @@ impl Ledger {
     /// file's length then: everything written before is within those
     /// lengths, everything after is not.
     pub fn mark(&self, start: &mut dyn FnMut()) -> Vec<(PathBuf, u64)> {
-        let _writer = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        let mut writer = self.open.lock().unwrap_or_else(|p| p.into_inner());
         start();
+        let lengths = self.lengths();
+        writer.saw(&lengths);
+        lengths
+    }
+
+    /// Whether another process (a daemon this one took over from, still
+    /// finishing its answers) wrote to the ledger since this one last
+    /// looked: what is kept of the ledger, read before, misses that. Each
+    /// write is told once.
+    ///
+    /// The files are listed without holding up writes, which run on the
+    /// proxy's thread: a write that lands meanwhile is in what is known but
+    /// not yet in the lengths listed, so it never reads as another's, and
+    /// another's that it hides is told by the next call.
+    pub fn written_elsewhere(&self) -> bool {
+        if self.writer().known.is_none() {
+            return false;
+        }
+        let lengths = self.lengths();
+        let mut writer = self.writer();
+        if let Some(known) = &mut writer.known {
+            let mut grew = false;
+            for (path, len) in lengths {
+                let seen = known.entry(path).or_default();
+                grew |= len > *seen;
+                *seen = (*seen).max(len);
+            }
+            writer.foreign |= grew;
+        }
+        std::mem::take(&mut writer.foreign)
+    }
+
+    fn writer(&self) -> std::sync::MutexGuard<'_, Writer> {
+        self.open.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Each month file and its length.
+    fn lengths(&self) -> Vec<(PathBuf, u64)> {
         let Ok(listing) = fs::read_dir(&self.dir) else {
             return Vec::new();
         };
@@ -223,6 +270,19 @@ impl Ledger {
 }
 
 impl Writer {
+    /// Takes the files' `lengths` as known, noting any that grew past what
+    /// this process's own writes account for. A file gone or cut short
+    /// (removed by hand) is no other writer.
+    fn saw(&mut self, lengths: &[(PathBuf, u64)]) {
+        if let Some(known) = &self.known {
+            let grew = lengths
+                .iter()
+                .any(|(path, len)| *len > known.get(path).copied().unwrap_or(0));
+            self.foreign |= grew;
+        }
+        self.known = Some(lengths.iter().cloned().collect());
+    }
+
     fn append(&mut self, dir: &Path, entry: &Entry) -> std::io::Result<()> {
         self.append_line(dir, entry.at, entry)
     }
@@ -246,7 +306,11 @@ impl Writer {
         self.line.clear();
         serde_json::to_writer(&mut self.line, value).map_err(std::io::Error::other)?;
         self.line.push(b'\n');
-        file.write_all(&self.line)
+        file.write_all(&self.line)?;
+        if let Some(known) = &mut self.known {
+            *known.entry(file_for(dir, at)).or_default() += self.line.len() as u64;
+        }
+        Ok(())
     }
 }
 
@@ -316,13 +380,19 @@ pub fn lines_upto(
         let Ok(file) = fs::File::open(path) else {
             continue;
         };
-        for line in BufReader::new(file.take(*len))
-            .lines()
-            .map_while(Result::ok)
-        {
+        for line in text_lines(BufReader::new(file.take(*len))) {
             each(&line);
         }
     }
+}
+
+/// A file's lines as text, but for any that is not UTF-8 (a write a crash
+/// cut inside a character), which is skipped rather than ending the file.
+fn text_lines(reader: impl BufRead) -> impl Iterator<Item = String> {
+    reader
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| String::from_utf8(line).ok())
 }
 
 /// Every entry at or after `since`, oldest first. Unreadable lines (a
@@ -343,7 +413,7 @@ pub fn read(dir: &Path, since: Timestamp) -> Vec<Entry> {
         let Ok(file) = fs::File::open(&path) else {
             continue;
         };
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
+        for line in text_lines(BufReader::new(file)) {
             if floor.before(&line) {
                 continue;
             }
@@ -398,10 +468,10 @@ pub fn between(
         if reader.seek(SeekFrom::Start(pos)).is_err() {
             continue;
         }
-        let mut line = String::new();
+        let mut bytes = Vec::new();
         loop {
-            line.clear();
-            match reader.read_line(&mut line) {
+            bytes.clear();
+            match reader.read_until(b'\n', &mut bytes) {
                 Ok(0) | Err(_) => break,
                 Ok(read) => pos += read as u64,
             }
@@ -409,7 +479,11 @@ pub fn between(
             if pos > *len {
                 break;
             }
-            if floor.before(&line) {
+            // A line a crash cut inside a character is skipped.
+            let Ok(line) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            if floor.before(line) {
                 continue;
             }
             let Ok(entry) = serde_json::from_slice::<Entry>(line.as_bytes()) else {

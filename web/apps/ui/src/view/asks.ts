@@ -2,7 +2,7 @@
 // dialog's title, what it explains, the facts it lists, its field and its
 // button. Pure, so a test reads every question as people will.
 import { type AccountView, usedAt } from "@slopmax/client"
-import { hourCycle, percent, timeOfDay, until } from "@slopmax/client/format"
+import { formatIn, percent, timeOfDay, until } from "@slopmax/client/format"
 import { DateTime } from "effect"
 import { windowTitle } from "./groups.ts"
 
@@ -74,19 +74,12 @@ export const askRemove = (account: AccountView): Ask => ({
   danger: true,
 })
 
-const dateTimeFormats = new Map<string, Intl.DateTimeFormat>()
-
 /** A moment on the local clock with its date: `Nov 3, 14:05`, or `Nov 3, 2:05 PM`. */
-export const dateTime = (at: DateTime.DateTime, zone: DateTime.TimeZone): string => {
-  const timeZone = DateTime.zoneToString(zone)
-  const key = `${hourCycle()} ${timeZone}`
-  let format = dateTimeFormats.get(key)
-  if (format === undefined) {
-    format = new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric", ...timeOfDay() })
-    dateTimeFormats.set(key, format)
-  }
-  return DateTime.formatIntl(at, format)
-}
+export const dateTime = (at: DateTime.DateTime, zone: DateTime.TimeZone): string =>
+  DateTime.formatIntl(
+    at,
+    formatIn(zone, "monthDayTime", () => ({ month: "short", day: "numeric", ...timeOfDay() })),
+  )
 
 /**
  * Before a limit reset is spent: what it spends, when it would have expired,

@@ -198,7 +198,7 @@ fn auth_files(app: &App) -> Response {
 /// account's organization, which T3 Code also takes as the workspace of a
 /// Claude Code sign-in. Without it two organizations of one email read as
 /// one account.
-fn id_token(account: &Account) -> Option<Value> {
+pub(super) fn id_token(account: &Account) -> Option<Value> {
     let mut token = json!({});
     match account.provider {
         ProviderId::Codex => {

@@ -14,8 +14,6 @@ base64.workspace = true
 http.workspace = true
 # Searching a request's bytes before deciding to parse it; already the wire's.
 memchr.workspace = true
-# SHA-256 of downloaded releases; already rustls's.
-ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 slopmax-api.workspace = true
@@ -43,5 +41,8 @@ workspace = true
 bytes.workspace = true
 # Release archives built in tests.
 flate2.workspace = true
+# Generated inputs, for the properties every fixed bug is held to and the
+# invariants the code relies on (prop_regressions.rs, prop_invariants.rs).
+proptest.workspace = true
 # Paused time, for timeouts tested without waiting them out.
 tokio = { workspace = true, features = ["test-util"] }

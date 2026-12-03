@@ -34,6 +34,22 @@ use crate::wire::Usage;
 
 /// How long to sit out an account after a quota refusal without a reset time.
 pub const DEFAULT_BLOCK: SignedDuration = SignedDuration::from_mins(5);
+
+/// The longest an account its provider called spent sits out on the
+/// provider's word ([`crate::limits::LONGEST_RESET`]). A reset further out
+/// is a bad value, and would keep the account out of the pool for years.
+pub const LONGEST_BLOCK: SignedDuration = crate::limits::LONGEST_RESET;
+
+/// Until when an account its provider called spent sits out: the reset the
+/// provider gave while it is still ahead, at most [`LONGEST_BLOCK`] away,
+/// else [`DEFAULT_BLOCK`]. A reset already past (`Retry-After: 0`, a date
+/// behind this machine's clock) would block nothing, and every request
+/// would try the spent account first.
+pub fn spent_until(until: Option<Timestamp>, now: Timestamp) -> Timestamp {
+    until
+        .filter(|at| *at > now)
+        .map_or(now + DEFAULT_BLOCK, |at| at.min(now + LONGEST_BLOCK))
+}
 /// How long to sit out an account after short-term throttling.
 pub const DEFAULT_THROTTLE: SignedDuration = SignedDuration::from_secs(30);
 
@@ -449,8 +465,14 @@ impl Pool {
                     .insert(s.session, binding);
             }
         }
+        // A state written before refusals' resets were capped may hold a
+        // block centuries off.
+        let mut states: HashMap<String, AccountState> = state.accounts.into_iter().collect();
+        for account in states.values_mut() {
+            account.blocked_until = account.blocked_until.map(|at| at.min(now + LONGEST_BLOCK));
+        }
         let inner = Inner {
-            states: state.accounts.into_iter().collect(),
+            states,
             sessions,
             agents: state.agents,
             pins: state.pins,

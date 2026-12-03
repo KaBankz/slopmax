@@ -8,7 +8,6 @@
 //! and admin machines may do everything, the tailnet's other machines of
 //! the user may look, and client keys reach none of it.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,7 +50,7 @@ type Answer = Result<Response, ApiError>;
 
 /// One endpoint, with what its path names.
 #[derive(Debug, PartialEq, Eq)]
-enum Route<'a> {
+pub(super) enum Route<'a> {
     Status,
     Refresh,
     Sync,
@@ -89,7 +88,7 @@ enum Route<'a> {
 
 impl<'a> Route<'a> {
     /// The endpoint `method` and `path` (below the API's prefix) name.
-    fn parse(method: &Method, path: &'a str) -> Option<Self> {
+    pub(super) fn parse(method: &Method, path: &'a str) -> Option<Self> {
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
         let agent = |id: &str| serde_json::from_value::<AgentId>(id.into()).ok();
         let provider = |id: &str| serde_json::from_value::<slopmax_api::Provider>(id.into()).ok();
@@ -878,17 +877,9 @@ fn param<T: DeserializeOwned>(
     }
 }
 
-fn names(app: &App) -> HashMap<String, String> {
-    app.pool
-        .accounts()
-        .iter()
-        .map(|a| (a.id.clone(), a.name()))
-        .collect()
-}
-
 /// Usage over a range. Requests the owner key sent are this machine's own:
 /// `this machine` to this machine's own tools, `hub` to other machines.
-async fn usage(app: &App, query: &str, here: bool) -> Answer {
+async fn usage(app: &Arc<App>, query: &str, here: bool) -> Answer {
     let range = param(
         query,
         "range",
@@ -914,21 +905,11 @@ async fn usage(app: &App, query: &str, here: bool) -> Answer {
         SummaryBy::Machine => "machine",
     };
     let since = summary::since(range_text, Timestamp::now()).expect("every range has a start");
-    let (dir, config, names) = (app.home.usage(), app.config(), names(app));
-    let built = crate::blocking::run(move || {
-        summary::build(
-            &dir,
-            since,
-            by_text,
-            &config.prices,
-            &names,
-            match here {
-                true => summary::HERE_LOCAL,
-                false => summary::HERE_HUB,
-            },
-        )
-    })
-    .await;
+    let here = match here {
+        true => summary::HERE_LOCAL,
+        false => summary::HERE_HUB,
+    };
+    let built = app.usage(since, by_text, here).await;
     ok(&api::summary(&built, range, by))
 }
 

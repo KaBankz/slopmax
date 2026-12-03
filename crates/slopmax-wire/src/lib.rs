@@ -16,6 +16,13 @@ pub mod responses;
 pub mod sse;
 pub mod translate;
 
+#[cfg(kani)]
+mod kani_proofs;
+#[cfg(test)]
+mod prop_invariants;
+#[cfg(test)]
+mod prop_regressions;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -54,16 +61,26 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// The most a count holds: the largest integer TOML, and so
+    /// `state.toml`, can write. Counts come from upstreams, which may
+    /// report anything.
+    pub const MAX: u64 = i64::MAX as u64;
+
+    /// Adds `other` in, each count stopping at [`Usage::MAX`].
     pub fn add(&mut self, other: &Usage) {
-        self.requests += other.requests;
-        self.input_tokens += other.input_tokens;
-        self.output_tokens += other.output_tokens;
-        self.cache_read_tokens += other.cache_read_tokens;
-        self.cache_write_tokens += other.cache_write_tokens;
+        let sum = |a: u64, b: u64| a.saturating_add(b).min(Self::MAX);
+        self.requests = sum(self.requests, other.requests);
+        self.input_tokens = sum(self.input_tokens, other.input_tokens);
+        self.output_tokens = sum(self.output_tokens, other.output_tokens);
+        self.cache_read_tokens = sum(self.cache_read_tokens, other.cache_read_tokens);
+        self.cache_write_tokens = sum(self.cache_write_tokens, other.cache_write_tokens);
     }
 
     pub fn total_tokens(&self) -> u64 {
-        self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
     }
 }
 

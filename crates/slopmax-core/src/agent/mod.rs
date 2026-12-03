@@ -248,6 +248,17 @@ pub fn undo(agent: &dyn Agent, home: &Home) -> Result<PathBuf> {
 }
 
 /// Quotes `s` for a POSIX shell when it needs quoting.
+/// A TOML settings file of an agent's, or an empty one when it has none.
+fn read_toml(path: &Path) -> Result<toml_edit::DocumentMut> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text
+            .parse()
+            .with_context(|| format!("parsing {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(toml_edit::DocumentMut::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
 fn shell_quote(s: &str) -> String {
     if !s.is_empty()
         && s.chars()

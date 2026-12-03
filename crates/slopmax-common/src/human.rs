@@ -30,11 +30,13 @@ pub fn until(at: Timestamp, now: Timestamp) -> String {
     }
 }
 
-/// A count in about three significant figures: `1234567` → `1.2M`.
+/// A count in about three significant figures: `1234567` → `1.2M`. A count
+/// that would round up to a thousand of one unit takes the next one:
+/// `999950` is `1.0M`, not `1000.0k`.
 pub fn compact(n: u64) -> String {
     match n {
-        n if n >= 1_000_000_000 => format!("{:.1}B", n as f64 / 1e9),
-        n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
+        n if n >= 999_950_000 => format!("{:.1}B", n as f64 / 1e9),
+        n if n >= 999_950 => format!("{:.1}M", n as f64 / 1e6),
         n if n >= 1_000 => format!("{:.1}k", n as f64 / 1e3),
         n => n.to_string(),
     }

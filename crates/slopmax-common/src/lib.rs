@@ -9,6 +9,13 @@ pub mod ids;
 pub mod log;
 pub mod time;
 
+#[cfg(kani)]
+mod kani_proofs;
+#[cfg(test)]
+mod prop_invariants;
+#[cfg(test)]
+mod prop_regressions;
+
 /// slopmax's directory: `$SLOPMAX_HOME`, else `~/.slopmax`.
 pub fn home() -> std::path::PathBuf {
     std::env::var_os("SLOPMAX_HOME")

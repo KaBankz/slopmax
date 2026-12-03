@@ -12,7 +12,7 @@ import {
   type RequestRow,
   type RequestSender,
 } from "@slopmax/client"
-import { compact, grouped, hourCycle, timeOfDay } from "@slopmax/client/format"
+import { compact, formatIn, grouped, timeOfDay } from "@slopmax/client/format"
 import { DateTime } from "effect"
 import { isFailure, secs } from "./live.ts"
 import { count, dollars } from "./words.ts"
@@ -78,27 +78,14 @@ export const narrowed = (filter: RequestFilter): boolean =>
 export const senderTitle = (agent: RequestSender | undefined): string =>
   agent === undefined ? "Other" : agent === "slopmax" ? "Warmup" : agentFacts[agent].title
 
-const formats = new Map<string, Intl.DateTimeFormat>()
-
-const formatIn = (zone: DateTime.TimeZone, withDay: boolean): Intl.DateTimeFormat => {
-  const timeZone = DateTime.zoneToString(zone)
-  const key = `${withDay} ${hourCycle()} ${timeZone}`
-  let format = formats.get(key)
-  if (format === undefined) {
-    format = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      ...(withDay ? { month: "short", day: "numeric" } : {}),
-      ...timeOfDay(true),
-    })
-    formats.set(key, format)
-  }
-  return format
-}
-
 /** `14:03:22`, or `Nov 14, 14:03:22` for a request on another day than `now`; on a 12-hour clock `2:03:22 PM`. */
 export const when = (at: DateTime.Utc, now: DateTime.Utc, zone: DateTime.TimeZone): string => {
   const day = (t: DateTime.Utc) => DateTime.formatIsoDate(DateTime.setZone(t, zone))
-  return DateTime.formatIntl(at, formatIn(zone, day(at) !== day(now)))
+  const format =
+    day(at) === day(now)
+      ? formatIn(zone, "timeSeconds", () => timeOfDay(true))
+      : formatIn(zone, "monthDayTimeSeconds", () => ({ month: "short", day: "numeric", ...timeOfDay(true) }))
+  return DateTime.formatIntl(at, format)
 }
 
 const ends: { readonly [K in RequestEnd]: string } = {

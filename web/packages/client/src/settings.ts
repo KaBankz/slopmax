@@ -41,13 +41,6 @@ export const isListen = Schema.makeFilter((text: string) => {
   )
 })
 
-/**
- * Where the proxy listens: `host:port`, with an IPv6 host in brackets, for
- * checking an address on its own. `Settings` states the same check after its
- * description, since the JSON Schema shows only what sits before a check.
- */
-export const Listen = Schema.String.check(isListen)
-
 /** `http://`, `socks5://` (names resolved here) or `socks5h://` (names resolved by the proxy). */
 export const isProxyUrl = Schema.makeFilter((text: string) => {
   const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(text)?.[1]?.toLowerCase()

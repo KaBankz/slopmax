@@ -26,6 +26,10 @@ pub mod notify;
 pub mod paths;
 pub mod pool;
 pub mod pricing;
+#[cfg(test)]
+mod prop_invariants;
+#[cfg(test)]
+mod prop_regressions;
 pub mod provider;
 pub mod quota;
 pub mod report;
