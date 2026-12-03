@@ -6,6 +6,7 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ### Changed
 
+- The usage by machine the dashboard and the terminal UI show (and `/slopmax/api/usage` for today, 7 days and 30 days) is counted from the history slopmax keeps in memory instead of read from the ledger each time: with a year of history at 4,000 requests a day, 30 days take 0.8 ms instead of 115 ms and 7 days 0.4 ms instead of 36. Costs can differ from before in the 15th digit, from adding in another order. `--range all` still reads the ledger.
 - A Claude conversation that moves to another account drops the advisor results the old account made in one pass over the request instead of one per result: 0.8 ms instead of 29 for a 4.5 MB conversation with 400 of them, time every other stream used to wait out.
 
 ## [0.26.1] - 2026-12-01

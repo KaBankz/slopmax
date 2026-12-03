@@ -151,7 +151,7 @@ pub fn build(
     summarize(&entries, since, by, prices, names, here)
 }
 
-fn summarize(
+pub(crate) fn summarize(
     entries: &[Entry],
     since: Timestamp,
     by: &str,

@@ -491,6 +491,46 @@ impl App {
         .await
     }
 
+    /// The usage from `since` on grouped `by` something, by display name:
+    /// from the index kept of the ledger when it holds `since` (built the
+    /// first time), else read from the ledger. `here` names the machine of
+    /// the requests sent with the owner key.
+    pub async fn usage(
+        self: &Arc<Self>,
+        since: Timestamp,
+        by: &'static str,
+        here: &'static str,
+    ) -> crate::summary::Summary {
+        let app = Arc::clone(self);
+        crate::blocking::run(move || {
+            let names: HashMap<String, String> = app
+                .pool
+                .accounts()
+                .iter()
+                .map(|a| (a.id.clone(), a.name()))
+                .collect();
+            let (config, usage) = (app.config(), app.home.usage());
+            let now = Timestamp::now();
+            let counted = || {
+                app.hours
+                    .summary(since, now, by, &config.prices, &names, here)
+            };
+            if crate::history::index::Kept::holds(since, now) {
+                let counted = counted().or_else(|| {
+                    app.hours.build(&usage, &app.home.windows(), now, |start| {
+                        app.ledger.mark(start)
+                    });
+                    counted()
+                });
+                if let Some(summary) = counted {
+                    return summary;
+                }
+            }
+            crate::summary::build(&usage, since, by, &config.prices, &names, here)
+        })
+        .await
+    }
+
     /// A page of the ledger's requests from `since` on: the totals counted
     /// from the index kept of the ledger, built the first time, and the rows
     /// read from the hours they are in.

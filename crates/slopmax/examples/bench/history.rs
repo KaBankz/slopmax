@@ -1,5 +1,5 @@
-//! What the dashboard waits for on `/slopmax/api/history` and
-//! `/slopmax/api/requests`: a ledger written as one machine's would be,
+//! What the dashboard waits for on `/slopmax/api/history`,
+//! `/slopmax/api/requests` and `/slopmax/api/usage`: a ledger written as one machine's would be,
 //! then the daemon serving it and asked for each range over one kept-alive
 //! connection, so the time is the HTTP round trip with the answer.
 //!
@@ -267,8 +267,16 @@ pub fn serve(home: &str, rounds: usize, out: &str, settle: u64) -> Result<()> {
         ("30d", "model", "range=30d&model=claude-haiku-4-5&limit=100"),
     ];
     let rounds = rounds.clamp(1, 20);
-    for (range, what, query) in pages {
+    let pages = pages.map(|(range, what, query)| {
         let path = format!("/slopmax/api/requests?{query}");
+        ("requests", range, what, path)
+    });
+    // And the usage by machine the dashboard and the TUI show beside them.
+    let usage = ["today", "7d", "30d"].map(|range| {
+        let path = format!("/slopmax/api/usage?range={range}&by=machine");
+        ("usage", range, "machine", path)
+    });
+    for (kind, range, what, path) in pages.into_iter().chain(usage) {
         let mut times: Vec<Duration> = (0..rounds)
             .map(|_| {
                 let started = Instant::now();
@@ -279,7 +287,7 @@ pub fn serve(home: &str, rounds: usize, out: &str, settle: u64) -> Result<()> {
         times.sort();
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
         println!(
-            "requests {range:>5} {what:<6}: min {:9.2} p50 {:9.2} max {:9.2} ms",
+            "{kind:<8} {range:>5} {what:<7}: min {:9.2} p50 {:9.2} max {:9.2} ms",
             ms(times[0]),
             ms(times[times.len() / 2]),
             ms(times[times.len() - 1]),

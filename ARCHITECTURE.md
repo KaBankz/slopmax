@@ -260,7 +260,7 @@ State a format cannot carry back is kept by slopmax: the encrypted reasoning an 
 
 Each task reads the config as it runs, so a changed setting turns it on or off without a restart. A task that panics is logged and runs again on schedule.
 
-Everything runs on one thread unless `SLOPMAX_WORKERS` asks for more (`daemon::runtime`), so nothing on it may block: file locks, the ledger reads behind `/slopmax/api/usage` and the history index's first build, and saves run through `blocking::run`. The one disk write left on the request path is the ledger's: one `write` per request to the month file it keeps open.
+Everything runs on one thread unless `SLOPMAX_WORKERS` asks for more (`daemon::runtime`), so nothing on it may block: file locks, the history index's first build (which `/slopmax/api/usage` then counts its last month from, reading the ledger only for `all`), and saves run through `blocking::run`. The one disk write left on the request path is the ledger's: one `write` per request to the month file it keeps open.
 
 Stopping (a signal or `POST /slopmax/shutdown`) cancels `App::stop`, and then runs in order: the listener closes and open connections drain (event streams end at once), the background loops end and the work they started finishes (`App::tasks`), a token refresh in flight saves what it got (`auth::settle`), state is saved by the only writer left, and the ledger is synced to disk.
 
