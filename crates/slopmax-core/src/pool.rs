@@ -465,8 +465,17 @@ impl Pool {
                     .insert(s.session, binding);
             }
         }
+        // A state written before resets were capped may hold one far off.
+        let mut states: HashMap<String, AccountState> = state.accounts.into_iter().collect();
+        for account in states.values_mut() {
+            let cap = account.limits.observed_at.unwrap_or(now) + LONGEST_BLOCK;
+            for window in &mut account.limits.windows {
+                window.resets_at = window.resets_at.map(|at| at.min(cap));
+            }
+            account.blocked_until = account.blocked_until.map(|at| at.min(now + LONGEST_BLOCK));
+        }
         let inner = Inner {
-            states: state.accounts.into_iter().collect(),
+            states,
             sessions,
             agents: state.agents,
             pins: state.pins,
@@ -872,12 +881,25 @@ impl Pool {
     /// Folds a reading in under one lock, so no reader sees the windows a
     /// `complete` reading drops before it adds its own.
     fn fold(&self, id: &str, mut limits: Limits, complete: bool, now: Timestamp) {
-        // A reset further off than any window lasts is a bad value.
-        for window in &mut limits.windows {
-            window.resets_at = window.resets_at.map(|at| at.min(now + LONGEST_BLOCK));
-        }
         let mut inner = self.lock();
         let state = inner.state_mut(id);
+        // A reset further off than any window lasts is a bad value: taken
+        // as [`LONGEST_BLOCK`] from the first reading that gave it, and
+        // kept there while later readings give it again, so it reads as
+        // one period rather than a new one each time.
+        let cap = now + LONGEST_BLOCK;
+        for window in &mut limits.windows {
+            if window.resets_at.is_some_and(|at| at > cap) {
+                let held = state
+                    .limits
+                    .windows
+                    .iter()
+                    .find(|old| old.same_slot(window))
+                    .and_then(|old| old.resets_at)
+                    .filter(|at| *at > now && *at <= cap);
+                window.resets_at = Some(held.unwrap_or(cap));
+            }
+        }
         if complete {
             state.limits.keep_slots(&limits);
         }

@@ -1034,12 +1034,17 @@ impl Kept {
         }
     }
 
-    /// Forgets the index, for the next reader to read the ledger again:
-    /// once another process (a daemon this one took over from) may have
-    /// written to it. Waits for a build under way.
-    pub fn forget(&self) {
+    /// Forgets the index when `stale` says the ledger holds what it lacks
+    /// (another process, a daemon this one took over from, wrote to it),
+    /// for the next reader to read the ledger again. Readers asking at
+    /// once wait for each other, so none passes with the index stale while
+    /// another forgets it; and for a build under way. Blocks: for a
+    /// blocking thread.
+    pub fn forget_if(&self, stale: impl FnOnce() -> bool) {
         let _one = self.building.lock().unwrap_or_else(|p| p.into_inner());
-        *self.stage() = Stage::Cold;
+        if stale() {
+            *self.stage() = Stage::Cold;
+        }
     }
 
     /// Whether the index is kept already, so a history needs no file.
@@ -1536,10 +1541,9 @@ mod tests {
         assert_eq!(answered(&kept, now), 2, "not in the index");
         // A requests page marks the ledger too; that tells nothing away.
         ours.mark(&mut || {});
-        assert!(ours.written_elsewhere(), "the other daemon's answer");
+        kept.forget_if(|| ours.written_elsewhere());
+        assert!(!kept.is_ready(), "the other daemon's answer");
         assert!(!ours.written_elsewhere(), "told once");
-        kept.forget();
-        assert!(!kept.is_ready());
         build();
         assert_eq!(answered(&kept, now), 3);
     }

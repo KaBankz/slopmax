@@ -62,7 +62,7 @@ impl Window {
         }
     }
 
-    fn same_slot(&self, other: &Window) -> bool {
+    pub(crate) fn same_slot(&self, other: &Window) -> bool {
         self.span == other.span && self.model == other.model
     }
 }

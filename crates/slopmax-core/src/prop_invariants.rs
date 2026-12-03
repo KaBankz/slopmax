@@ -189,6 +189,75 @@ fn a_full_window_returns_however_far_off_its_reset() {
     assert!(pool.pick(&codex_pick, later).is_ok());
 }
 
+/// A far-off reset given again by later readings stays where the first
+/// put it: capped afresh each time, it moved on with every reading, which
+/// read as a new period and recorded a reset that never happened.
+#[test]
+fn a_far_off_reset_read_again_is_one_period() {
+    let now = now();
+    let reading = |at: Timestamp| {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-codex-primary-used-percent",
+            HeaderValue::from_static("100"),
+        );
+        headers.insert(
+            "x-codex-primary-window-minutes",
+            HeaderValue::from_static("10080"),
+        );
+        headers.insert(
+            "x-codex-primary-reset-at",
+            HeaderValue::from_static("9000000000"),
+        );
+        ProviderId::Codex
+            .get()
+            .limits(&headers, at)
+            .expect("a reading")
+    };
+    let codex = account(ProviderId::Codex, 0);
+    let pool = Pool::new(
+        Strategy::FillFirst,
+        SignedDuration::from_mins(60),
+        State::default(),
+    );
+    pool.sync(vec![codex.clone()]);
+    pool.observe(&codex.id, reading(now), now);
+    let first = pool.state(&codex.id).limits.windows[0].resets_at;
+    let later = now + SignedDuration::from_hours(2);
+    pool.observe(&codex.id, reading(later), later);
+    assert_eq!(pool.state(&codex.id).limits.windows[0].resets_at, first);
+    assert!(pool.take_lapses(later).is_empty());
+}
+
+/// A `state.toml` written before resets were capped may hold a full
+/// window, or a block, centuries off: capped as it is read.
+#[test]
+fn a_far_off_reset_saved_earlier_is_capped_as_it_is_read() {
+    let now = Timestamp::now();
+    let far = Timestamp::from_second(9_000_000_000).unwrap();
+    let codex = account(ProviderId::Codex, 0);
+    let saved = crate::pool::AccountState {
+        limits: crate::limits::Limits::observed(
+            vec![crate::limits::Window::new("7d", 100.0, Some(far))],
+            now,
+        )
+        .unwrap(),
+        blocked_until: Some(far),
+        ..Default::default()
+    };
+    let mut state = State::default();
+    state.accounts.insert(codex.id.clone(), saved);
+    let pool = Pool::new(Strategy::FillFirst, SignedDuration::from_mins(60), state);
+    pool.sync(vec![codex.clone()]);
+    let codex_pick = pick(ProviderId::Codex, None, None);
+    assert!(
+        pool.pick(&codex_pick, now + SignedDuration::from_hours(24))
+            .is_err()
+    );
+    let later = now + LONGEST_BLOCK + SignedDuration::from_secs(1);
+    assert!(pool.pick(&codex_pick, later).is_ok());
+}
+
 /// An upstream that reports a count past what TOML holds (any compatible
 /// server may) used to make every later save of `state.toml` fail, so a
 /// restart lost every session and block.

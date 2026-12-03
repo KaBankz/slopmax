@@ -174,14 +174,31 @@ impl Ledger {
     /// finishing its answers) wrote to the ledger since this one last
     /// looked: what is kept of the ledger, read before, misses that. Each
     /// write is told once.
+    ///
+    /// The files are listed without holding up writes, which run on the
+    /// proxy's thread: a write that lands meanwhile is in what is known but
+    /// not yet in the lengths listed, so it never reads as another's, and
+    /// another's that it hides is told by the next call.
     pub fn written_elsewhere(&self) -> bool {
-        let mut writer = self.open.lock().unwrap_or_else(|p| p.into_inner());
-        if writer.known.is_none() {
+        if self.writer().known.is_none() {
             return false;
         }
         let lengths = self.lengths();
-        writer.saw(&lengths);
+        let mut writer = self.writer();
+        if let Some(known) = &mut writer.known {
+            let mut grew = false;
+            for (path, len) in lengths {
+                let seen = known.entry(path).or_default();
+                grew |= len > *seen;
+                *seen = (*seen).max(len);
+            }
+            writer.foreign |= grew;
+        }
         std::mem::take(&mut writer.foreign)
+    }
+
+    fn writer(&self) -> std::sync::MutexGuard<'_, Writer> {
+        self.open.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Each month file and its length.

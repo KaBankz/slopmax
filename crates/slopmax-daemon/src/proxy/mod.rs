@@ -468,9 +468,7 @@ impl App {
     /// answers), so the next read counts what it wrote. Blocks while a
     /// build runs: for a blocking thread.
     fn keep_up(&self) {
-        if self.ledger.written_elsewhere() {
-            self.hours.forget();
-        }
+        self.hours.forget_if(|| self.ledger.written_elsewhere());
     }
 
     /// What went through over `range`, by display name, from the index
