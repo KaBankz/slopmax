@@ -34,6 +34,15 @@ use crate::wire::Usage;
 
 /// How long to sit out an account after a quota refusal without a reset time.
 pub const DEFAULT_BLOCK: SignedDuration = SignedDuration::from_mins(5);
+
+/// Until when an account its provider called spent sits out: the reset the
+/// provider gave while it is still ahead, else [`DEFAULT_BLOCK`]. A reset
+/// already past (`Retry-After: 0`, a date behind this machine's clock)
+/// would block nothing, and every request would try the spent account
+/// first.
+pub fn spent_until(until: Option<Timestamp>, now: Timestamp) -> Timestamp {
+    until.filter(|at| *at > now).unwrap_or(now + DEFAULT_BLOCK)
+}
 /// How long to sit out an account after short-term throttling.
 pub const DEFAULT_THROTTLE: SignedDuration = SignedDuration::from_secs(30);
 

@@ -39,6 +39,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 workspace = true
 
 [dev-dependencies]
+# Property tests of the invariants the code relies on (prop_invariants.rs).
+proptest.workspace = true
 # The bodies of the stand-in servers in tests.
 bytes.workspace = true
 # Release archives built in tests.

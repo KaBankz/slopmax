@@ -13,7 +13,7 @@ const SECS_PER_DAY: i64 = 86_400;
 
 /// A signed span of time with nanosecond precision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SignedDuration(i64);
+pub struct SignedDuration(pub(crate) i64);
 
 impl SignedDuration {
     pub const ZERO: Self = Self(0);
@@ -55,7 +55,7 @@ impl SignedDuration {
 
 /// A UTC instant with nanosecond precision, covering the years 1678–2261.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Timestamp(i64);
+pub struct Timestamp(pub(crate) i64);
 
 impl Timestamp {
     pub const UNIX_EPOCH: Self = Self(0);
@@ -184,13 +184,44 @@ impl Timestamp {
     /// offset on that day: across a daylight saving change, the offset of
     /// the day itself rather than today's.
     pub fn local_midnight(year: i64, month: u32, day: u32) -> Option<Self> {
-        let mut at = Self::midnight(year, month, day, SignedDuration::ZERO)?;
+        Self::midnight_in(year, month, day, Self::local_offset)
+    }
+
+    /// Midnight starting `(year, month, day)` in the zone whose UTC offset
+    /// at each instant `offset_at` gives.
+    pub(crate) fn midnight_in(
+        year: i64,
+        month: u32,
+        day: u32,
+        offset_at: impl Fn(Self) -> SignedDuration,
+    ) -> Option<Self> {
+        let utc = Self::midnight(year, month, day, SignedDuration::ZERO)?;
+        let mut at = utc;
         // The offset at a guess decides the next guess; two settle it, as
         // offsets change by at most a day.
-        for _ in 0..2 {
-            at = Self::midnight(year, month, day, at.local_offset())?;
+        let mut guesses = [utc; 4];
+        for guess in &mut guesses[..2] {
+            at = Self::midnight(year, month, day, offset_at(at))?;
+            *guess = at;
         }
-        Some(at)
+        // Where the clocks change at midnight, they do not: where it is
+        // skipped (Chile, Paraguay, Cuba, the Azores), they swap between the
+        // moment the day starts and an hour before it, still the day
+        // before; where the first hour comes twice, they find the second.
+        // Midnight at the offsets in force a day either side covers both
+        // sides of any change near the day, and the day starts at the
+        // earliest guess that falls on it.
+        let span = SignedDuration::from_secs(SECS_PER_DAY);
+        guesses[2] = Self::midnight(year, month, day, offset_at(utc - span))?;
+        guesses[3] = Self::midnight(year, month, day, offset_at(utc + span))?;
+        let on_the_day = |t: Self| t.date(offset_at(t)) == (year, month, day);
+        Some(
+            guesses
+                .into_iter()
+                .filter(|t| on_the_day(*t))
+                .min()
+                .unwrap_or(at),
+        )
     }
 
     /// The date `days` after `(year, month, day)`, or before it when
@@ -251,7 +282,7 @@ impl Timestamp {
         SignedDuration::ZERO
     }
 
-    fn civil(self) -> (Civil, u32) {
+    pub(crate) fn civil(self) -> (Civil, u32) {
         let secs = self.as_second();
         let nanos = self.0.rem_euclid(NANOS_PER_SEC) as u32;
         let (year, month, day) = civil_from_days(secs.div_euclid(SECS_PER_DAY));
@@ -342,7 +373,12 @@ impl FromStr for Timestamp {
             day: num(8..10)?,
             hour: num(11..13)?,
             minute: num(14..16)?,
-            second: num(17..19)?.min(59),
+            // A leap second reads as the second before it; 61 and up are
+            // no seconds at all.
+            second: match num(17..19)? {
+                60 => 59,
+                second => second,
+            },
         };
 
         let mut at = 19;
@@ -400,19 +436,19 @@ const MONTHS: [&str; 12] = [
 ];
 
 /// A proleptic Gregorian date and time of day.
-struct Civil {
-    year: i64,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
+pub(crate) struct Civil {
+    pub(crate) year: i64,
+    pub(crate) month: u32,
+    pub(crate) day: u32,
+    pub(crate) hour: u32,
+    pub(crate) minute: u32,
+    pub(crate) second: u32,
 }
 
 impl Civil {
     /// The instant this local time denotes at `offset` seconds east of UTC,
     /// or `None` if a field is out of range.
-    fn to_timestamp(&self, offset: i64, nanos: u32) -> Option<Timestamp> {
+    pub(crate) fn to_timestamp(&self, offset: i64, nanos: u32) -> Option<Timestamp> {
         let valid = (1..=12).contains(&self.month)
             && (1..=days_in_month(self.year, self.month)).contains(&self.day)
             && self.hour < 24
@@ -425,18 +461,18 @@ impl Civil {
         let secs = days * SECS_PER_DAY
             + i64::from(self.hour * 3_600 + self.minute * 60 + self.second)
             - offset;
-        let nanos = secs
-            .checked_mul(NANOS_PER_SEC)?
-            .checked_add(i64::from(nanos))?;
-        Some(Timestamp(nanos))
+        // Wide enough for the second before the earliest instant: its
+        // fraction brings it back in range.
+        let nanos = i128::from(secs) * i128::from(NANOS_PER_SEC) + i128::from(nanos);
+        i64::try_from(nanos).ok().map(Timestamp)
     }
 }
 
-fn is_leap(year: i64) -> bool {
+pub(crate) fn is_leap(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
-fn days_in_month(year: i64, month: u32) -> u32 {
+pub(crate) fn days_in_month(year: i64, month: u32) -> u32 {
     match month {
         2 if is_leap(year) => 29,
         2 => 28,
@@ -446,7 +482,7 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 }
 
 /// Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);
@@ -457,7 +493,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 }
 
 /// The date `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);

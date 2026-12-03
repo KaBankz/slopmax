@@ -150,6 +150,46 @@ pub struct Frame {
 /// Takes the first whole frame off the front of `buf`, if one is there.
 /// Pure: it reads nothing, so it is tested and fuzzed on bytes alone.
 pub fn parse(buf: &mut BytesMut) -> io::Result<Option<Frame>> {
+    let Some(head) = head(buf)? else {
+        return Ok(None);
+    };
+    let Head {
+        fin,
+        opcode,
+        key,
+        at,
+        end,
+    } = head;
+    if buf.len() < end {
+        // Room for the rest, so it arrives in as few reads as it can.
+        buf.reserve(end - buf.len());
+        return Ok(None);
+    }
+    let mut frame = buf.split_to(end);
+    let mut payload = frame.split_off(at).to_vec();
+    if let Some(key) = key {
+        apply_mask(&mut payload, key);
+    }
+    Ok(Some(Frame {
+        fin,
+        opcode,
+        payload,
+    }))
+}
+
+/// A frame's header, read: the payload is `buf[at..end]`, masked with
+/// `key` when there is one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Head {
+    pub fin: bool,
+    pub opcode: u8,
+    pub key: Option<[u8; 4]>,
+    pub at: usize,
+    pub end: usize,
+}
+
+/// Reads the header at the front of `buf`: `None` until all of it is there.
+pub(crate) fn head(buf: &[u8]) -> io::Result<Option<Head>> {
     let Some(&[first, second]) = buf.get(..2).map(|h| <&[u8; 2]>::try_from(h).unwrap()) else {
         return Ok(None);
     };
@@ -183,21 +223,12 @@ pub fn parse(buf: &mut BytesMut) -> io::Result<Option<Frame>> {
     } else {
         None
     };
-    let end = at + len as usize;
-    if buf.len() < end {
-        // Room for the rest, so it arrives in as few reads as it can.
-        buf.reserve(end - buf.len());
-        return Ok(None);
-    }
-    let mut frame = buf.split_to(end);
-    let mut payload = frame.split_off(at).to_vec();
-    if let Some(key) = key {
-        apply_mask(&mut payload, key);
-    }
-    Ok(Some(Frame {
+    Ok(Some(Head {
         fin,
         opcode,
-        payload,
+        key,
+        at,
+        end: at + len as usize,
     }))
 }
 
@@ -212,7 +243,7 @@ fn message(opcode: u8, payload: Vec<u8>) -> io::Result<Message> {
 }
 
 /// XORs `data` with the repeating `key`, eight bytes at a time.
-fn apply_mask(data: &mut [u8], key: [u8; 4]) {
+pub(crate) fn apply_mask(data: &mut [u8], key: [u8; 4]) {
     let word = u64::from_ne_bytes([
         key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3],
     ]);
@@ -226,17 +257,58 @@ fn apply_mask(data: &mut [u8], key: [u8; 4]) {
     }
 }
 
+/// A close frame's payload: the code, then as much of the reason as fits a
+/// control frame (125 bytes in all), cut between characters so it stays
+/// UTF-8, as RFC 6455 requires of it.
+pub(crate) fn close_payload(code: u16, reason: &str) -> Vec<u8> {
+    let mut end = reason.len().min(123);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut data = code.to_be_bytes().to_vec();
+    data.extend_from_slice(&reason.as_bytes()[..end]);
+    data
+}
+
+/// Writes one whole frame of `payload` into `frame`, masked with `key` when
+/// there is one (a client's frames).
+pub(crate) fn encode(frame: &mut Vec<u8>, opcode: u8, payload: &[u8], key: Option<[u8; 4]>) {
+    frame.clear();
+    frame.reserve(payload.len() + 14);
+    frame.push(0x80 | opcode);
+    let mask_bit = if key.is_some() { 0x80 } else { 0 };
+    match payload.len() {
+        n if n < 126 => frame.push(mask_bit | n as u8),
+        n if n <= usize::from(u16::MAX) => {
+            frame.push(mask_bit | 126);
+            frame.extend_from_slice(&(n as u16).to_be_bytes());
+        }
+        n => {
+            frame.push(mask_bit | 127);
+            frame.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+    }
+    if let Some(key) = key {
+        frame.extend_from_slice(&key);
+        let start = frame.len();
+        frame.extend_from_slice(payload);
+        apply_mask(&mut frame[start..], key);
+    } else {
+        frame.extend_from_slice(payload);
+    }
+}
+
 /// Mask keys for one connection: drawn from the system's RNG once, then
 /// from xorshift, so a frame costs no system call. Masks keep a browser's
 /// proxies from reading frames as HTTP; they need not be secret.
-struct Masks(u64);
+pub(crate) struct Masks(pub(crate) u64);
 
 impl Masks {
     fn new() -> Self {
         Self(u64::from_ne_bytes(slopmax_common::ids::random::<8>()) | 1)
     }
 
-    fn next(&mut self) -> [u8; 4] {
+    pub(crate) fn next(&mut self) -> [u8; 4] {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -278,41 +350,12 @@ impl<W: AsyncWrite + Unpin> Writer<W> {
             Message::Ping(data) => (PING, data.into()),
             Message::Pong(data) => (PONG, data.into()),
             Message::Close(None) => (CLOSE, Vec::new().into()),
-            Message::Close(Some((code, reason))) => {
-                let mut data = code.to_be_bytes().to_vec();
-                // Control frames hold at most 125 bytes.
-                let reason = &reason.as_bytes()[..reason.len().min(123)];
-                data.extend_from_slice(reason);
-                (CLOSE, data.into())
-            }
+            Message::Close(Some((code, reason))) => (CLOSE, close_payload(*code, reason).into()),
         };
         // One buffer per writer, reused: one write per frame.
-        let frame = &mut self.frame;
-        frame.clear();
-        frame.reserve(payload.len() + 14);
-        frame.push(0x80 | opcode);
-        let mask_bit = if self.masks.is_some() { 0x80 } else { 0 };
-        match payload.len() {
-            n if n < 126 => frame.push(mask_bit | n as u8),
-            n if n <= usize::from(u16::MAX) => {
-                frame.push(mask_bit | 126);
-                frame.extend_from_slice(&(n as u16).to_be_bytes());
-            }
-            n => {
-                frame.push(mask_bit | 127);
-                frame.extend_from_slice(&(n as u64).to_be_bytes());
-            }
-        }
-        if let Some(masks) = &mut self.masks {
-            let key = masks.next();
-            frame.extend_from_slice(&key);
-            let start = frame.len();
-            frame.extend_from_slice(&payload);
-            apply_mask(&mut frame[start..], key);
-        } else {
-            frame.extend_from_slice(&payload);
-        }
-        self.inner.write_all(frame).await?;
+        let key = self.masks.as_mut().map(Masks::next);
+        encode(&mut self.frame, opcode, &payload, key);
+        self.inner.write_all(&self.frame).await?;
         self.inner.flush().await
     }
 }

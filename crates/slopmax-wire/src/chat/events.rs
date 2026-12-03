@@ -25,7 +25,9 @@ pub struct Events {
     /// Tools the client declared as freeform, whose calls carry
     /// `{"input": …}` here.
     freeform: HashSet<String>,
-    calls: BTreeMap<u64, Partial>,
+    /// Calls by their index, then by which call at that index (a server
+    /// may reuse one).
+    calls: BTreeMap<(u64, u32), Partial>,
     finish: Option<String>,
     usage: Option<Usage>,
     done: bool,
@@ -101,8 +103,23 @@ impl Events {
                 .get("index")
                 .and_then(Value::as_u64)
                 .unwrap_or(position as u64);
-            let partial = self.calls.entry(index).or_default();
-            if let Some(id) = call.get("id").and_then(Value::as_str) {
+            let id = call.get("id").and_then(Value::as_str);
+            // Another id where a call is already gathering is another call:
+            // servers that send each call whole and without an index
+            // (Gemini's among them) put every one at position 0.
+            let key = match self.calls.range((index, 0)..=(index, u32::MAX)).next_back() {
+                Some((&(_, turn), held))
+                    if id.is_some_and(|id| {
+                        !id.is_empty() && !held.id.is_empty() && id != held.id
+                    }) =>
+                {
+                    (index, turn.saturating_add(1))
+                }
+                Some((&key, _)) => key,
+                None => (index, 0),
+            };
+            let partial = self.calls.entry(key).or_default();
+            if let Some(id) = id {
                 partial.id = id.to_owned();
             }
             if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {

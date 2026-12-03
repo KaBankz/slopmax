@@ -30,6 +30,8 @@ toml_edit.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+# Property tests of the invariants the code relies on (prop_invariants.rs).
+proptest.workspace = true
 # Gzipped answers, as Anthropic sends them.
 flate2.workspace = true
 # Request bodies zstd-compressed, as Grok Build sends them.

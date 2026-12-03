@@ -21,6 +21,8 @@ libc.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Time"] }
 
 [dev-dependencies]
+# Property tests of the invariants the code relies on (prop_invariants.rs).
+proptest.workspace = true
 serde_json.workspace = true
 
 [lints]
