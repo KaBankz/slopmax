@@ -581,8 +581,8 @@ impl Index {
         tally
     }
 
-    /// What the requests from `since` on came to, grouped `by` one of
-    /// [`summary::GROUPS`], as [`summary::build`] counts them from the
+    /// What the requests from `since` on came to, grouped `by` day, model,
+    /// account or machine, as [`summary::build`] counts them from the
     /// ledger: counted here, so no line is read. `since` starts a local
     /// hour (the ranges start at midnight): the index holds whole hours.
     /// `names` and `here` are as [`summary::build`] takes them.
@@ -1587,7 +1587,7 @@ mod tests {
             let mut read = entries.clone();
             read.retain(|e| e.at >= since);
             read.sort_by_key(|e| e.at);
-            for by in summary::GROUPS {
+            for by in ["day", "model", "account", "machine"] {
                 for here in [summary::HERE_LOCAL, summary::HERE_HUB] {
                     let counted = index.summary(since, by, &prices, &names, here);
                     let summed = summary::summarize(&read, since, by, &prices, &names, here);

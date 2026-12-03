@@ -16,12 +16,12 @@ pub mod responses;
 pub mod sse;
 pub mod translate;
 
-#[cfg(test)]
-mod prop_regressions;
 #[cfg(kani)]
 mod kani_proofs;
 #[cfg(test)]
 mod prop_invariants;
+#[cfg(test)]
+mod prop_regressions;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
