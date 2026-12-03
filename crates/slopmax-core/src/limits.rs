@@ -62,7 +62,7 @@ impl Window {
         }
     }
 
-    pub(crate) fn same_slot(&self, other: &Window) -> bool {
+    fn same_slot(&self, other: &Window) -> bool {
         self.span == other.span && self.model == other.model
     }
 }
@@ -108,14 +108,6 @@ pub const UNKNOWN_SCORE: f64 = 101.0;
 
 /// Age after which a reading without reset times no longer blocks.
 const STALE_AFTER: SignedDuration = SignedDuration::from_mins(5);
-
-/// The furthest a provider's reset is taken at its word: a little past the
-/// longest window any provider has (SuperGrok's month). A reset further off
-/// is a bad value, and would keep the account out of the pool for years:
-/// a reading's is taken as this long from the reading
-/// ([`crate::pool::Pool::observe`]), a refusal's as this long from the
-/// refusal ([`crate::pool::spent_until`]).
-pub const LONGEST_RESET: SignedDuration = SignedDuration::from_hours(31 * 24);
 
 impl Limits {
     /// A reading taken at `now`, or `None` when it carries no windows.

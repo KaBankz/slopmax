@@ -36,9 +36,11 @@ use crate::wire::Usage;
 pub const DEFAULT_BLOCK: SignedDuration = SignedDuration::from_mins(5);
 
 /// The longest an account its provider called spent sits out on the
-/// provider's word ([`crate::limits::LONGEST_RESET`]). A reset further out
-/// is a bad value, and would keep the account out of the pool for years.
-pub const LONGEST_BLOCK: SignedDuration = crate::limits::LONGEST_RESET;
+/// provider's word: a little past the longest window any provider has
+/// (SuperGrok's month). A reset further out is a bad value, and would
+/// keep the account out of the pool for years. (A full window's reset
+/// needs no cap: the usage polled every few minutes replaces it.)
+pub const LONGEST_BLOCK: SignedDuration = SignedDuration::from_hours(31 * 24);
 
 /// Until when an account its provider called spent sits out: the reset the
 /// provider gave while it is still ahead, at most [`LONGEST_BLOCK`] away,
@@ -465,13 +467,10 @@ impl Pool {
                     .insert(s.session, binding);
             }
         }
-        // A state written before resets were capped may hold one far off.
+        // A state written before refusals' resets were capped may hold a
+        // block centuries off.
         let mut states: HashMap<String, AccountState> = state.accounts.into_iter().collect();
         for account in states.values_mut() {
-            let cap = account.limits.observed_at.unwrap_or(now) + LONGEST_BLOCK;
-            for window in &mut account.limits.windows {
-                window.resets_at = window.resets_at.map(|at| at.min(cap));
-            }
             account.blocked_until = account.blocked_until.map(|at| at.min(now + LONGEST_BLOCK));
         }
         let inner = Inner {
@@ -880,26 +879,9 @@ impl Pool {
 
     /// Folds a reading in under one lock, so no reader sees the windows a
     /// `complete` reading drops before it adds its own.
-    fn fold(&self, id: &str, mut limits: Limits, complete: bool, now: Timestamp) {
+    fn fold(&self, id: &str, limits: Limits, complete: bool, now: Timestamp) {
         let mut inner = self.lock();
         let state = inner.state_mut(id);
-        // A reset further off than any window lasts is a bad value: taken
-        // as [`LONGEST_BLOCK`] from the first reading that gave it, and
-        // kept there while later readings give it again, so it reads as
-        // one period rather than a new one each time.
-        let cap = now + LONGEST_BLOCK;
-        for window in &mut limits.windows {
-            if window.resets_at.is_some_and(|at| at > cap) {
-                let held = state
-                    .limits
-                    .windows
-                    .iter()
-                    .find(|old| old.same_slot(window))
-                    .and_then(|old| old.resets_at)
-                    .filter(|at| *at > now && *at <= cap);
-                window.resets_at = Some(held.unwrap_or(cap));
-            }
-        }
         if complete {
             state.limits.keep_slots(&limits);
         }
