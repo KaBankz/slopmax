@@ -240,7 +240,7 @@ impl Inbound {
 }
 
 /// How many times the body's top level names a `model`.
-fn models_named(body: &[u8]) -> usize {
+pub(super) fn models_named(body: &[u8]) -> usize {
     use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
     struct Count;
     impl<'de> Visitor<'de> for Count {
@@ -1381,7 +1381,7 @@ fn limit_reached(dialect: Dialect, provider: ProviderId, until: Timestamp) -> Re
 /// Code tells a session keyed to a gateway nothing of the reset headers, so
 /// clients that run it, such as T3 Code, read when it can serve again from
 /// the error's text.
-fn reset_after(secs: i64) -> String {
+pub(super) fn reset_after(secs: i64) -> String {
     let parts: Vec<String> = [
         (secs / 3600, "h"),
         (secs % 3600 / 60, "m"),

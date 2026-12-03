@@ -1,6 +1,6 @@
 //! ChatGPT Plus/Pro/Team subscriptions, as used by Codex.
 
-mod credits;
+pub(crate) mod credits;
 pub mod limits;
 pub mod oauth;
 pub mod wire;

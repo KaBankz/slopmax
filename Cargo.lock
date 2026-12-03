@@ -1801,6 +1801,7 @@ dependencies = [
 name = "slopmax-api"
 version = "0.26.1"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "slopmax-common",
@@ -1826,6 +1827,7 @@ version = "0.26.1"
 dependencies = [
  "base64 0.23.1",
  "libc",
+ "proptest",
  "ring",
  "serde",
  "serde_json",
@@ -1842,6 +1844,7 @@ dependencies = [
  "flate2",
  "http",
  "memchr",
+ "proptest",
  "ring",
  "serde",
  "serde_json",
@@ -1871,6 +1874,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "memchr",
+ "proptest",
  "ruzstd",
  "serde",
  "serde_json",
@@ -1917,6 +1921,7 @@ dependencies = [
  "crossterm",
  "futures-core",
  "insta",
+ "proptest",
  "ratatui",
  "ring",
  "rustix",

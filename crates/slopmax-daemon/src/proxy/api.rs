@@ -51,7 +51,7 @@ type Answer = Result<Response, ApiError>;
 
 /// One endpoint, with what its path names.
 #[derive(Debug, PartialEq, Eq)]
-enum Route<'a> {
+pub(super) enum Route<'a> {
     Status,
     Refresh,
     Sync,
@@ -89,7 +89,7 @@ enum Route<'a> {
 
 impl<'a> Route<'a> {
     /// The endpoint `method` and `path` (below the API's prefix) name.
-    fn parse(method: &Method, path: &'a str) -> Option<Self> {
+    pub(super) fn parse(method: &Method, path: &'a str) -> Option<Self> {
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
         let agent = |id: &str| serde_json::from_value::<AgentId>(id.into()).ok();
         let provider = |id: &str| serde_json::from_value::<slopmax_api::Provider>(id.into()).ok();

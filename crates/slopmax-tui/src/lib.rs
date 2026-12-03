@@ -18,6 +18,8 @@ mod format;
 mod fx;
 mod logo;
 mod notify;
+#[cfg(test)]
+mod prop_regressions;
 mod resume;
 mod status;
 mod terminal;

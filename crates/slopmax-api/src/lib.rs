@@ -21,6 +21,8 @@ pub mod tailnet;
 
 mod error;
 mod ids;
+#[cfg(test)]
+mod prop_regressions;
 mod tagged;
 
 pub use error::ApiError;

@@ -72,7 +72,7 @@ impl RefreshError {
 
 /// What an error page says, on one line short enough to show beside an
 /// account: an HTML page's title, or the start of the text.
-fn brief(body: &str) -> Option<String> {
+pub(crate) fn brief(body: &str) -> Option<String> {
     const MAX: usize = 120;
     let body = body.trim();
     let lower = body.to_ascii_lowercase();

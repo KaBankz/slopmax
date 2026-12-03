@@ -11,6 +11,8 @@ mod api;
 mod forward;
 mod hub;
 mod models;
+#[cfg(test)]
+mod prop_regressions;
 mod relay;
 mod socket;
 mod start;
