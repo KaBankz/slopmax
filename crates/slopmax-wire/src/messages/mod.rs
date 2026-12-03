@@ -3,6 +3,8 @@
 pub mod reply;
 pub mod request;
 
+use std::ops::Range;
+
 use serde_json::{Value, json};
 
 use super::Outcome;
@@ -36,12 +38,8 @@ pub fn rename_advisor(body: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
     let tools = rawjson::find(body, &[Seg::Key("tools")])?;
     memchr::memmem::find(&body[tools], b"\"advisor_")?;
     let renamed = serde_json::to_vec(to).expect("strings serialize");
-    let mut out = None::<Vec<u8>>;
-    // Last to first, so the ranges still ahead stay where they are.
-    for tool in rawjson::elements(body, &[Seg::Key("tools")])
-        .into_iter()
-        .rev()
-    {
+    let mut at = Vec::new();
+    for tool in rawjson::elements(body, &[Seg::Key("tools")]) {
         let tool_body = &body[tool.clone()];
         let advisor = rawjson::find_str(tool_body, &[Seg::Key("type")])
             .is_some_and(|kind| kind.starts_with("advisor_"));
@@ -51,11 +49,12 @@ pub fn rename_advisor(body: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
         let (true, Some(model)) = (advisor, model) else {
             continue;
         };
-        let at = tool.start + model.start..tool.start + model.end;
-        let edited = out.as_deref().unwrap_or(body);
-        out = Some(rawjson::splice(edited, at, &renamed));
+        at.push(tool.start + model.start..tool.start + model.end);
     }
-    out
+    (!at.is_empty()).then(|| {
+        let edits = at.iter().map(|at| (at.clone(), &renamed[..]));
+        rawjson::splice_all(body, edits)
+    })
 }
 
 /// The name of Claude Code's advisor, a server tool.
@@ -100,12 +99,11 @@ pub fn strip_advisor(body: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<u8>
     memchr::memmem::find(body, b"\"advisor")?;
     let messages = rawjson::find(body, &[Seg::Key("messages")])?;
     memchr::memmem::find(&body[messages], b"\"advisor")?;
-    let mut out = None::<Vec<u8>>;
-    // Last to first, so the ranges still ahead stay where they are.
-    for message in rawjson::elements(body, &[Seg::Key("messages")])
-        .into_iter()
-        .rev()
-    {
+    // Each edited turn's new content, first to last, written into one copy
+    // of the body at the end: a copy per turn would cost a long
+    // conversation's whole length again for each.
+    let mut edits: Vec<(Range<usize>, Vec<u8>)> = Vec::new();
+    for message in rawjson::elements(body, &[Seg::Key("messages")]) {
         let turn = &body[message.clone()];
         if rawjson::find_str(turn, &[Seg::Key("role")]).as_deref() != Some("assistant") {
             continue;
@@ -136,14 +134,12 @@ pub fn strip_advisor(body: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<u8>
         let Some(at) = rawjson::find(turn, &[Seg::Key("content")]) else {
             continue;
         };
-        let at = message.start + at.start..message.start + at.end;
-        out = Some(rawjson::splice(
-            out.as_deref().unwrap_or(body),
-            at,
-            &content,
-        ));
+        edits.push((message.start + at.start..message.start + at.end, content));
     }
-    out
+    (!edits.is_empty()).then(|| {
+        let edits = edits.iter().map(|(at, content)| (at.clone(), &content[..]));
+        rawjson::splice_all(body, edits)
+    })
 }
 
 /// Whether a 400 is Claude refusing advisor results, as it does those
@@ -351,6 +347,35 @@ mod tests {
             strip_advisor(only, |_| false).unwrap(),
             br#"{"messages":[{"role":"assistant","content":[{"type":"text","text":"[Advisor response]"}]}]}"#
         );
+    }
+
+    #[test]
+    fn a_long_conversation_loses_each_foreign_advisor_turn_and_nothing_else() {
+        let (mut sent, mut kept) = (Vec::new(), Vec::new());
+        for i in 0..60 {
+            let user = format!(r#"{{"role":"user","content":"go on {i}"}}"#);
+            let call = format!(
+                r#"{{"type":"server_tool_use","id":"srvtoolu_{i}","name":"advisor","input":{{}}}},{{"type":"advisor_tool_result","tool_use_id":"srvtoolu_{i}","content":{{"type":"advisor_redacted_result","encrypted_content":"E{i}"}}}},"#
+            );
+            let text = format!(r#"{{"type":"text","text":"step {i}"}}"#);
+            let turn = |call: &str| format!(r#"{{"role":"assistant","content":[{call}{text}]}}"#);
+            sent.extend([user.clone(), turn(&call)]);
+            // Every third call was this account's own.
+            kept.extend([user, turn(if i % 3 == 0 { &call } else { "" })]);
+        }
+        let body = |turns: &[String]| format!(r#"{{"messages":[{}]}}"#, turns.join(","));
+        let stripped = strip_advisor(body(&sent).as_bytes(), |id| {
+            id.trim_start_matches("srvtoolu_").parse::<u32>().unwrap() % 3 == 0
+        });
+        assert_eq!(stripped.unwrap(), body(&kept).into_bytes());
+    }
+
+    #[test]
+    fn edits_land_in_one_copy() {
+        let body = b"0123456789";
+        let edits = [(1..3, &b"ab"[..]), (5..5, b"+"), (8..10, b"")];
+        assert_eq!(rawjson::splice_all(body, edits), b"0ab34+567");
+        assert_eq!(rawjson::splice_all(body, []), body);
     }
 
     #[test]

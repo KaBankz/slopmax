@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Changed
+
+- A Claude conversation that moves to another account drops the advisor results the old account made in one pass over the request instead of one per result: 0.8 ms instead of 29 for a 4.5 MB conversation with 400 of them, time every other stream used to wait out.
+
 ## [0.26.1] - 2026-12-01
 
 ### Fixed

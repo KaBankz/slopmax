@@ -85,10 +85,25 @@ pub fn elements(body: &[u8], path: &[Seg]) -> Vec<Range<usize>> {
 
 /// `body` with `range` replaced by `with`.
 pub fn splice(body: &[u8], range: Range<usize>, with: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(body.len() + with.len());
-    out.extend_from_slice(&body[..range.start]);
-    out.extend_from_slice(with);
-    out.extend_from_slice(&body[range.end..]);
+    splice_all(body, [(range, with)])
+}
+
+/// `body` with each range replaced by what it is paired with, in one copy
+/// of the body however many there are. The ranges come in order and do not
+/// overlap.
+pub fn splice_all<'a>(
+    body: &[u8],
+    edits: impl IntoIterator<Item = (Range<usize>, &'a [u8])> + Clone,
+) -> Vec<u8> {
+    let added: usize = edits.clone().into_iter().map(|(_, with)| with.len()).sum();
+    let mut out = Vec::with_capacity(body.len() + added);
+    let mut copied = 0;
+    for (range, with) in edits {
+        out.extend_from_slice(&body[copied..range.start]);
+        out.extend_from_slice(with);
+        copied = range.end;
+    }
+    out.extend_from_slice(&body[copied..]);
     out
 }
 
