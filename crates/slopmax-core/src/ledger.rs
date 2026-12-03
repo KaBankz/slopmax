@@ -2,6 +2,7 @@
 //! answered or failed, in monthly files (`~/.slopmax/usage/2026-10.jsonl`).
 //! `slopmax usage` reads it back.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -121,6 +122,11 @@ struct Writer {
     line: Vec<u8>,
     /// Entries a failed write lost since the daemon started.
     dropped: u64,
+    /// Each month file's length as this process last saw it: at the last
+    /// [`Ledger::mark`], plus what it wrote since. Unknown before a mark.
+    known: Option<HashMap<PathBuf, u64>>,
+    /// Another process wrote to the ledger since `known` was taken.
+    foreign: bool,
 }
 
 impl Ledger {
@@ -157,8 +163,29 @@ impl Ledger {
     /// file's length then: everything written before is within those
     /// lengths, everything after is not.
     pub fn mark(&self, start: &mut dyn FnMut()) -> Vec<(PathBuf, u64)> {
-        let _writer = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        let mut writer = self.open.lock().unwrap_or_else(|p| p.into_inner());
         start();
+        let lengths = self.lengths();
+        writer.saw(&lengths);
+        lengths
+    }
+
+    /// Whether another process (a daemon this one took over from, still
+    /// finishing its answers) wrote to the ledger since this one last
+    /// looked: what is kept of the ledger, read before, misses that. Each
+    /// write is told once.
+    pub fn written_elsewhere(&self) -> bool {
+        let mut writer = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        if writer.known.is_none() {
+            return false;
+        }
+        let lengths = self.lengths();
+        writer.saw(&lengths);
+        std::mem::take(&mut writer.foreign)
+    }
+
+    /// Each month file and its length.
+    fn lengths(&self) -> Vec<(PathBuf, u64)> {
         let Ok(listing) = fs::read_dir(&self.dir) else {
             return Vec::new();
         };
@@ -226,6 +253,19 @@ impl Ledger {
 }
 
 impl Writer {
+    /// Takes the files' `lengths` as known, noting any that grew past what
+    /// this process's own writes account for. A file gone or cut short
+    /// (removed by hand) is no other writer.
+    fn saw(&mut self, lengths: &[(PathBuf, u64)]) {
+        if let Some(known) = &self.known {
+            let grew = lengths
+                .iter()
+                .any(|(path, len)| *len > known.get(path).copied().unwrap_or(0));
+            self.foreign |= grew;
+        }
+        self.known = Some(lengths.iter().cloned().collect());
+    }
+
     fn append(&mut self, dir: &Path, entry: &Entry) -> std::io::Result<()> {
         self.append_line(dir, entry.at, entry)
     }
@@ -249,7 +289,11 @@ impl Writer {
         self.line.clear();
         serde_json::to_writer(&mut self.line, value).map_err(std::io::Error::other)?;
         self.line.push(b'\n');
-        file.write_all(&self.line)
+        file.write_all(&self.line)?;
+        if let Some(known) = &mut self.known {
+            *known.entry(file_for(dir, at)).or_default() += self.line.len() as u64;
+        }
+        Ok(())
     }
 }
 

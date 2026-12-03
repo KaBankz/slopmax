@@ -11,7 +11,7 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ### Fixed
 
-- After the proxy moves to a new binary (an update, a restart through the login service), the usage the dashboard shows for today, 7 days and 30 days counts the answers the old process finished while it drained, once it is done.
+- After the proxy moves to a new binary (an update, a restart through the login service), the usage the dashboard shows for today, 7 days and 30 days counts the answers the old process finishes while it drains. They were missing from those ranges, and from the history, until the next restart.
 - A request to the tailnet's private path from another local user is no longer taken for Tailscale's when it closes its connection right after sending. Linux lists a closed socket as root's, and slopmax read that as tailscaled's, so it believed the tailnet identity the request claimed. Only an open connection's owner counts now.
 - An account its provider calls spent with a reset already past (`Retry-After: 0`, or a date this machine's clock has passed) sits out for the default five minutes. It was blocked until a moment already gone, so every request tried the spent account first, and a Codex WebSocket reconnected to it.
 - An upstream that answers with an error's headers and then never sends its body no longer holds the request: slopmax waits ten seconds for the body, then moves on to the next account. It waited until the connection closed.

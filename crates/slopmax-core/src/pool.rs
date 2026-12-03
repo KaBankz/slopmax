@@ -871,7 +871,11 @@ impl Pool {
 
     /// Folds a reading in under one lock, so no reader sees the windows a
     /// `complete` reading drops before it adds its own.
-    fn fold(&self, id: &str, limits: Limits, complete: bool, now: Timestamp) {
+    fn fold(&self, id: &str, mut limits: Limits, complete: bool, now: Timestamp) {
+        // A reset further off than any window lasts is a bad value.
+        for window in &mut limits.windows {
+            window.resets_at = window.resets_at.map(|at| at.min(now + LONGEST_BLOCK));
+        }
         let mut inner = self.lock();
         let state = inner.state_mut(id);
         if complete {

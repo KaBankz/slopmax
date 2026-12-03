@@ -167,6 +167,24 @@ fn a_full_window_returns_however_far_off_its_reset() {
         pool.pick(&codex_pick, now + SignedDuration::from_hours(24))
             .is_err()
     );
+    // A later reading that leaves the full window out keeps it as it was,
+    // and does not move its end on.
+    let mut partial = HeaderMap::new();
+    partial.insert(
+        "x-codex-secondary-used-percent",
+        HeaderValue::from_static("10"),
+    );
+    partial.insert(
+        "x-codex-secondary-window-minutes",
+        HeaderValue::from_static("300"),
+    );
+    let seen = now + SignedDuration::from_hours(24 * 20);
+    let partial = ProviderId::Codex
+        .get()
+        .limits(&partial, seen)
+        .expect("a reading");
+    pool.observe(&codex.id, partial, seen);
+    assert!(pool.pick(&codex_pick, seen).is_err());
     let later = now + LONGEST_BLOCK + SignedDuration::from_secs(1);
     assert!(pool.pick(&codex_pick, later).is_ok());
 }

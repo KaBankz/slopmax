@@ -31,6 +31,8 @@ pub struct Events {
     calls: BTreeMap<(u32, u64), Partial>,
     /// The latest round a call started in.
     round: u32,
+    /// The round of the latest call at each index.
+    latest: BTreeMap<u64, u32>,
     finish: Option<String>,
     usage: Option<Usage>,
     done: bool,
@@ -115,12 +117,11 @@ impl Events {
             // carries.
             let starts = name.is_some_and(|name| !name.is_empty());
             let held = self
-                .calls
-                .iter()
-                .filter(|((_, at), _)| *at == index)
-                .max_by_key(|((round, _), _)| *round);
+                .latest
+                .get(&index)
+                .and_then(|&round| Some(((round, index), self.calls.get(&(round, index))?)));
             let key = match held {
-                Some((&(round, _), held))
+                Some(((round, _), held))
                     if starts
                         && id.is_some_and(|id| {
                             !id.is_empty() && !held.id.is_empty() && id != held.id
@@ -129,9 +130,10 @@ impl Events {
                     self.round = self.round.max(round.saturating_add(1));
                     (self.round, index)
                 }
-                Some((&key, _)) => key,
+                Some((key, _)) => key,
                 None => (self.round, index),
             };
+            self.latest.insert(index, key.0);
             let partial = self.calls.entry(key).or_default();
             if let Some(id) = id {
                 partial.id = id.to_owned();

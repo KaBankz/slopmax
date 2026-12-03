@@ -463,6 +463,16 @@ impl App {
             });
     }
 
+    /// Forgets the index kept of the ledger when another process wrote to
+    /// the ledger since (the daemon this one took over from, finishing its
+    /// answers), so the next read counts what it wrote. Blocks while a
+    /// build runs: for a blocking thread.
+    fn keep_up(&self) {
+        if self.ledger.written_elsewhere() {
+            self.hours.forget();
+        }
+    }
+
     /// What went through over `range`, by display name, from the index
     /// kept of the ledger: built as the daemon starts, or else the first
     /// time it is asked for.
@@ -481,6 +491,7 @@ impl App {
             let config = app.config();
             let prices = crate::history::Prices::of(&config);
             let now = Timestamp::now();
+            app.keep_up();
             if let Some(history) = app.hours.history(range, now, &prices, &names) {
                 return history;
             }
@@ -515,6 +526,7 @@ impl App {
                 .collect();
             let (config, usage) = (app.config(), app.home.usage());
             let now = Timestamp::now();
+            app.keep_up();
             let counted = || {
                 app.hours
                     .summary(since, now, by, &config.prices, &names, here)
@@ -548,6 +560,7 @@ impl App {
         crate::blocking::run(move || {
             let (config, usage) = (app.config(), app.home.usage());
             let now = Timestamp::now();
+            app.keep_up();
             // Counted as of the ledger's lengths then, so the rows read
             // are the ones counted; the ledger is not held while counting.
             let count = || {

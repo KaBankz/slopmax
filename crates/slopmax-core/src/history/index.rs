@@ -1509,10 +1509,11 @@ mod tests {
 
     /// A daemon handed the proxy keeps an index while the one it took
     /// over from still records the answers it finishes: those went
-    /// uncounted for as long as the index was kept. Forgotten once that
-    /// one is done, the index reads them from the ledger.
+    /// uncounted for as long as the index was kept. The ledger tells what
+    /// another process wrote from what this one did, and the index,
+    /// forgotten then, reads it.
     #[test]
-    fn a_forgotten_index_counts_what_another_daemon_wrote() {
+    fn what_another_daemon_wrote_is_counted() {
         let now = Timestamp::now();
         let dir = crate::testkit::temp_dir("kept-forget");
         let usage = dir.join("usage");
@@ -1524,19 +1525,23 @@ mod tests {
         let build = || {
             kept.build(&usage, &dir.join("windows"), now, |start| ours.mark(start));
         };
+        assert!(!ours.written_elsewhere(), "nothing known before a mark");
         theirs.record(&settled(now, "a"));
         build();
         assert_eq!(answered(&kept, now), 1);
-        theirs.record(&settled(now, "b"));
-        assert_eq!(
-            answered(&kept, now),
-            1,
-            "the other daemon's answer is not seen"
-        );
+        ours.record_then(&settled(now, "b"), |entry| kept.add(entry));
+        assert!(!ours.written_elsewhere(), "its own answer");
+        assert_eq!(answered(&kept, now), 2);
+        theirs.record(&settled(now, "c"));
+        assert_eq!(answered(&kept, now), 2, "not in the index");
+        // A requests page marks the ledger too; that tells nothing away.
+        ours.mark(&mut || {});
+        assert!(ours.written_elsewhere(), "the other daemon's answer");
+        assert!(!ours.written_elsewhere(), "told once");
         kept.forget();
         assert!(!kept.is_ready());
         build();
-        assert_eq!(answered(&kept, now), 2);
+        assert_eq!(answered(&kept, now), 3);
     }
 
     #[test]
