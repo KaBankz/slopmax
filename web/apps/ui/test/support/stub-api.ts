@@ -48,7 +48,7 @@ import {
   SlopmaxApi,
   Stopping,
 } from "@slopmax/client/api"
-import { MemoryFileSystem } from "@slopmax/test"
+import { noFiles } from "@slopmax/test"
 import { DateTime, Deferred, Duration, Effect, Layer, PubSub, Redacted, Stream } from "effect"
 import { Etag, FetchHttpClient, HttpClient, HttpPlatform, HttpRouter, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
@@ -673,7 +673,7 @@ export const makeStub = (options: StubOptions = {}): Stub => {
     options.key === undefined
       ? Layer.succeed(OwnerKey, { bearer: (effect) => effect, header: (effect) => effect })
       : OwnerKey.layer(Effect.succeed(Redacted.make(options.key)))
-  const platform = Layer.mergeAll(HttpPlatform.layer, Etag.layer).pipe(Layer.provideMerge(MemoryFileSystem.layer))
+  const platform = Layer.mergeAll(HttpPlatform.layer, Etag.layer).pipe(Layer.provideMerge(noFiles))
   const live = HttpApiBuilder.layer(SlopmaxApi).pipe(
     Layer.provide(Layer.mergeAll(System, Accounts, Logins, Config, Agents, UsageGroup, Events, Notify, Tailnet)),
     Layer.provide([owner, InputErrors.layer]),

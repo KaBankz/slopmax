@@ -4,7 +4,7 @@
 // words people read, errors keep their statuses, and the event stream arrives
 // as events.
 import { describe, expect } from "bun:test"
-import { it, MemoryFileSystem } from "@slopmax/test"
+import { it, noFiles } from "@slopmax/test"
 import { DateTime, Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { Etag, HttpPlatform, HttpRouter } from "effect/http"
 import { HttpApiBuilder, HttpApiTest } from "effect/http-api"
@@ -184,7 +184,7 @@ const Tailnet = HttpApiBuilder.group(SlopmaxApi, "tailnet", (handlers) =>
 )
 
 const handlers = Layer.mergeAll(System, Accounts, Logins, Config, Agents, UsageGroup, Events, Notify, Tailnet)
-const platform = Layer.mergeAll(HttpPlatform.layer, Etag.layer).pipe(Layer.provideMerge(MemoryFileSystem.layer))
+const platform = Layer.mergeAll(HttpPlatform.layer, Etag.layer).pipe(Layer.provideMerge(noFiles))
 
 const ApiLive = HttpApiBuilder.layer(SlopmaxApi).pipe(
   Layer.provide(handlers),
