@@ -13,6 +13,7 @@ use http::StatusCode;
 use tokio::sync::mpsc;
 
 use crate::account::{Account, Store, Tokens};
+use crate::net::client::RequestBuilder;
 use crate::net::{Client, Origins};
 use crate::provider::ProviderId;
 use crate::time::Timestamp;
@@ -68,6 +69,27 @@ impl RefreshError {
             }
         }
     }
+}
+
+/// Sends a token refresh and reads a successful answer as `T`; a refusal is
+/// classified, and anything that keeps the answer from being read is
+/// transient.
+pub(crate) async fn refreshed<T: serde::de::DeserializeOwned>(
+    request: RequestBuilder,
+) -> Result<T, RefreshError> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| RefreshError::Transient(e.into()))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| RefreshError::Transient(e.into()))?;
+    if !status.is_success() {
+        return Err(RefreshError::classify(status, &text));
+    }
+    serde_json::from_slice(text.as_bytes()).map_err(|e| RefreshError::Transient(e.into()))
 }
 
 /// What an error page says, on one line short enough to show beside an

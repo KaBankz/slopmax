@@ -265,23 +265,8 @@ pub async fn refresh(http: &Client, refresh_token: &str) -> Result<Grant, Refres
         "scope": SCOPES,
     });
     let now = Timestamp::now();
-    let response = http
-        .post(TOKEN_URL)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| RefreshError::Transient(e.into()))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|e| RefreshError::Transient(e.into()))?;
-    if status.is_success() {
-        let token: TokenResponse = serde_json::from_slice(text.as_bytes())
-            .map_err(|e| RefreshError::Transient(e.into()))?;
-        return Ok(token.grant(now));
-    }
-    Err(RefreshError::classify(status, &text))
+    let token: TokenResponse = auth::refreshed(http.post(TOKEN_URL).json(&body)).await?;
+    Ok(token.grant(now))
 }
 
 #[cfg(test)]
