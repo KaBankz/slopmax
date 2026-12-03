@@ -2,18 +2,14 @@
   "name": "@slopmax/test",
   "private": true,
   "type": "module",
-  "description": "Test support for every package: it.effect / it.live / it.layer and an in-memory FileSystem",
+  "description": "Test support for every package: it.effect / it.live / it.layer, and a file system with no files",
   "//": {
-    "effect": "The only runtime dependency: the helpers build on effect/testing, FileSystem and Path, so any package can use them, including the browser-bound client.",
-    "@effect/platform-bun": "Dev only. The MemoryFileSystem tests run the same checks on the real disk as on MemoryFileSystem. src/ never imports it."
+    "effect": "The only dependency: the helpers build on effect/testing, FileSystem and Path, so any package can use them, including the browser-bound client."
   },
   "exports": {
     ".": "./src/index.ts"
   },
   "dependencies": {
     "effect": "4.1.1"
-  },
-  "devDependencies": {
-    "@effect/platform-bun": "4.1.1"
   }
 }

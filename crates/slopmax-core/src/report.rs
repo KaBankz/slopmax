@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
+use slopmax_api::report::{Condition, Note};
 
 use crate::account::{Account, Store};
 use crate::auth;
@@ -88,50 +89,26 @@ pub struct AccountReport {
     pub state: AccountState,
 }
 
-/// Where an account stands, most pressing first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Condition {
-    /// Its sign-in stopped working; only signing in again fixes it.
-    SignInNeeded(String),
-    Disabled,
-    /// Out of quota until then.
-    Limited(Timestamp),
-    /// Briefly held back by the provider.
-    Throttled,
-    /// Serving this many sessions.
-    Active(usize),
-    Ready,
-}
-
-/// A note beside an account's condition.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Note {
-    Pinned,
-    Priority(i32),
-    /// The tool whose copy of the tokens slopmax follows.
-    Follows(String),
-    ResetCredits(u32),
-    /// Requests served, and the tokens they used.
-    Served {
-        requests: u64,
-        tokens: u64,
-    },
-    LastError(String),
-}
-
 impl AccountReport {
+    /// Where the account stands, most pressing first.
     pub fn condition(&self, now: Timestamp) -> Condition {
         let state = &self.state;
         if let Some(error) = &self.auth_error {
-            Condition::SignInNeeded(error.clone())
+            Condition::SignInNeeded {
+                error: error.clone(),
+            }
         } else if self.disabled {
             Condition::Disabled
         } else if let Some(until) = state.limited_until(now) {
-            Condition::Limited(until)
+            Condition::Limited { until }
         } else if state.throttled_until.is_some_and(|at| at > now) {
-            Condition::Throttled
+            Condition::Throttled {
+                until: state.throttled_until,
+            }
         } else if self.sessions > 0 {
-            Condition::Active(self.sessions)
+            Condition::Active {
+                sessions: self.sessions as u64,
+            }
         } else {
             Condition::Ready
         }
@@ -145,14 +122,18 @@ impl AccountReport {
             notes.push(Note::Pinned);
         }
         if self.priority != 0 {
-            notes.push(Note::Priority(self.priority));
+            notes.push(Note::Priority {
+                value: self.priority,
+            });
         }
         if let Some(tool) = &self.follows {
-            notes.push(Note::Follows(tool.clone()));
+            notes.push(Note::Follows { tool: tool.clone() });
         }
         match state.credits_left(now) {
             0 => {}
-            credits => notes.push(Note::ResetCredits(credits)),
+            credits => notes.push(Note::Resets {
+                count: credits.into(),
+            }),
         }
         if state.usage.requests > 0 {
             notes.push(Note::Served {
@@ -164,7 +145,9 @@ impl AccountReport {
         // limited.
         let explained = self.auth_error.is_some() || state.limited_until(now).is_some();
         if let Some(error) = state.last_error.as_ref().filter(|_| !explained) {
-            notes.push(Note::LastError(error.clone()));
+            notes.push(Note::LastError {
+                text: error.clone(),
+            });
         }
         notes
     }
@@ -382,14 +365,22 @@ mod tests {
         );
         let mut account = report.accounts[0].clone();
         let condition = |a: &AccountReport| a.condition(now);
-        assert!(matches!(condition(&account), Condition::SignInNeeded(_)));
+        assert!(matches!(
+            condition(&account),
+            Condition::SignInNeeded { .. }
+        ));
         account.auth_error = None;
         assert_eq!(condition(&account), Condition::Disabled);
         account.disabled = false;
-        assert_eq!(condition(&account), Condition::Throttled);
+        assert_eq!(
+            condition(&account),
+            Condition::Throttled {
+                until: Some(ts(1_030))
+            }
+        );
         account.state.throttled_until = None;
         account.sessions = 2;
-        assert_eq!(condition(&account), Condition::Active(2));
+        assert_eq!(condition(&account), Condition::Active { sessions: 2 });
     }
 
     fn subscription(provider: ProviderId, email: &str) -> Account {
@@ -437,7 +428,10 @@ mod tests {
         let full = windowed(vec![Window::new("5h", 100.0, Some(ts(4_600)))]);
         let report = report_of(vec![account], HashMap::from([(id, full)]));
         let mut account = report.accounts[0].clone();
-        assert_eq!(account.condition(now), Condition::Limited(ts(4_600)));
+        assert_eq!(
+            account.condition(now),
+            Condition::Limited { until: ts(4_600) }
+        );
         account.state = AccountState::default();
         assert_eq!(account.condition(now), Condition::Ready);
         // A throttle that has passed no longer counts.
@@ -480,14 +474,18 @@ mod tests {
             account.notes(now),
             vec![
                 Note::Pinned,
-                Note::Priority(5),
-                Note::Follows("cliproxyapi".into()),
-                Note::ResetCredits(2),
+                Note::Priority { value: 5 },
+                Note::Follows {
+                    tool: "cliproxyapi".into()
+                },
+                Note::Resets { count: 2 },
                 Note::Served {
                     requests: 3,
                     tokens: 1_200
                 },
-                Note::LastError("upstream 500".into()),
+                Note::LastError {
+                    text: "upstream 500".into()
+                },
             ]
         );
 
@@ -497,7 +495,7 @@ mod tests {
             !account
                 .notes(now)
                 .iter()
-                .any(|n| matches!(n, Note::LastError(_)))
+                .any(|n| matches!(n, Note::LastError { .. }))
         );
         // Limited: likewise.
         account.auth_error = None;
@@ -506,7 +504,7 @@ mod tests {
             !account
                 .notes(now)
                 .iter()
-                .any(|n| matches!(n, Note::LastError(_)))
+                .any(|n| matches!(n, Note::LastError { .. }))
         );
 
         // A plain account has no notes at all.

@@ -23,9 +23,9 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use http::HeaderMap;
 use serde_json::{Value, json};
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{Item, Table, value};
 
-use super::{Agent, shell_quote};
+use super::{Agent, read_toml, shell_quote};
 use crate::config::Config;
 use crate::fsx;
 use crate::import::Found;
@@ -262,16 +262,6 @@ pub(crate) fn signed_in(config: &Path) -> bool {
     )
 }
 
-fn read_toml(path: &Path) -> Result<DocumentMut> {
-    match fs::read_to_string(path) {
-        Ok(text) => text
-            .parse()
-            .with_context(|| format!("parsing {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DocumentMut::new()),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use http::HeaderValue;
@@ -418,7 +408,7 @@ mod tests {
         GrokBuild.setup(&config(), &file, &mut saved).unwrap();
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.contains(r#"cli_chat_proxy_base_url = "http://127.0.0.1:7567/grok/v1""#));
-        let doc: DocumentMut = text.parse().unwrap();
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
         assert_eq!(
             doc["grok_com_config"]["auth_provider_command"].as_str(),
             Some("echo sm-test")

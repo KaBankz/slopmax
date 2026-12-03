@@ -29,7 +29,7 @@ pub struct Callback {
     pub state: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Params {
     code: Option<String>,
     state: Option<String>,
@@ -75,9 +75,7 @@ pub fn parse_pasted(input: &str) -> Result<Callback> {
         None => {
             return Params {
                 code: Some(input.into()),
-                state: None,
-                error: None,
-                error_description: None,
+                ..Params::default()
             }
             .into_callback();
         }
@@ -88,12 +86,7 @@ pub fn parse_pasted(input: &str) -> Result<Callback> {
 
 /// Decodes the OAuth parameters from a URL query string.
 fn parse_query(query: &str) -> Params {
-    let mut params = Params {
-        code: None,
-        state: None,
-        error: None,
-        error_description: None,
-    };
+    let mut params = Params::default();
     for (key, value) in form::decode(query) {
         let slot = match key.as_str() {
             "code" => &mut params.code,

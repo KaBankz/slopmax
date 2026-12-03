@@ -183,23 +183,9 @@ pub async fn refresh(http: &Client, refresh_token: &str) -> Result<Grant, Refres
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,
     });
-    let response = http
-        .post(format!("{ISSUER}/oauth/token"))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| RefreshError::Transient(e.into()))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|e| RefreshError::Transient(e.into()))?;
-    if status.is_success() {
-        let token: TokenResponse = serde_json::from_slice(text.as_bytes())
-            .map_err(|e| RefreshError::Transient(e.into()))?;
-        return Ok(token.grant());
-    }
-    Err(RefreshError::classify(status, &text))
+    let request = http.post(format!("{ISSUER}/oauth/token")).json(&body);
+    let token: TokenResponse = auth::refreshed(request).await?;
+    Ok(token.grant())
 }
 
 #[derive(Debug, Deserialize)]
