@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.26.2] - 2026-12-03
+
 ### Changed
 
 - The usage by machine the dashboard and the terminal UI show (and `/slopmax/api/usage` for today, 7 days and 30 days) is counted from the history slopmax keeps in memory instead of read from the ledger each time: with a year of history at 4,000 requests a day, 30 days take 0.8 ms instead of 115 ms and 7 days 0.4 ms instead of 36. Costs can differ from before in the 15th digit, from adding in another order. `--range all` still reads the ledger.
@@ -751,7 +753,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.26.1...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.26.2...HEAD
+[0.26.2]: https://github.com/KaBankz/slopmax/compare/v0.26.1...v0.26.2
 [0.26.1]: https://github.com/KaBankz/slopmax/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/KaBankz/slopmax/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/KaBankz/slopmax/compare/v0.24.0...v0.25.0
