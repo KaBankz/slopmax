@@ -150,8 +150,11 @@ pub async fn serve_with(
 ) -> Result<Stopped> {
     let mut launchd = false;
     let mut launchd_socket = false;
+    // Another daemon may still be finishing its answers into the ledger.
+    let mut follows = false;
     let (serving, listener, ready) = match handoff::Inherited::take() {
         Some(inherited) => {
+            follows = true;
             launchd_socket = inherited.launchd;
             let (listener, lock, ready) = inherited.ready();
             write_pid(&home)?;
@@ -170,6 +173,7 @@ pub async fn serve_with(
                 (serve_lock(&home)?, bind(config.listen)?, None)
             }
             Some(kept) => {
+                follows = true;
                 launchd = kept.by == supervisor::Keeper::Launchd;
                 launchd_socket = launchd;
                 let addr = kept.listener.local_addr()?;
@@ -215,6 +219,16 @@ pub async fn serve_with(
     #[cfg(not(unix))]
     let _ = app.handles.set(handoff::Handles {});
     *app.serving.lock().unwrap_or_else(|p| p.into_inner()) = Some(serving);
+    if follows {
+        // The daemon this one took over from records the answers it
+        // finishes for up to its drain, after an index of the ledger may
+        // be kept here: forgotten then, the index is read again with them.
+        let app = Arc::clone(&app);
+        tokio::spawn(async move {
+            tokio::time::sleep(handoff::DRAIN + Duration::from_secs(60)).await;
+            app.hours.forget();
+        });
+    }
 
     // Logins, removals and `slopmax account use` from the CLI are told to the
     // daemon at once (`/slopmax/api/sync`); the rescan catches the rest.

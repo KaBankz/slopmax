@@ -1034,6 +1034,14 @@ impl Kept {
         }
     }
 
+    /// Forgets the index, for the next reader to read the ledger again:
+    /// once another process (a daemon this one took over from) may have
+    /// written to it. Waits for a build under way.
+    pub fn forget(&self) {
+        let _one = self.building.lock().unwrap_or_else(|p| p.into_inner());
+        *self.stage() = Stage::Cold;
+    }
+
     /// Whether the index is kept already, so a history needs no file.
     pub fn is_ready(&self) -> bool {
         matches!(*self.stage(), Stage::Ready(_))
@@ -1497,6 +1505,38 @@ mod tests {
             })
             .unwrap();
         assert_eq!(tally.matched, 3, "and the next count has it, once");
+    }
+
+    /// A daemon handed the proxy keeps an index while the one it took
+    /// over from still records the answers it finishes: those went
+    /// uncounted for as long as the index was kept. Forgotten once that
+    /// one is done, the index reads them from the ledger.
+    #[test]
+    fn a_forgotten_index_counts_what_another_daemon_wrote() {
+        let now = Timestamp::now();
+        let dir = crate::testkit::temp_dir("kept-forget");
+        let usage = dir.join("usage");
+        let (ours, theirs) = (
+            crate::ledger::Ledger::at(usage.clone()),
+            crate::ledger::Ledger::at(usage.clone()),
+        );
+        let kept = Kept::default();
+        let build = || {
+            kept.build(&usage, &dir.join("windows"), now, |start| ours.mark(start));
+        };
+        theirs.record(&settled(now, "a"));
+        build();
+        assert_eq!(answered(&kept, now), 1);
+        theirs.record(&settled(now, "b"));
+        assert_eq!(
+            answered(&kept, now),
+            1,
+            "the other daemon's answer is not seen"
+        );
+        kept.forget();
+        assert!(!kept.is_ready());
+        build();
+        assert_eq!(answered(&kept, now), 2);
     }
 
     #[test]

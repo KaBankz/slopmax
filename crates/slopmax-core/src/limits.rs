@@ -109,6 +109,13 @@ pub const UNKNOWN_SCORE: f64 = 101.0;
 /// Age after which a reading without reset times no longer blocks.
 const STALE_AFTER: SignedDuration = SignedDuration::from_mins(5);
 
+/// The furthest a provider's reset is taken at its word: a little past the
+/// longest window any provider has (SuperGrok's month). A full window
+/// whose reset lies further off blocks only this long from its reading,
+/// as a refusal's reset does ([`crate::pool::spent_until`]); such a reset
+/// is a bad value, and would keep the account out of the pool for years.
+pub const LONGEST_RESET: SignedDuration = SignedDuration::from_hours(31 * 24);
+
 impl Limits {
     /// A reading taken at `now`, or `None` when it carries no windows.
     pub(crate) fn observed(windows: Vec<Window>, now: Timestamp) -> Option<Self> {
@@ -186,13 +193,23 @@ impl Limits {
             .observed_at
             .is_some_and(|at| now.duration_since(at) < STALE_AFTER);
         self.shared()
-            .filter(move |w| w.is_full(now) && (fresh || w.upcoming_reset(now).is_some()))
+            .filter(move |w| w.is_full(now) && (fresh || self.reopens(w, now).is_some()))
+    }
+
+    /// When a window reopens, if still ahead: its reset, at most
+    /// [`LONGEST_RESET`] from the reading.
+    fn reopens(&self, window: &Window, now: Timestamp) -> Option<Timestamp> {
+        let at = window.upcoming_reset(now)?;
+        let at = self
+            .observed_at
+            .map_or(at, |seen| at.min(seen + LONGEST_RESET));
+        (at > now).then_some(at)
     }
 
     /// If a shared window is full, when the account is usable again: the
     /// latest reset among full windows, since every one of them must reopen.
     pub fn exhausted_until(&self, now: Timestamp) -> Option<Timestamp> {
-        self.full(now).filter_map(|w| w.upcoming_reset(now)).max()
+        self.full(now).filter_map(|w| self.reopens(w, now)).max()
     }
 
     pub fn is_exhausted(&self, now: Timestamp) -> bool {

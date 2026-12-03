@@ -41,7 +41,11 @@ fn app() -> Arc<App> {
     )
 }
 
-fn relay<B>(app: &Arc<App>, held: Vec<Bytes>, body: B) -> Relay<B> {
+fn relay<B>(app: &Arc<App>, held: Vec<Bytes>, body: B) -> Relay<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<crate::net::body::BoxError>,
+{
     let served = Served {
         id: "acct".into(),
         provider: ProviderId::Claude,
@@ -55,6 +59,7 @@ fn relay<B>(app: &Arc<App>, held: Vec<Bytes>, body: B) -> Relay<B> {
     };
     let mut headers = HeaderMap::new();
     headers.insert("content-type", HeaderValue::from_static("application/json"));
+    // As the proxy makes it (`Opened::relay`).
     Relay::new(
         body,
         held,
@@ -63,6 +68,7 @@ fn relay<B>(app: &Arc<App>, held: Vec<Bytes>, body: B) -> Relay<B> {
         Settle::new(app.clone(), served),
         Duration::from_secs(10),
     )
+    .settled_if_ended()
 }
 
 /// Sends a body as hyper's HTTP/1 server does (`proto/h1/dispatch.rs`): not
@@ -109,6 +115,18 @@ async fn an_answer_of_known_length_is_recorded_complete() {
     assert_eq!(entries[0].end, None, "complete: {:?}", entries[0].end);
     assert_eq!((entries[0].input, entries[0].output), (10, 7));
     assert!(entries[0].answered());
+}
+
+/// An empty answer of known length (a 200 with no body) is sent without
+/// its body ever being polled, and was recorded as abandoned by the agent.
+#[tokio::test]
+async fn an_empty_answer_is_recorded_complete() {
+    let app = app();
+    let sent = serve_like_hyper(relay(&app, Vec::new(), Full::new(Bytes::new()))).await;
+    assert!(sent.is_empty());
+    let entries = recorded(&app);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].end, None, "complete: {:?}", entries[0].end);
 }
 
 /// The same when the whole answer arrived while the start was held.

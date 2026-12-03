@@ -197,6 +197,22 @@ impl<B> Relay<B> {
     }
 }
 
+impl<B> Relay<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    /// Records an answer that has ended before it starts (an empty one of
+    /// known length) as complete: hyper sends it without polling the body,
+    /// so nothing else would, and dropping it would say the agent hung up.
+    pub fn settled_if_ended(mut self) -> Self {
+        if self.is_end_stream() {
+            self.end(End::Complete);
+        }
+        self
+    }
+}
+
 impl<B> Body for Relay<B>
 where
     B: Body<Data = Bytes> + Unpin,

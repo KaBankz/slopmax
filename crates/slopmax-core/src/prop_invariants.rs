@@ -131,6 +131,46 @@ fn a_spent_account_returns_however_far_off_its_reset() {
     assert!(pool.pick(&codex_pick, later).is_ok());
 }
 
+/// The same reset read from Codex's usage headers, on a full window: the
+/// reading blocked the account until then however the refusal's reset was
+/// capped.
+#[test]
+fn a_full_window_returns_however_far_off_its_reset() {
+    let now = now();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-codex-primary-used-percent",
+        HeaderValue::from_static("100"),
+    );
+    headers.insert(
+        "x-codex-primary-window-minutes",
+        HeaderValue::from_static("10080"),
+    );
+    headers.insert(
+        "x-codex-primary-reset-at",
+        HeaderValue::from_static("9000000000"),
+    );
+    let limits = ProviderId::Codex
+        .get()
+        .limits(&headers, now)
+        .expect("a reading");
+    let codex = account(ProviderId::Codex, 0);
+    let pool = Pool::new(
+        Strategy::FillFirst,
+        SignedDuration::from_mins(60),
+        State::default(),
+    );
+    pool.sync(vec![codex.clone()]);
+    pool.observe(&codex.id, limits, now);
+    let codex_pick = pick(ProviderId::Codex, None, None);
+    assert!(
+        pool.pick(&codex_pick, now + SignedDuration::from_hours(24))
+            .is_err()
+    );
+    let later = now + LONGEST_BLOCK + SignedDuration::from_secs(1);
+    assert!(pool.pick(&codex_pick, later).is_ok());
+}
+
 /// An upstream that reports a count past what TOML holds (any compatible
 /// server may) used to make every later save of `state.toml` fail, so a
 /// restart lost every session and block.

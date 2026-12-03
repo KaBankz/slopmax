@@ -1211,6 +1211,7 @@ impl Opened {
             Some(error) => relay.broken(error),
             None => relay,
         }
+        .settled_if_ended()
     }
 }
 

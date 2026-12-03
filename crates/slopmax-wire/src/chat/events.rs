@@ -25,9 +25,12 @@ pub struct Events {
     /// Tools the client declared as freeform, whose calls carry
     /// `{"input": …}` here.
     freeform: HashSet<String>,
-    /// Calls by their index, then by which call at that index (a server
-    /// may reuse one).
-    calls: BTreeMap<(u64, u32), Partial>,
+    /// Calls by the round they came in, then their index: a server that
+    /// sends each call whole and without an index starts a new round at
+    /// every chunk's position 0, so the calls keep the order they came in.
+    calls: BTreeMap<(u32, u64), Partial>,
+    /// The latest round a call started in.
+    round: u32,
     finish: Option<String>,
     usage: Option<Usage>,
     done: bool,
@@ -111,17 +114,23 @@ impl Events {
             // A fragment without a name continues the call, whatever id it
             // carries.
             let starts = name.is_some_and(|name| !name.is_empty());
-            let key = match self.calls.range((index, 0)..=(index, u32::MAX)).next_back() {
-                Some((&(_, turn), held))
+            let held = self
+                .calls
+                .iter()
+                .filter(|((_, at), _)| *at == index)
+                .max_by_key(|((round, _), _)| *round);
+            let key = match held {
+                Some((&(round, _), held))
                     if starts
                         && id.is_some_and(|id| {
                             !id.is_empty() && !held.id.is_empty() && id != held.id
                         }) =>
                 {
-                    (index, turn.saturating_add(1))
+                    self.round = self.round.max(round.saturating_add(1));
+                    (self.round, index)
                 }
                 Some((&key, _)) => key,
-                None => (index, 0),
+                None => (self.round, index),
             };
             let partial = self.calls.entry(key).or_default();
             if let Some(id) = id {

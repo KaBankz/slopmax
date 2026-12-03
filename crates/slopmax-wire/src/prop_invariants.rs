@@ -111,6 +111,43 @@ fn whole_calls_without_an_index_stay_apart() {
     assert_eq!(calls, [("a", "read", "{}"), ("b", "write", "{}")]);
 }
 
+/// Whole calls without an index, several to a chunk and over several
+/// chunks, come out in the order they were sent.
+#[test]
+fn whole_calls_without_an_index_keep_their_order() {
+    let mut events = Events::new(HashSet::new());
+    let mut out = Vec::new();
+    for pair in [["a", "b"], ["c", "d"], ["e", "f"]] {
+        let calls: Vec<Value> = pair
+            .iter()
+            .map(|id| json!({"id": id, "type": "function", "function": {"name": id, "arguments": "{}"}}))
+            .collect();
+        events.feed(
+            &json!({"choices": [{"delta": {"tool_calls": calls}}]}),
+            &mut out,
+        );
+    }
+    events.feed(
+        &json!({"choices": [{"delta": {"tool_calls": [
+            {"id": "g", "type": "function", "function": {"name": "g", "arguments": "{}"}}
+        ]}}]}),
+        &mut out,
+    );
+    events.feed(
+        &json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+        &mut out,
+    );
+    events.finish(&mut out);
+    let ids: Vec<_> = out
+        .iter()
+        .filter_map(|e| match e {
+            Event::Call(call) => Some(call.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, ["a", "b", "c", "d", "e", "f", "g"]);
+}
+
 /// A fragment that carries an id but no name continues the call gathering
 /// at its index, so a server that stamps a fresh id on every argument delta
 /// still gives one call, not one per fragment.
