@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.26.3] - 2026-12-04
+
 ### Fixed
 
 - When the accounts left are only throttled (ChatGPT's "Codex is at capacity", a per-minute limit) rather than spent, the agent gets an overloaded error with `Retry-After`, worded `(retry after 30s)`, and Codex waits and tries again. slopmax passed on ChatGPT's 429 or answered with the usage-limit message, so Codex ended the turn at once ("exceeded retry limit"), and apps that read `(reset after …)` from Claude Code's error took the wait for a quota reset.
@@ -758,7 +760,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.26.2...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.26.3...HEAD
+[0.26.3]: https://github.com/KaBankz/slopmax/compare/v0.26.2...v0.26.3
 [0.26.2]: https://github.com/KaBankz/slopmax/compare/v0.26.1...v0.26.2
 [0.26.1]: https://github.com/KaBankz/slopmax/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/KaBankz/slopmax/compare/v0.25.0...v0.26.0
