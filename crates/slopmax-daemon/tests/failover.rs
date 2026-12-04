@@ -165,6 +165,12 @@ async fn mock(log: Log, request: Request) -> Response {
         (Method::POST, "/backend-api/codex/responses", "Bearer tok-ok") => {
             reply(200, sse, CODEX_STREAM)
         }
+        // "Codex is at capacity": throttled, not spent.
+        (Method::POST, "/backend-api/codex/responses", "Bearer tok-capacity") => reply(
+            429,
+            json,
+            r#"{"error":{"type":"rate_limit_exceeded","code":"turn_rate_limit_exceeded","message":"Codex is at capacity."}}"#,
+        ),
         // Opens a 200 stream, then says the server is overloaded.
         (Method::POST, "/backend-api/codex/responses", "Bearer tok-overloaded") => reply(
             200,
@@ -511,8 +517,11 @@ async fn an_error_whose_body_never_comes_fails_over() {
     assert_eq!(tried, ["Bearer tok-stalled", "Bearer tok-ok"]);
 }
 
+/// Throttled accounts are back soon, so the agent is asked to retry: Codex
+/// ended its turn on the provider's 429 and on a usage-limit message, and
+/// apps read Claude Code's `(reset after …)` as a quota reset.
 #[tokio::test]
-async fn only_throttled_accounts_pass_the_refusal_back() {
+async fn only_throttled_accounts_ask_the_agent_to_retry() {
     let h = harness(
         |_| {
             vec![oauth(
@@ -527,11 +536,55 @@ async fn only_throttled_accounts_pass_the_refusal_back() {
     )
     .await;
     let (status, body) = claude_code(&h).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(status.as_u16(), 529, "{body}");
+    assert!(body.contains("overloaded_error"), "{body}");
     assert!(
-        body.contains("rate_limit_error") || body.contains("slow down"),
+        body.contains("every Claude account is busy (retry after "),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn codex_at_capacity_on_every_account_retries_instead_of_ending_the_turn() {
+    let h = harness(
+        |_| {
+            vec![
+                oauth(ProviderId::Codex, "a", "tok-capacity", "refresh-a", 1000),
+                oauth(ProviderId::Codex, "b", "tok-capacity", "refresh-b", 1001),
+            ]
+        },
+        false,
+    )
+    .await;
+    let codex = || async {
+        Client::builder()
+            .build()
+            .post(format!("{}/codex/responses", h.proxy))
+            .header("authorization", format!("Bearer {KEY}"))
+            .header("content-type", "application/json")
+            .body(r#"{"model":"gpt-6-sol","input":[],"stream":true}"#)
+            .send()
+            .await
+            .unwrap()
+    };
+    // Both accounts refuse this one; the next finds them both set aside.
+    for _ in 0..2 {
+        let response = codex().await;
+        let status = response.status();
+        let wait = response.headers().get("retry-after").cloned();
+        let body = response.text().await.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(wait.is_some(), "{body}");
+        assert!(!body.contains("usage_limit_reached"), "{body}");
+        assert!(
+            body.contains("every ChatGPT account is busy (retry after "),
+            "{body}"
+        );
+    }
+    let now = Timestamp::now();
+    for id in &h.ids {
+        assert!(!h.app.pool.state(id).is_blocked(now));
+    }
 }
 
 #[tokio::test]

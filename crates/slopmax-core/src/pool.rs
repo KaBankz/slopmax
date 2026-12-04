@@ -116,6 +116,13 @@ impl AccountState {
 
     /// When the account can serve `model` again, or `Ok` if it can now.
     fn blocked(&self, model: Option<&str>, now: Timestamp) -> Result<(), Timestamp> {
+        let throttle = self.throttled_until.filter(|at| *at > now);
+        self.held(model, now).max(throttle).map_or(Ok(()), Err)
+    }
+
+    /// Until when something other than a throttle keeps the account from
+    /// `model`: a spent quota, a model's cap, or a hold on the account.
+    fn held(&self, model: Option<&str>, now: Timestamp) -> Option<Timestamp> {
         let model_block = self
             .model_blocks
             .iter()
@@ -126,13 +133,12 @@ impl AccountState {
                 .exhausted_until(now)
                 .unwrap_or(now + DEFAULT_BLOCK)
         });
-        let until = [self.blocked_until, self.throttled_until, quota]
+        [self.blocked_until, quota]
             .into_iter()
             .flatten()
             .chain(model_block)
             .filter(|at| *at > now)
-            .max();
-        until.map_or(Ok(()), Err)
+            .max()
     }
 
     /// Whether the account is sitting out for quota reasons (not throttling).
@@ -309,6 +315,9 @@ impl Reason {
 pub struct Unavailable {
     /// The earliest time some account is expected back, if any.
     pub until: Option<Timestamp>,
+    /// Whether some account sits out only a throttle: the provider is
+    /// busy, and the pool is not spent.
+    pub busy: bool,
     pub reason: String,
 }
 
@@ -677,6 +686,7 @@ impl Pool {
         let mut bound_why = None;
         let mut ready: SmallVec<[&Arc<Account>; 8]> = SmallVec::new();
         let mut soonest: Option<Timestamp> = None;
+        let mut busy = false;
         let (mut kept, mut pin) = (None, None);
         let accounts = inner.accounts.iter().filter(|a| {
             a.provider == req.provider
@@ -715,12 +725,16 @@ impl Pool {
                     ready.push(account);
                 }
                 Ok(()) => {}
-                Err(until) => soonest = Some(soonest.map_or(until, |s| s.min(until))),
+                Err(until) => {
+                    soonest = Some(soonest.map_or(until, |s| s.min(until)));
+                    busy |= state.is_some_and(|s| s.held(req.model, now).is_none());
+                }
             }
         }
         if !usable {
             return Err(Unavailable {
                 until: None,
+                busy: false,
                 reason: unusable(&inner.accounts, req),
             });
         }
@@ -732,6 +746,7 @@ impl Pool {
         let Some(account) = chosen.map(Arc::clone) else {
             let title = req.provider.spec().title;
             let reason = match soonest {
+                Some(_) if busy => format!("every {title} account is busy"),
                 Some(_) => format!("every {title} account is rate limited"),
                 None => {
                     // Why the last one tried failed: its error, just recorded.
@@ -749,6 +764,7 @@ impl Pool {
             };
             return Err(Unavailable {
                 until: soonest,
+                busy,
                 reason,
             });
         };
@@ -1906,6 +1922,27 @@ mod tests {
             exclude: &exclude,
         };
         assert_eq!(pool.pick(&req, ts(1000)).unwrap_err().until, Some(ts(5000)));
+    }
+
+    #[test]
+    fn a_pool_held_back_only_by_throttles_is_busy_not_spent() {
+        let a = account(ProviderId::Claude, "a", 1);
+        let b = account(ProviderId::Claude, "b", 2);
+        let pool = pool_of(&[&a, &b]);
+        pool.block(&a.id, ts(9000), None, "usage limit reached");
+        pool.throttle(&b.id, ts(1030));
+        let err = pick(&pool, None, 1000).unwrap_err();
+        assert_eq!(err.until, Some(ts(1030)));
+        assert!(err.busy);
+        assert_eq!(err.reason, "every Claude account is busy");
+        // A throttle on an account that is spent anyway is no sign of a
+        // busy provider.
+        pool.throttle(&a.id, ts(1030));
+        pool.block(&b.id, ts(8000), None, "usage limit reached");
+        let err = pick(&pool, None, 1000).unwrap_err();
+        assert_eq!(err.until, Some(ts(8000)));
+        assert!(!err.busy);
+        assert_eq!(err.reason, "every Claude account is rate limited");
     }
 
     #[test]

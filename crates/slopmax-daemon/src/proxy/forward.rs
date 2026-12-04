@@ -656,6 +656,7 @@ fn sooner(earlier: Option<Unavailable>, next: Unavailable) -> Unavailable {
     };
     Unavailable {
         until,
+        busy: earlier.busy || next.busy,
         reason: earlier.reason,
     }
 }
@@ -1347,7 +1348,11 @@ fn give_up(
     unreachable: bool,
 ) -> Response {
     let until = unavailable.as_ref().and_then(|u| u.until);
+    let busy = unavailable.as_ref().is_some_and(|u| u.busy);
     match (last, until) {
+        // Some account is only throttled, so back soon: the agent is told to
+        // retry then. Codex ends the turn on the provider's own 429.
+        (_, Some(until)) if busy => busy_now(dialect, provider, until),
         // Every account is spent: report the earliest reset, in the shape the
         // agent shows as its own usage-limit message.
         (Some(failure), Some(until)) if failure.exhausted => {
@@ -1367,6 +1372,28 @@ fn give_up(
             error(Some(dialect), StatusCode::SERVICE_UNAVAILABLE, &message)
         }
     }
+}
+
+/// The answer while the provider throttles every account: an overloaded
+/// error the agent retries on its own after `retry-after`. A usage-limit
+/// message would end the agent's turn instead (Codex), or read as a quota
+/// reset to apps that schedule the next turn from the error's text.
+fn busy_now(dialect: Dialect, provider: ProviderId, until: Timestamp) -> Response {
+    let wait = until.duration_since(Timestamp::now()).as_secs().max(1);
+    let message = format!(
+        "slopmax: every {} account is busy (retry after {}); `slopmax status` for details",
+        provider.spec().title,
+        reset_after(wait)
+    );
+    let status = match dialect {
+        Dialect::Messages => StatusCode::from_u16(529).expect("529 is a valid status"),
+        Dialect::Responses | Dialect::Chat => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    let mut response = error(Some(dialect), status, &message);
+    response
+        .headers_mut()
+        .insert("retry-after", HeaderValue::from(wait));
+    response
 }
 
 fn limit_reached(dialect: Dialect, provider: ProviderId, until: Timestamp) -> Response {
@@ -1491,6 +1518,42 @@ mod tests {
         assert_eq!(status, 404);
     }
 
+    #[tokio::test]
+    async fn a_busy_pool_asks_for_a_retry_and_a_spent_one_reports_its_limit() {
+        let until = Timestamp::now() + SignedDuration::from_secs(90);
+        for (dialect, status) in [
+            (Dialect::Messages, 529),
+            (Dialect::Responses, 503),
+            (Dialect::Chat, 503),
+        ] {
+            let busy = busy_now(dialect, ProviderId::Codex, until);
+            let wait: u64 = busy.headers()["retry-after"]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((88..=90).contains(&wait), "{wait}");
+            assert!(
+                !busy
+                    .headers()
+                    .contains_key("anthropic-ratelimit-unified-status")
+            );
+            let (got, body) = read(busy).await;
+            assert_eq!(got, status, "{dialect:?}");
+            assert_ne!(body["error"]["type"], "usage_limit_reached");
+            let text = message(&body);
+            assert!(
+                text.contains("every ChatGPT account is busy (retry after 1m"),
+                "{text}"
+            );
+            assert!(!text.contains("reset after"), "{text}");
+
+            let (got, body) = read(limit_reached(dialect, ProviderId::Codex, until)).await;
+            assert_eq!(got, 429, "{dialect:?}");
+            assert!(message(&body).contains("(reset after 1m"));
+        }
+    }
+
     #[test]
     fn waits_read_as_a_gateways_reset() {
         assert_eq!(reset_after(7512), "2h 5m 12s");
@@ -1505,6 +1568,7 @@ mod tests {
         let at = |s| Timestamp::from_second(s).unwrap();
         let none = |until: Option<Timestamp>, reason: &str| Unavailable {
             until,
+            busy: false,
             reason: reason.into(),
         };
         let first = sooner(None, none(Some(at(500)), "first"));
