@@ -263,15 +263,24 @@ pub fn whole(completion: &Value, freeform: HashSet<String>) -> Vec<Event> {
     out
 }
 
-/// Usage with cached tokens split out of `prompt_tokens`.
+/// Usage with cached tokens split out of `prompt_tokens`. Some gateways
+/// name the counts as Responses does (`input_tokens`, `output_tokens` and
+/// `input_tokens_details`); those count where the Chat name has no number,
+/// so a Chat zero still stands.
 pub fn read_usage(usage: &Value) -> Usage {
-    let number = |path: &str| usage.pointer(path).and_then(Value::as_u64).unwrap_or(0);
-    let cached = number("/prompt_tokens_details/cached_tokens");
+    let number = |chat: &str, responses: &str| {
+        let read = |path| usage.pointer(path).and_then(Value::as_u64);
+        read(chat).or_else(|| read(responses)).unwrap_or(0)
+    };
+    let cached = number(
+        "/prompt_tokens_details/cached_tokens",
+        "/input_tokens_details/cached_tokens",
+    );
     Usage {
         requests: 1,
-        input_tokens: number("/prompt_tokens").saturating_sub(cached),
+        input_tokens: number("/prompt_tokens", "/input_tokens").saturating_sub(cached),
         cache_read_tokens: cached,
-        output_tokens: number("/completion_tokens"),
+        output_tokens: number("/completion_tokens", "/output_tokens"),
         cache_write_tokens: 0,
     }
 }

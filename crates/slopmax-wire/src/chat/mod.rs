@@ -23,13 +23,11 @@ pub fn observe(event: &Value, outcome: &mut Outcome) {
     let Some(usage) = event.get("usage").filter(|u| u.is_object()) else {
         return;
     };
-    let number = |path: &str| usage.pointer(path).and_then(Value::as_u64).unwrap_or(0);
-    let cached = number("/prompt_tokens_details/cached_tokens");
+    let read = events::read_usage(usage);
     let total = &mut outcome.usage;
-    // Cached tokens are counted inside prompt_tokens.
-    total.input_tokens = number("/prompt_tokens").saturating_sub(cached);
-    total.cache_read_tokens = cached;
-    total.output_tokens = number("/completion_tokens");
+    total.input_tokens = read.input_tokens;
+    total.cache_read_tokens = read.cache_read_tokens;
+    total.output_tokens = read.output_tokens;
 }
 
 #[cfg(test)]
@@ -60,5 +58,38 @@ mod tests {
             ),
             (20, 100, 30)
         );
+    }
+
+    #[test]
+    fn usage_named_as_responses_names_it_counts() {
+        let mut outcome = Outcome::default();
+        observe(
+            &json!({"object": "chat.completion", "usage": {
+                "input_tokens": 120, "output_tokens": 30,
+                "input_tokens_details": {"cached_tokens": 100}
+            }}),
+            &mut outcome,
+        );
+        let usage = &outcome.usage;
+        let counts = (
+            usage.input_tokens,
+            usage.cache_read_tokens,
+            usage.output_tokens,
+        );
+        assert_eq!(counts, (20, 100, 30));
+        // The Chat name wins, a zero included.
+        observe(
+            &json!({"object": "chat.completion", "usage": {
+                "prompt_tokens": 7, "completion_tokens": 0, "output_tokens": 30
+            }}),
+            &mut outcome,
+        );
+        let usage = &outcome.usage;
+        let counts = (
+            usage.input_tokens,
+            usage.cache_read_tokens,
+            usage.output_tokens,
+        );
+        assert_eq!(counts, (7, 0, 0));
     }
 }
