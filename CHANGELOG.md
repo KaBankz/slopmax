@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-05
+
 ### Added
 
 - `slopmax update --to <version>` installs that release rather than the newest, an older one included, and moves the running proxy to it without dropping a connection: a way back from a release that misbehaves. It installs the way slopmax was installed (the release download, or the version in mise's global config) and goes back as far as 0.12.0, the oldest release that can take over a running proxy. `slopmax update` returns to the newest.
@@ -764,7 +766,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.26.3...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/KaBankz/slopmax/compare/v0.26.3...v0.27.0
 [0.26.3]: https://github.com/KaBankz/slopmax/compare/v0.26.2...v0.26.3
 [0.26.2]: https://github.com/KaBankz/slopmax/compare/v0.26.1...v0.26.2
 [0.26.1]: https://github.com/KaBankz/slopmax/compare/v0.26.0...v0.26.1
