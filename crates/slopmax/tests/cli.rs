@@ -386,6 +386,8 @@ fn mistakes_explain_themselves_and_fail() {
     s.run(&["start"]).fails(2, "is now `slopmax proxy start`");
     s.run(&["service", "install"])
         .fails(2, "is now `slopmax proxy install`");
+    s.run(&["update", "--check", "--to", "0.26.2"])
+        .fails(2, "'--to' cannot be used with '--check'");
 
     // The commands' own checks exit 1.
     s.run(&["key", "remove", "ghost"])
@@ -404,6 +406,10 @@ fn mistakes_explain_themselves_and_fail() {
         .fails(1, "no Claude Code setup to undo");
     s.run(&["account", "check", "1"])
         .fails(1, "the proxy isn't running");
+    s.run(&["update", "--to", "soon"])
+        .fails(1, "--to wants a release such as 0.26.2, not `soon`");
+    s.run(&["update", "--to", "0.11.4"])
+        .fails(1, "slopmax 0.11.4 can't take over a running proxy");
 
     // An unreadable config is reported, not overwritten.
     std::fs::create_dir_all(&s.slopmax).unwrap();

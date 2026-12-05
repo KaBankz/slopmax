@@ -26,6 +26,10 @@ pub const RELEASES: &str = "https://github.com/KaBankz/slopmax/releases";
 pub const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(24);
 /// The most a release archive or the binary in it may weigh.
 const MAX_DOWNLOAD: usize = 256 * 1024 * 1024;
+/// The oldest release `slopmax update --to` installs: the first whose proxy
+/// takes over a running one's socket the way this one hands it, launchd's
+/// included.
+pub const OLDEST_TARGET: Version = Version::new(0, 12, 0);
 
 /// A release's version, `major.minor.patch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,6 +40,14 @@ pub struct Version {
 }
 
 impl Version {
+    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+        }
+    }
+
     /// `0.10.1` from `0.10.1`, `v0.10.1`, or `slopmax 0.10.1`; a
     /// pre-release or build suffix is dropped.
     pub fn parse(text: &str) -> Option<Self> {

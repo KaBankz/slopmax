@@ -19,10 +19,15 @@ use slopmax_core::time::Timestamp;
 use slopmax_core::update::install::{self, Install};
 use slopmax_core::update::{self, Checked, Version};
 
-pub(super) async fn run(config: &Config, check: bool, json: bool) -> Result<i32> {
+pub(super) async fn run(config: &Config, check: bool, json: bool, to: Option<&str>) -> Result<i32> {
     let home = super::home();
     let ours = Version::current();
     let http = auth::http_client(Origins::default());
+    if let Some(to) = to {
+        let wanted = Version::parse(to)
+            .with_context(|| format!("--to wants a release such as 0.26.2, not `{to}`"))?;
+        return install_release(config, home, &http, wanted).await;
+    }
     let latest = update::latest(&http).await?;
     let checked = Checked {
         checked_at: Timestamp::now(),
@@ -84,6 +89,103 @@ pub(super) async fn run(config: &Config, check: bool, json: bool) -> Result<i32>
     };
     move_proxy(config, home, &installed).await?;
     Ok(0)
+}
+
+/// `slopmax update --to`: installs `wanted`, older than this one or not,
+/// the way slopmax was installed, and moves the running proxy to it.
+async fn install_release(
+    config: &Config,
+    home: &Home,
+    http: &slopmax_core::net::Client,
+    wanted: Version,
+) -> Result<i32> {
+    let ours = Version::current();
+    if wanted < update::OLDEST_TARGET {
+        bail!(
+            "slopmax {wanted} can't take over a running proxy; `--to` goes back as far as {}",
+            update::OLDEST_TARGET
+        );
+    }
+    let exe = background::current_exe()?
+        .canonicalize()
+        .context("locating the slopmax binary")?;
+    let install = Install::of(&exe);
+    let installed = if wanted == ours {
+        exe.clone()
+    } else {
+        match &install {
+            Install::Mise { tool, .. } => mise_to(home, &install, tool, &exe, wanted)?,
+            Install::File => {
+                println!("Downloading slopmax {wanted}…");
+                let files = update::download(http, wanted)
+                    .await
+                    .with_context(|| format!("getting slopmax {wanted}"))?;
+                let dir = exe
+                    .parent()
+                    .context("the slopmax binary is in no directory")?;
+                update::put_in_place(dir, &files, wanted)?;
+                exe.clone()
+            }
+            other => {
+                let how = match other.install_command(wanted) {
+                    Some(command) => format!("install it there:\n\n  {command}\n\nthen run"),
+                    None => format!("have it install {wanted}, then run"),
+                };
+                println!(
+                    "slopmax was installed by a package manager, so {how} `slopmax update --to {wanted}` to move the proxy to it."
+                );
+                return Ok(0);
+            }
+        }
+    };
+    move_proxy(config, home, &installed).await?;
+    if wanted < ours {
+        println!("`slopmax update` goes back to the newest release.");
+    }
+    Ok(0)
+}
+
+/// Has mise run `wanted`, set in its global config. A project's pin is
+/// that project's to change. The binary mise runs now.
+fn mise_to(
+    home: &Home,
+    install: &Install,
+    tool: &str,
+    exe: &Path,
+    wanted: Version,
+) -> Result<PathBuf> {
+    let request = install::mise_request(tool)
+        .context("mise installed slopmax, but `mise ls` doesn't say how its config asks for it")?;
+    match &request.source {
+        Some(source) if install::is_global_mise_config(source) => println!(
+            "Setting slopmax's version in {} from {} to {wanted}…",
+            home.show(source),
+            request.version
+        ),
+        Some(source) => bail!(
+            "slopmax is set to {} in {}; set it to {wanted} there and run `mise install`, \
+             then `slopmax update --to {wanted}` moves the proxy to it",
+            request.version,
+            source.display()
+        ),
+        None => bail!(
+            "something outside a mise config asks for slopmax {} (MISE_* in the \
+             environment?); change that to {wanted}",
+            request.version
+        ),
+    }
+    install::mise_use(tool, wanted)?;
+    let now = install
+        .current(exe)
+        .context("mise doesn't say where it installed slopmax")?;
+    match update::binary_version(&now) {
+        Some(version) if version == wanted => Ok(now),
+        Some(version) => bail!("mise still runs slopmax {version}, not {wanted}"),
+        None => bail!(
+            "the slopmax mise installed at {} doesn't run",
+            now.display()
+        ),
+    }
 }
 
 /// What gets this install to a new release.

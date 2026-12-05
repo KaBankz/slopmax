@@ -1639,7 +1639,7 @@ Send a test notification
 
 ## `slopmax update`
 
-- **Usage:** `slopmax update [--check] [--json]`
+- **Usage:** `slopmax update [FLAGS]`
 - **Effect:** modifies state
 
 Install the newest slopmax and move the running proxy to it.
@@ -1649,6 +1649,7 @@ It updates the way slopmax was installed, and the proxy changes over without dro
 ### Flags
 - **`--check`** — Only say whether a newer release is out
 - **`--json`** — With --check: print JSON instead of text, for scripts and agents
+- **`--to <VERSION>`** — Install this release rather than the newest, an older one included, to step back from one that misbehaves
 - **`-h --help`** — Print help
 
 ### Output Formats

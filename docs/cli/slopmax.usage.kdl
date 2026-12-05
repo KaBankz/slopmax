@@ -665,6 +665,9 @@ It updates the way slopmax was installed, and the proxy changes over without dro
 """#
     flag --check help="Only say whether a newer release is out"
     flag --json help="With --check: print JSON instead of text, for scripts and agents" requires=--check
+    flag --to help="Install this release rather than the newest, an older one included, to step back from one that misbehaves" conflicts=--check {
+        arg <VERSION>
+    }
     flag "-h --help" help="Print help" action=help builtin=#true
     output human default=#true
     output json media_type="application/json" framing=json select=--json

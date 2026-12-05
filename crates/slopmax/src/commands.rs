@@ -448,7 +448,7 @@ async fn dispatch(command: Command, ctx: &Ctx) -> Result<i32> {
             None => notify_show(config, json.json).await?,
             Some(NotifyCommand::Test(_)) => notify_test(config).await?,
         },
-        Command::Update(u) => return update::run(config, u.check, u.json).await,
+        Command::Update(u) => return update::run(config, u.check, u.json, u.to.as_deref()).await,
         Command::Completion(_) => unreachable!("answered before the config is read"),
     }
     Ok(0)

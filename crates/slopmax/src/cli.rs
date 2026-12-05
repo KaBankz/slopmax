@@ -1176,6 +1176,9 @@ pub struct Update {
     /// With --check: print JSON instead of text, for scripts and agents
     #[usage(long, requires("--check"))]
     pub json: bool,
+    /// Install this release rather than the newest, an older one included, to step back from one that misbehaves
+    #[usage(long, value_name = "VERSION", conflicts("--check"))]
+    pub to: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

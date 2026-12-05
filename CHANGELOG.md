@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Added
+
+- `slopmax update --to <version>` installs that release rather than the newest, an older one included, and moves the running proxy to it without dropping a connection: a way back from a release that misbehaves. It installs the way slopmax was installed (the release download, or the version in mise's global config) and goes back as far as 0.12.0, the oldest release that can take over a running proxy. `slopmax update` returns to the newest.
+
 ## [0.26.3] - 2026-12-04
 
 ### Fixed

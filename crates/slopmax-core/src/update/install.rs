@@ -89,6 +89,17 @@ impl Install {
         }
     }
 
+    /// The command that installs `version` of this install when slopmax
+    /// may not do it itself, if its package manager can.
+    pub fn install_command(&self, version: super::Version) -> Option<String> {
+        match self {
+            Self::Cargo => Some(format!(
+                "cargo install --locked --git https://github.com/KaBankz/slopmax --tag v{version} slopmax"
+            )),
+            _ => None,
+        }
+    }
+
     /// The command that updates this install when slopmax may not do it
     /// itself.
     pub fn update_command(&self) -> Option<String> {
@@ -243,6 +254,34 @@ pub fn mise_upgrade(tool: &str, bump: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Runs `mise use --global` to set `tool` to `version` in the global
+/// config and install it, its progress on the terminal: for `slopmax update
+/// --to`, which may go back to an older release. As for an upgrade, a
+/// release made today isn't held back.
+pub fn mise_use(tool: &str, version: super::Version) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let mise = mise().context("mise installed slopmax, but the mise program can't be found")?;
+    let status = use_command(&mise, tool, version)
+        .status()
+        .with_context(|| format!("running {}", mise.display()))?;
+    if !status.success() {
+        anyhow::bail!("`mise use --global {tool}@{version}` failed");
+    }
+    Ok(())
+}
+
+fn use_command(mise: &Path, tool: &str, version: super::Version) -> Command {
+    let mut command = Command::new(mise);
+    command
+        .env("MISE_FETCH_REMOTE_VERSIONS_CACHE", "0")
+        .env("MISE_MINIMUM_RELEASE_AGE", "0s")
+        .args(["use", "--global", &format!("{tool}@{version}")]);
+    if let Some(home) = std::env::home_dir() {
+        command.current_dir(home);
+    }
+    command
+}
+
 fn upgrade_command(mise: &Path, tool: &str, bump: bool) -> Command {
     let mut command = Command::new(mise);
     command
@@ -340,6 +379,19 @@ mod tests {
         assert!(envs.contains(&("MISE_MINIMUM_RELEASE_AGE".as_ref(), Some("0s".as_ref()))));
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args, ["upgrade", "--bump", "github:KaBankz/slopmax"]);
+    }
+
+    #[test]
+    fn mise_sets_the_global_version_asked_for() {
+        let command = use_command(
+            Path::new("mise"),
+            "github:KaBankz/slopmax",
+            super::super::Version::new(0, 26, 2),
+        );
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(envs.contains(&("MISE_MINIMUM_RELEASE_AGE".as_ref(), Some("0s".as_ref()))));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["use", "--global", "github:KaBankz/slopmax@0.26.2"]);
     }
 
     #[test]

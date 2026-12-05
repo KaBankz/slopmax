@@ -62,4 +62,6 @@ On Linux and macOS, the proxy changes over without dropping anything. The runnin
 
 The login service keeps the proxy's listening socket open between one process and the next. systemd keeps it in the unit's file-descriptor store, and launchd owns it outright. New connections can wait about a second for the restarted proxy. A crash can interrupt a request the old process already accepted. On macOS, moving from 0.11 or older writes the login service anew, which restarts the proxy once.
 
+`slopmax update --to <version>` installs that release instead, an older one included, as far back as 0.12.0, and moves the proxy to it the same way: a way back from a release that misbehaves. The install script's binary is replaced with that release's; under mise, the global config is set to that version (`mise use --global`); for Homebrew, cargo or Nix it says to install it there and run the command again to move the proxy. An older release keeps only what it knows of the state newer ones saved. Run `slopmax update` to return to the newest.
+
 The proxy looks up the newest release once a day, one request to github.com, and `slopmax status` says when one is out. `check_updates = false` or `SLOPMAX_NO_UPDATE_CHECK=1` turns that off; `slopmax update --check` looks now.
