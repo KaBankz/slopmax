@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-06
+
 ### Fixed
 
 - A Claude account that Anthropic has put on hold now says so, with Anthropic's `claude.ai/restricted` link, in the dashboard ("sign in again (on hold until the provider lifts it, see …)"), `slopmax doctor` and `slopmax status --json`. They said only "refresh token rejected (400 Bad Request)", which sent you to sign in again while the hold stood, and that can't work until it's lifted. slopmax already stopped using the account and moved its requests to the others.
@@ -770,7 +772,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.1...HEAD
+[0.27.1]: https://github.com/KaBankz/slopmax/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/KaBankz/slopmax/compare/v0.26.3...v0.27.0
 [0.26.3]: https://github.com/KaBankz/slopmax/compare/v0.26.2...v0.26.3
 [0.26.2]: https://github.com/KaBankz/slopmax/compare/v0.26.1...v0.26.2
