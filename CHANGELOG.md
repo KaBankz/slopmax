@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- A Claude account that Anthropic has put on hold now says so, with Anthropic's `claude.ai/restricted` link, in the dashboard ("sign in again (on hold until the provider lifts it, see …)"), `slopmax doctor` and `slopmax status --json`. They said only "refresh token rejected (400 Bad Request)", which sent you to sign in again while the hold stood, and that can't work until it's lifted. slopmax already stopped using the account and moved its requests to the others.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

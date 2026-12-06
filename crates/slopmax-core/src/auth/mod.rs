@@ -60,7 +60,11 @@ impl RefreshError {
             "refresh_token_invalidated",
         ];
         let rejected = REJECTIONS.iter().any(|code| body.contains(code));
-        if status == StatusCode::UNAUTHORIZED || (status.is_client_error() && rejected) {
+        if status.is_client_error()
+            && let Some(hold) = on_hold(body)
+        {
+            Self::Revoked(hold)
+        } else if status == StatusCode::UNAUTHORIZED || (status.is_client_error() && rejected) {
             Self::Revoked(format!("refresh token rejected ({status})"))
         } else {
             match brief(body) {
@@ -69,6 +73,23 @@ impl RefreshError {
             }
         }
     }
+}
+
+/// Whether a refused refresh says the provider has put the account on hold
+/// (Anthropic: `invalid_grant`, `account_on_hold`, a `claude.ai/restricted`
+/// link). Signing in again does nothing until the hold is lifted, so the
+/// reason says so, with the provider's link for its reference.
+fn on_hold(body: &str) -> Option<String> {
+    let error: serde_json::Value = serde_json::from_str(body).ok()?;
+    let field = |name| error.get(name).and_then(serde_json::Value::as_str);
+    let link = field("error_uri").filter(|uri| uri.contains("/restricted"));
+    if field("error_description") != Some("account_on_hold") && link.is_none() {
+        return None;
+    }
+    Some(match link {
+        Some(link) => format!("on hold until the provider lifts it, see {link}"),
+        None => "on hold until the provider lifts it".into(),
+    })
 }
 
 /// Sends a token refresh and reads a successful answer as `T`; a refusal is
@@ -542,6 +563,58 @@ mod tests {
         assert!(!revoked(StatusCode::TOO_MANY_REQUESTS, "slow down"));
         assert!(!revoked(StatusCode::BAD_GATEWAY, "invalid_grant"));
         assert!(!revoked(StatusCode::BAD_REQUEST, "malformed"));
+    }
+
+    #[test]
+    fn a_held_account_says_so_rather_than_only_revoked() {
+        let reason = |status, body| match RefreshError::classify(status, body) {
+            RefreshError::Revoked(reason) => reason,
+            other => panic!("expected revoked, got {other}"),
+        };
+        assert_eq!(
+            reason(
+                StatusCode::BAD_REQUEST,
+                r#"{"error": "invalid_grant", "error_description": "account_on_hold", "error_uri": "https://claude.ai/restricted?ref=TS-12345"}"#
+            ),
+            "on hold until the provider lifts it, see https://claude.ai/restricted?ref=TS-12345"
+        );
+        assert_eq!(
+            reason(
+                StatusCode::BAD_REQUEST,
+                r#"{"error": "invalid_grant", "error_description": "restricted", "error_uri": "https://claude.ai/restricted"}"#
+            ),
+            "on hold until the provider lifts it, see https://claude.ai/restricted"
+        );
+        assert_eq!(
+            reason(
+                StatusCode::BAD_REQUEST,
+                r#"{"error": "invalid_grant", "error_description": "account_on_hold"}"#
+            ),
+            "on hold until the provider lifts it"
+        );
+        // Any other rejection, or a hold named in prose or by a server
+        // error, keeps its old reading.
+        assert_eq!(
+            reason(
+                StatusCode::BAD_REQUEST,
+                r#"{"error": "invalid_grant", "error_description": "Bad Request"}"#
+            ),
+            "refresh token rejected (400 Bad Request)"
+        );
+        assert_eq!(
+            reason(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant: token expired; not account_on_hold"
+            ),
+            "refresh token rejected (400 Bad Request)"
+        );
+        assert!(matches!(
+            RefreshError::classify(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"error": "invalid_grant", "error_description": "account_on_hold"}"#
+            ),
+            RefreshError::Transient(_)
+        ));
     }
 
     use crate::account::{Endpoint, Link};

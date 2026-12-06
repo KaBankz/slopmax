@@ -506,6 +506,15 @@ mod tests {
         let err = refresh(&revoked.client(ORIGINS), "rt").await.unwrap_err();
         assert!(matches!(err, RefreshError::Revoked(_)));
 
+        let held = json!({ "error": "invalid_grant", "error_description": "account_on_hold",
+            "error_uri": "https://claude.ai/restricted?ref=TS-1" });
+        let held = anthropic(400, held, 200).await;
+        let err = refresh(&held.client(ORIGINS), "rt").await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "on hold until the provider lifts it, see https://claude.ai/restricted?ref=TS-1; log in again"
+        );
+
         let down = anthropic(502, json!({}), 200).await;
         let err = refresh(&down.client(ORIGINS), "rt").await.unwrap_err();
         assert!(matches!(err, RefreshError::Transient(_)));
