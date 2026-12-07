@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- A ChatGPT request that is overloaded after a quiet start moves to another account instead of failing in the agent. When ChatGPT sent a metadata notice or a heartbeat before its `server_is_overloaded` error, or kept the response queued for more than three seconds before sending it, slopmax had already passed the stream on, so the error reached Claude Code, or Codex when it isn't on its WebSocket, and the turn ended ("Selected model is at capacity"). A response that has said it's under way is now held for up to 45 seconds while it says nothing else; the first content still passes on at once.
+
 ## [0.27.1] - 2026-12-06
 
 ### Fixed

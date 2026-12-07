@@ -32,12 +32,26 @@ pub fn limit_reached(
     (body, Vec::new())
 }
 
-/// Lifecycle events say nothing yet; a failure coded as a spent quota or
+/// Whether an event of `kind` says only that the response is under way:
+/// lifecycle events, and the metadata notices and heartbeats ChatGPT can
+/// send before a refusal. None of them shows the agent anything.
+pub fn quiet(kind: &[u8]) -> bool {
+    matches!(
+        kind,
+        b"response.created"
+            | b"response.in_progress"
+            | b"response.queued"
+            | b"response.metadata"
+            | b"response.heartbeat"
+    )
+}
+
+/// Quiet events say nothing yet; a failure coded as a spent quota or
 /// throttling is the account's, anything else (context length, policy) is
 /// the request's and goes to the agent.
 pub fn opening(event: &Value) -> Opening {
     match event.get("type").and_then(Value::as_str) {
-        Some("response.created" | "response.in_progress" | "response.queued") => Opening::Wait,
+        Some(kind) if quiet(kind.as_bytes()) => Opening::Wait,
         Some("response.failed" | "error") => {
             if failure_codes(event).any(spent) {
                 Opening::Refused { exhausted: true }

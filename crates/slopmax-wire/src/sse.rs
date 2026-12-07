@@ -13,7 +13,7 @@ use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 use serde_json::Value;
 
-use crate::{Dialect, Opening, Outcome};
+use crate::{Dialect, Opening, Outcome, responses};
 
 /// Longest line buffered; a longer one is passed over unread.
 pub const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -468,6 +468,7 @@ pub struct Opener {
     dialect: Dialect,
     lines: Lines,
     refusal: Option<Value>,
+    under_way: bool,
 }
 
 impl Opener {
@@ -476,16 +477,21 @@ impl Opener {
             dialect,
             lines: Lines::default(),
             refusal: None,
+            under_way: false,
         }
     }
 
     /// The first telling event in `chunk`, or [`Opening::Wait`].
     pub fn feed(&mut self, chunk: &[u8]) -> Opening {
         let dialect = self.dialect;
-        let refusal = &mut self.refusal;
+        let (refusal, under_way) = (&mut self.refusal, &mut self.under_way);
         let flow = self.lines.feed(chunk, |line| match opening(dialect, line) {
-            (Opening::Wait, _) => ControlFlow::Continue(()),
-            (told, event) => {
+            None => ControlFlow::Continue(()),
+            Some((Opening::Wait, _)) => {
+                *under_way = true;
+                ControlFlow::Continue(())
+            }
+            Some((told, event)) => {
                 if matches!(told, Opening::Refused { .. }) {
                     *refusal = event;
                 }
@@ -498,29 +504,29 @@ impl Opener {
         }
     }
 
+    /// Whether an event has said the response is under way (created,
+    /// queued, in progress) though nothing telling has come yet.
+    pub fn under_way(&self) -> bool {
+        self.under_way
+    }
+
     /// The event the stream was refused with, for the wait it names.
     pub fn refusal(self) -> Option<Value> {
         self.refusal
     }
 }
 
-/// How `line` opens a stream, with the event when it was read whole.
-fn opening(dialect: Dialect, line: &[u8]) -> (Opening, Option<Value>) {
-    let Some(data) = data(line) else {
-        return (Opening::Wait, None);
-    };
+/// How the event on `line` opens a stream, with the event when it was read
+/// whole; `None` when the line holds no event that could be read.
+fn opening(dialect: Dialect, line: &[u8]) -> Option<(Opening, Option<Value>)> {
+    let data = data(line)?;
     match (dialect, kind(data)) {
-        (
-            Dialect::Responses,
-            Some(b"response.created" | b"response.in_progress" | b"response.queued"),
-        ) => (Opening::Wait, None),
+        (Dialect::Responses, Some(kind)) if responses::quiet(kind) => Some((Opening::Wait, None)),
         (Dialect::Responses, Some(b"response.failed" | b"error")) | (_, None) => {
-            match serde_json::from_slice::<Value>(data) {
-                Ok(event) => (dialect.opening(&event), Some(event)),
-                Err(_) => (Opening::Wait, None),
-            }
+            let event = serde_json::from_slice::<Value>(data).ok()?;
+            Some((dialect.opening(&event), Some(event)))
         }
-        (_, Some(_)) => (Opening::Content, None),
+        (_, Some(_)) => Some((Opening::Content, None)),
     }
 }
 
@@ -849,6 +855,27 @@ mod tests {
         assert_eq!(
             opener.feed(b"data: {\"type\":\"response.output_item.added\"}\n"),
             Opening::Content
+        );
+        // Notices and heartbeats show the agent nothing, whichever key
+        // comes first.
+        let mut opener = Opener::new(Dialect::Responses);
+        assert!(!opener.under_way());
+        assert_eq!(opener.feed(b": keep-alive\n\n"), Opening::Wait);
+        assert!(!opener.under_way(), "a comment says nothing");
+        assert_eq!(
+            opener.feed(concat!(
+                "data: {\"type\":\"response.metadata\",\"metadata\":{\"type\":\"safety_buffering\"}}\n\n",
+                "data: {\"sequence_number\":2,\"type\":\"response.heartbeat\"}\n\n",
+                "data: {\"metadata\":{},\"type\":\"response.metadata\"}\n\n",
+            ).as_bytes()),
+            Opening::Wait
+        );
+        assert!(opener.under_way());
+        assert_eq!(
+            opener.feed(
+                b"data: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\"}}\n"
+            ),
+            Opening::Refused { exhausted: false }
         );
         let mut opener = Opener::new(Dialect::Responses);
         assert_eq!(
