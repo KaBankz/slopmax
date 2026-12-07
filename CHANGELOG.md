@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-07
+
 ### Fixed
 
 - A ChatGPT request that is overloaded after a quiet start moves to another account instead of failing in the agent. When ChatGPT sent a metadata notice or a heartbeat before its `server_is_overloaded` error, or kept the response queued for more than three seconds before sending it, slopmax had already passed the stream on, so the error reached Claude Code, or Codex when it isn't on its WebSocket, and the turn ended ("Selected model is at capacity"). A response that has said it's under way is now held for up to 45 seconds while it says nothing else; the first content still passes on at once.
@@ -776,7 +778,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.1...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.2...HEAD
+[0.27.2]: https://github.com/KaBankz/slopmax/compare/v0.27.1...v0.27.2
 [0.27.1]: https://github.com/KaBankz/slopmax/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/KaBankz/slopmax/compare/v0.26.3...v0.27.0
 [0.26.3]: https://github.com/KaBankz/slopmax/compare/v0.26.2...v0.26.3
