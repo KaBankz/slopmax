@@ -161,16 +161,28 @@ pub fn from_usage(body: &Value, now: Timestamp) -> (Limits, Option<String>) {
     (limits, plan)
 }
 
-/// Classifies a Codex 429/402. `usage_limit_reached` means the account is
-/// spent; its body carries `resets_at` (unix seconds) or `resets_in_seconds`.
+/// Whether a refusal's body says the account's quota or credit is spent,
+/// whatever its status: a spent Subscription Sharing limit comes as an
+/// `invalid_request_error`.
+pub fn names_spent(body: &[u8]) -> bool {
+    let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    spent_error(json.get("error").unwrap_or(&json))
+}
+
+fn spent_error(error: &Value) -> bool {
+    ["type", "code"]
+        .iter()
+        .filter_map(|k| error.get(*k).and_then(Value::as_str))
+        .any(crate::wire::responses::spent)
+}
+
+/// Classifies a Codex 429/402, or a 400 that [`names_spent`].
+/// `usage_limit_reached` means the account is spent; its body carries
+/// `resets_at` (unix seconds) or `resets_in_seconds`.
 pub fn refusal(status: u16, headers: &HeaderMap, body: &[u8], now: Timestamp) -> Refusal {
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let error = json.get("error").unwrap_or(&json);
-    let exhausted = status == 402
-        || ["type", "code"]
-            .iter()
-            .filter_map(|k| error.get(*k).and_then(Value::as_str))
-            .any(crate::wire::responses::spent);
+    let exhausted = status == 402 || spent_error(error);
     if !exhausted {
         return Refusal::Throttled {
             until: retry_after(headers, now),
@@ -344,6 +356,22 @@ mod tests {
                 Refusal::Exhausted { .. }
             ));
         }
+    }
+
+    #[test]
+    fn a_spent_subscription_sharing_limit_is_exhaustion() {
+        let body = br#"{"error":{"message":"The ChatGPT user has reached their Subscription Sharing usage limit.","type":"invalid_request_error","param":null,"code":"subscription_sharing_usage_limit_exceeded","resets_in_seconds":600}}"#;
+        assert!(names_spent(body));
+        assert_eq!(
+            refusal(400, &HeaderMap::new(), body, ts(1000)),
+            Refusal::Exhausted {
+                until: Some(ts(1600)),
+                model: None
+            }
+        );
+        assert!(!names_spent(
+            br#"{"error":{"type":"invalid_request_error","code":"context_length_exceeded"}}"#
+        ));
     }
 
     #[test]

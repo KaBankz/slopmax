@@ -121,6 +121,9 @@ impl Provider for Codex {
             StatusCode::TOO_MANY_REQUESTS | StatusCode::PAYMENT_REQUIRED => {
                 limits::refusal(status.as_u16(), headers, body, now).into()
             }
+            StatusCode::BAD_REQUEST if limits::names_spent(body) => {
+                limits::refusal(status.as_u16(), headers, body, now).into()
+            }
             StatusCode::BAD_REQUEST if wire::rejects_account_state(body) => Verdict::StaleState,
             // The backend sometimes reports an exhausted window as a 5xx.
             s if s.is_server_error() && wire::reports_usage_limit(body) => Verdict::Exhausted {
@@ -267,6 +270,8 @@ mod tests {
             Verdict::StaleState
         );
         assert_eq!(verdict(400, "bad request"), Verdict::Final);
+        let sharing = r#"{"error":{"type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded"}}"#;
+        assert!(matches!(verdict(400, sharing), Verdict::Exhausted { .. }));
         assert_eq!(
             verdict(502, "Your usage limit has been reached"),
             Verdict::Exhausted {

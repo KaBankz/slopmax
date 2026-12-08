@@ -66,7 +66,10 @@ pub fn opening(event: &Value) -> Opening {
 }
 
 /// A failure code or type that means the account's quota or credit is
-/// spent.
+/// spent. ChatGPT says a spent Subscription Sharing limit with type
+/// `invalid_request_error` and the code
+/// `subscription_sharing_usage_limit_exceeded`: the whole account's, not
+/// the request's.
 pub fn spent(code: &str) -> bool {
     matches!(
         code,
@@ -75,6 +78,7 @@ pub fn spent(code: &str) -> bool {
             | "usage_not_included"
             | "insufficient_quota"
             | "credit_balance_exhausted"
+            | "subscription_sharing_usage_limit_exceeded"
     )
 }
 

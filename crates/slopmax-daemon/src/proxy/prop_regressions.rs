@@ -36,10 +36,11 @@ impl Body for Chunks {
 
 /// Failure codes a Codex stream may open with: the account's (spent or
 /// throttled) and the request's.
-const CODES: [&str; 8] = [
+const CODES: [&str; 9] = [
     "usage_limit_reached",
     "insufficient_quota",
     "credit_balance_exhausted",
+    "subscription_sharing_usage_limit_exceeded",
     "server_is_overloaded",
     "turn_rate_limit_exceeded",
     "context_length_exceeded",
@@ -255,12 +256,13 @@ proptest! {
 /// The failure codes and types ChatGPT and OpenAI give for a spent quota or
 /// credit balance, and for throttling: what the properties hold the
 /// readers to, written out rather than taken from the code under test.
-const SPENT: [&str; 5] = [
+const SPENT: [&str; 6] = [
     "usage_limit_reached",
     "usage_limit_exceeded",
     "usage_not_included",
     "insufficient_quota",
     "credit_balance_exhausted",
+    "subscription_sharing_usage_limit_exceeded",
 ];
 const THROTTLED: [&str; 4] = [
     "turn_rate_limit_exceeded",

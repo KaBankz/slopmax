@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- A ChatGPT account whose Subscription Sharing usage limit is spent is set aside until it resets, and the request moves to another account. ChatGPT words that refusal as a bad request (`subscription_sharing_usage_limit_exceeded`), so slopmax passed it to the agent, which ended the turn, and kept sending requests to the spent account.
+
 ## [0.27.2] - 2026-12-07
 
 ### Fixed

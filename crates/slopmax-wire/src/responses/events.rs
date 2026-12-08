@@ -214,7 +214,10 @@ fn failure(event: &Value) -> Failure {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let status = match code {
-        "rate_limit_exceeded" | "usage_limit_reached" | "usage_limit_exceeded" => 429,
+        "rate_limit_exceeded"
+        | "usage_limit_reached"
+        | "usage_limit_exceeded"
+        | "subscription_sharing_usage_limit_exceeded" => 429,
         "server_is_overloaded" | "slow_down" => 529,
         "context_length_exceeded" | "invalid_request_error" | "invalid_prompt" => 400,
         _ => 500,
@@ -347,6 +350,16 @@ mod tests {
             [Event::Error(Failure {
                 status: 529,
                 message: "busy".into()
+            })]
+        );
+        let sharing = read(&[
+            json!({"type": "error", "error": {"type": "invalid_request_error", "code": "subscription_sharing_usage_limit_exceeded", "message": "limit"}}),
+        ]);
+        assert_eq!(
+            sharing,
+            [Event::Error(Failure {
+                status: 429,
+                message: "limit".into()
             })]
         );
         let cut = read(&[json!({"type": "response.output_text.delta", "delta": "Hi"})]);

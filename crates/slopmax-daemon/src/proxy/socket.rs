@@ -782,6 +782,18 @@ mod tests {
                 model: None
             })
         );
+        let sharing = json!({"type": "error", "sequence_number": 3, "error": {
+            "type": "invalid_request_error", "param": null,
+            "code": "subscription_sharing_usage_limit_exceeded",
+            "message": "The ChatGPT user has reached their Subscription Sharing usage limit.",
+            "resets_at": 5_000}});
+        assert_eq!(
+            refusal(&sharing, now),
+            Some(Refusal::Exhausted {
+                until: Timestamp::from_second(5_000),
+                model: None
+            })
+        );
     }
 
     #[test]

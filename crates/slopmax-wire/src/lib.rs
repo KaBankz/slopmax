@@ -266,6 +266,33 @@ mod tests {
     }
 
     #[test]
+    fn a_spent_subscription_sharing_limit_refuses_for_the_account() {
+        // Its type says the request is wrong; its code says the account
+        // is spent, here and once output has begun.
+        let error = json!({"message": "The ChatGPT user has reached their Subscription Sharing usage limit.",
+            "type": "invalid_request_error", "param": null,
+            "code": "subscription_sharing_usage_limit_exceeded"});
+        let stream = json!({"type": "error", "error": error, "sequence_number": 3});
+        let failed = json!({"type": "response.failed", "response": {"error": error}});
+        for event in [&stream, &failed] {
+            assert_eq!(
+                Dialect::Responses.opening(event),
+                Opening::Refused { exhausted: true },
+                "{event}"
+            );
+            let mut outcome = Outcome::default();
+            Dialect::Responses.observe(event, &mut outcome);
+            assert!(outcome.exhausted, "{event}");
+            let mut typed = Outcome::default();
+            assert!(responses::observe_raw(
+                event.to_string().as_bytes(),
+                &mut typed
+            ));
+            assert!(typed.exhausted, "{event}");
+        }
+    }
+
+    #[test]
     fn usage_is_read_from_each_formats_events() {
         let mut outcome = Outcome::default();
         Dialect::Chat.observe(
