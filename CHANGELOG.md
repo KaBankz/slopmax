@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-08
+
 ### Fixed
 
 - A ChatGPT account whose Subscription Sharing usage limit is spent is set aside until it resets, and the request moves to another account. ChatGPT words that refusal as a bad request (`subscription_sharing_usage_limit_exceeded`), so slopmax passed it to the agent, which ended the turn, and kept sending requests to the spent account.
@@ -782,7 +784,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.2...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.3...HEAD
+[0.27.3]: https://github.com/KaBankz/slopmax/compare/v0.27.2...v0.27.3
 [0.27.2]: https://github.com/KaBankz/slopmax/compare/v0.27.1...v0.27.2
 [0.27.1]: https://github.com/KaBankz/slopmax/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/KaBankz/slopmax/compare/v0.26.3...v0.27.0
