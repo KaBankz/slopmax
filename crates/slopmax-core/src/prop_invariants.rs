@@ -20,6 +20,10 @@ use crate::time::{SignedDuration, Timestamp};
 use crate::wire::translate::can_translate;
 use crate::wire::{Dialect, Usage};
 
+/// An account's standing in a pick: disabled, signed out, its hold,
+/// priority, already tried, and not among the candidates.
+type Standing = (bool, bool, u8, i32, bool, bool);
+
 fn cases(default: u32) -> ProptestConfig {
     ProptestConfig::with_cases(
         std::env::var("PROPTEST_CASES")
@@ -442,14 +446,16 @@ proptest! {
     }
 
     /// Whatever the accounts' standing (disabled, signed out, blocked,
-    /// throttled, blocked for the model, already tried, not among the
-    /// candidates, pinned, bound to the session) and the strategy, a pick
-    /// lands on an account that may serve now, and finds one whenever
-    /// there is one.
+    /// throttled, blocked for the model, its plan without the model,
+    /// already tried, not among the candidates, pinned, bound to the
+    /// session) and the strategy, a pick lands on an account that may serve
+    /// now, and finds one whenever there is one. A plan without the model
+    /// is the last resort, taken only when no other account may serve or
+    /// is coming back.
     #[test]
     fn a_pick_lands_on_an_account_that_may_serve(
         standings in prop::collection::vec(
-            (any::<bool>(), any::<bool>(), 0u8..5, 0i32..3, any::<bool>(), any::<bool>()),
+            (any::<bool>(), any::<bool>(), 0u8..6, 0i32..3, any::<bool>(), any::<bool>()),
             1..6,
         ),
         strategy in prop::sample::select(Strategy::ALL.to_vec()),
@@ -489,6 +495,7 @@ proptest! {
                 2 => pool.throttle(&account.id, soon),
                 3 => pool.block(&account.id, soon, Some("gpt-6-sol"), "model spent"),
                 4 => pool.block(&account.id, past, None, "spent long ago"),
+                5 => pool.unoffered(&account.id, "gpt-6-sol", soon),
                 _ => {}
             }
         }
@@ -510,20 +517,32 @@ proptest! {
             exclude: &exclude,
             ..pick(ProviderId::Codex, session.as_deref(), model)
         };
-        let may_serve = |a: &Account, s: &(bool, bool, u8, i32, bool, bool)| {
-            let blocked = match s.2 {
-                1 | 2 => true,
-                3 => model.is_some_and(|m| m.eq_ignore_ascii_case("gpt-6-sol")),
-                _ => false,
-            };
-            !a.disabled && a.auth_error.is_none() && !blocked && !s.4 && !s.5
+        let sol = model.is_some_and(|m| m.eq_ignore_ascii_case("gpt-6-sol"));
+        let usable = |a: &Account, s: &Standing| {
+            !a.disabled && a.auth_error.is_none() && !s.5
         };
-        let servable: Vec<&str> = accounts
-            .iter()
-            .zip(&standings)
-            .filter(|(a, s)| may_serve(a, s))
-            .map(|(a, _)| a.id.as_str())
-            .collect();
+        let blocked = |s: &Standing| match s.2 {
+            1 | 2 => true,
+            3 => sol,
+            _ => false,
+        };
+        let lacks = |s: &Standing| s.2 == 5 && sol;
+        let among = |keep: &dyn Fn(&Account, &Standing) -> bool| {
+            accounts
+                .iter()
+                .zip(&standings)
+                .filter(|(a, s)| keep(a, s))
+                .map(|(a, _)| a.id.as_str())
+                .collect::<Vec<&str>>()
+        };
+        let servable = among(&|a, s| usable(a, s) && !blocked(s) && !lacks(s) && !s.4);
+        // Tried or not, a blocked account comes back, and is waited for.
+        let waiting = !among(&|a, s| usable(a, s) && blocked(s)).is_empty();
+        let servable = if servable.is_empty() && !waiting {
+            among(&|a, s| usable(a, s) && lacks(s) && !s.4)
+        } else {
+            servable
+        };
         match pool.pick(&request, now) {
             Ok(choice) => prop_assert!(
                 servable.contains(&choice.account.id.as_str()),

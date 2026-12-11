@@ -174,6 +174,35 @@ pub fn rejects_account_state(body: &[u8]) -> bool {
         || (text.contains("item with id") && text.contains("not found"))
 }
 
+/// The model a refusal says the account's plan doesn't offer Codex:
+/// `{"detail": "The 'gpt-6-sol' model is not supported when using Codex
+/// with a ChatGPT account."}`. Plans differ in the models they offer, so
+/// another account may serve it.
+pub fn unoffered(body: &[u8]) -> Option<String> {
+    unoffered_in(&serde_json::from_slice(body).ok()?)
+}
+
+/// [`unoffered`] for a body or error already read: the sentence as its
+/// `detail`, its error's `message`, or its own `message`.
+pub fn unoffered_in(error: &Value) -> Option<String> {
+    let message = error
+        .get("detail")
+        .or_else(|| error.pointer("/error/message"))
+        .or_else(|| error.get("message"))?
+        .as_str()?
+        .trim();
+    // The sentence must be the whole message.
+    const HEAD: &str = "the '";
+    const TAIL: &str = "' model is not supported when using codex with a chatgpt account.";
+    let rest = message
+        .get(..HEAD.len())
+        .filter(|head| head.eq_ignore_ascii_case(HEAD))
+        .map(|_| &message[HEAD.len()..])?;
+    let (model, tail) = rest.split_at(rest.find('\'')?);
+    let tail = tail.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!model.is_empty() && tail.eq_ignore_ascii_case(TAIL)).then(|| model.to_owned())
+}
+
 /// Whether a 5xx body is really a spent quota (the backend sometimes
 /// reports an exhausted window as a 502).
 pub fn reports_usage_limit(body: &[u8]) -> bool {
@@ -361,5 +390,35 @@ mod tests {
         assert!(!rejects_account_state(
             br#"{"error":{"code":"context_length_exceeded"}}"#
         ));
+    }
+
+    #[test]
+    fn reads_the_model_a_plan_does_not_offer() {
+        let said = |body: &str| unoffered(body.as_bytes());
+        let sol = Some("gpt-6-sol".to_owned());
+        assert_eq!(
+            said(
+                r#"{"detail":"The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account."}"#
+            ),
+            sol
+        );
+        // As an error's message, in other spacing and case.
+        assert_eq!(
+            said(
+                r#"{"error":{"type":"invalid_request_error","message":" the 'gpt-6-sol' model is not  supported when using codex with a ChatGPT account. "}}"#
+            ),
+            sol
+        );
+        // Only the whole sentence: a bad request is not a plan's limit.
+        for body in [
+            r#"{"detail":"The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account. Try gpt-6-luna."}"#,
+            r#"{"detail":"Unsupported parameter: The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account."}"#,
+            r#"{"detail":"The '' model is not supported when using Codex with a ChatGPT account."}"#,
+            r#"{"detail":"The 'gpt-6-sol' model does not exist"}"#,
+            r#"{"error":{"code":"context_length_exceeded"}}"#,
+            "The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account.",
+        ] {
+            assert_eq!(said(body), None, "{body}");
+        }
     }
 }

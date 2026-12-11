@@ -27,7 +27,7 @@ use crate::log;
 use crate::net::body;
 use crate::net::server::{Request, Response};
 use crate::net::ws::{self, Message, Reader, Writer};
-use crate::pool::{DEFAULT_THROTTLE, Pick, spent_until};
+use crate::pool::{DEFAULT_THROTTLE, Pick, UNOFFERED_BLOCK, spent_until};
 use crate::provider::ProviderId;
 use crate::provider::codex::{limits, wire};
 use crate::route;
@@ -80,11 +80,14 @@ pub(super) async fn accept(
         return response;
     }
 
-    // Codex names the model in its routing hint; a socket only serves
-    // models ChatGPT serves as they are.
-    let model = routing_model(&headers);
+    // Codex names the model in its routing hint, when it sends one; a
+    // socket only serves models ChatGPT serves as they are. Without it, a
+    // session whose last socket a plan refused is held to that model, or
+    // it would reopen on the same account.
+    let now = Timestamp::now();
     let agent = agent::detect(&headers);
     let session = agent::session(agent, &headers, b"");
+    let model = routing_model(&headers).or_else(|| lacked(&app, session.as_deref()?, now));
     let (accounts, config) = (app.pool.accounts(), app.config());
     let candidates: route::Ids = match &model {
         Some(model) => {
@@ -125,9 +128,18 @@ pub(super) async fn accept(
         candidates: Some(&candidates),
         exclude: &[],
     };
-    let Ok(choice) = app.pool.pick(&pick, Timestamp::now()) else {
+    let Ok(choice) = app.pool.pick(&pick, now) else {
         return refuse("no ChatGPT account can serve now");
     };
+    // Its refusal reaches Codex over HTTP, where a socket would only close
+    // and open on the same account again.
+    if app
+        .pool
+        .state(&choice.account.id)
+        .lacks(model.as_deref(), now)
+    {
+        return refuse("no ChatGPT account's plan offers the model");
+    }
     let moved = choice.moved_from.is_some();
     let Some(account) = app.ready(&choice.account).await else {
         return refuse("the account's sign-in could not be refreshed");
@@ -184,6 +196,13 @@ fn upgrade_required() -> Response {
 
 fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok().map(str::trim)
+}
+
+/// The model `session`'s last socket was refused by a plan without it.
+fn lacked(app: &App, session: &str, now: Timestamp) -> Option<String> {
+    let lacked = app.lacked.lock().unwrap_or_else(|p| p.into_inner());
+    let (until, model) = lacked.get(session)?;
+    (*until > now).then(|| model.clone())
 }
 
 /// `gpt-6-sol` from `x-codex-routing-hint: model=gpt-6-sol;tier=…`.
@@ -555,7 +574,8 @@ async fn from_chatgpt(
     if let Some(b"response.completed" | b"response.incomplete" | b"response.done") = kind {
         let mut outcome = Outcome::default();
         if responses::observe_raw(text.as_bytes(), &mut outcome) {
-            app.pool.record_success(id, Timestamp::now());
+            app.pool
+                .record_success(id, turn.model.as_deref(), Timestamp::now());
             let usage = Usage {
                 requests: 1,
                 ..outcome.usage
@@ -590,13 +610,38 @@ async fn from_chatgpt(
             }
         }
         "response.completed" | "response.incomplete" | "response.done" => {
-            app.pool.record_success(id, now);
+            app.pool.record_success(id, turn.model.as_deref(), now);
             let usage = event
                 .pointer("/response/usage")
                 .map(responses::events::usage);
             record(app, id, usage, turn, origin, None);
         }
         "response.failed" | "error" => {
+            let unoffered = crate::limits::event_error(&event)
+                .and_then(wire::unoffered_in)
+                .map(|named| turn.model.clone().unwrap_or(named));
+            if let Some(model) = unoffered {
+                // As below: the new socket opens on an account that offers
+                // the model, or Codex streams over HTTP when none is left.
+                let until = now + UNOFFERED_BLOCK;
+                app.pool.unoffered(id, &model, until);
+                if let Some(session) = &origin.session {
+                    let mut lacked = app.lacked.lock().unwrap_or_else(|p| p.into_inner());
+                    lacked.retain(|_, (at, _)| *at > now);
+                    lacked.insert(session.clone(), (until, model.clone()));
+                }
+                log::info!("{id}: its plan doesn't offer {model}; closing the websocket");
+                *turn = Turn::default();
+                let _ = ends.upstream.send(&Message::Close(None)).await;
+                let _ = ends
+                    .client
+                    .send(&Message::close(
+                        1012,
+                        "the account lacks the model; reconnect",
+                    ))
+                    .await;
+                return Next::Done(End::Complete);
+            }
             if let Some(refusal) = refusal(&event, now) {
                 // Leave the turn unfinished: Codex retries it on a new
                 // socket, which opens on another account.

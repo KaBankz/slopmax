@@ -34,7 +34,9 @@ use crate::net::body;
 use crate::net::client::{self, Response as Upstream};
 use crate::net::headers::keep_returnable;
 use crate::net::server::{Request, Response};
-use crate::pool::{Choice, DEFAULT_BLOCK, DEFAULT_THROTTLE, Pick, Unavailable, spent_until};
+use crate::pool::{
+    Choice, DEFAULT_BLOCK, DEFAULT_THROTTLE, Pick, UNOFFERED_BLOCK, Unavailable, spent_until,
+};
 use crate::provider::credits::Outcome;
 use crate::provider::{Provider, ProviderId, Verdict};
 use crate::route::{self, NoRoute, Step, Steps};
@@ -775,7 +777,7 @@ async fn attempt(
                     }
                 }
             }
-            app.pool.record_success(&id, now);
+            app.pool.record_success(&id, model, now);
             let path = inbound.target.path.split('?').next().unwrap_or_default();
             log::info!(
                 "{id} {} {path} {} → {}{}",
@@ -849,6 +851,14 @@ async fn attempt(
             Verdict::Throttled { until } => {
                 app.pool
                     .throttle(&id, until.unwrap_or(now + DEFAULT_THROTTLE));
+                return Attempt::Failed(Some(failure));
+            }
+            // Plans differ in the models they offer. Should no account
+            // offer it, the last refusal is the answer.
+            Verdict::Unoffered { model: named } => {
+                let model = model.unwrap_or(&named);
+                app.pool.unoffered(&id, model, now + UNOFFERED_BLOCK);
+                log::info!("{id}: its plan doesn't offer {model}; trying another account");
                 return Attempt::Failed(Some(failure));
             }
             // Tried once more on the same account, which keeps the

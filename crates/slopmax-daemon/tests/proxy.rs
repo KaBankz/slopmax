@@ -223,6 +223,9 @@ fn mock_socket(log: Log, request: &mut Request) -> Response {
                     json!({"type": "error", "status": 429,
                         "error": {"type": "usage_limit_reached", "message": "limit", "resets_at": reset_in(5400)}}),
                 ],
+                // A plan without the model.
+                "Bearer tok-lacks" => vec![json!({"type": "error", "status": 400,
+                    "error": {"type": "invalid_request_error", "message": UNOFFERED}})],
                 // ChatGPT turning a turn away for capacity, not quota.
                 "Bearer tok-busy" => vec![json!({"type": "error", "status": 429,
                     "error": {"type": "rate_limit_error", "code": "turn_rate_limit_exceeded",
@@ -533,6 +536,12 @@ fn mock_codex(log: &Log, headers: &HeaderMap) -> Response {
                 "data: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"busy\",\"headers\":{\"retry-after\":\"326\"}}}\n\n",
             ),
         ),
+        // A plan without the model.
+        "Bearer tok-lacks" => reply(
+            StatusCode::BAD_REQUEST,
+            &[],
+            json!({ "detail": UNOFFERED }).to_string(),
+        ),
         _ if spent => reply(
             StatusCode::TOO_MANY_REQUESTS,
             &[],
@@ -562,6 +571,10 @@ fn mock_codex(log: &Log, headers: &HeaderMap) -> Response {
         _ => reply(StatusCode::UNAUTHORIZED, &[], ""),
     }
 }
+
+/// ChatGPT's refusal of a model the account's plan doesn't offer Codex.
+const UNOFFERED: &str =
+    "The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account.";
 
 /// How many requests carrying `token` the mock has seen, this one included.
 fn count(log: &Log, token: &str) -> usize {
@@ -1017,6 +1030,36 @@ async fn codex_fails_over_with_workspace_and_version_headers() {
 }
 
 #[tokio::test]
+async fn a_plan_without_the_model_moves_the_turn_and_sits_out_for_it() {
+    let h = harness(ProviderId::Codex, &["tok-lacks", "tok-ok"]).await;
+    for _ in 0..2 {
+        let response = codex_request(&h).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        response.text().await.unwrap();
+    }
+    // The second request went straight to the account that has the model.
+    assert_eq!(count(&h.log, "Bearer tok-lacks"), 1);
+    assert_eq!(count(&h.log, "Bearer tok-ok"), 2);
+    let state = h.app.pool.state(&h.ids[0]);
+    assert!(state.lacks(Some("gpt-6-sol"), Timestamp::now()));
+    assert!(!state.lacks(Some("gpt-6-terra"), Timestamp::now()));
+    assert_eq!(state.blocked_until, None, "its other models are untouched");
+}
+
+#[tokio::test]
+async fn a_model_no_plan_offers_is_refused_as_chatgpt_says() {
+    let h = harness(ProviderId::Codex, &["tok-lacks", "tok-lacks"]).await;
+    for round in 1..=2 {
+        let response = codex_request(&h).send().await.unwrap();
+        assert_eq!(response.status(), 400);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["detail"], UNOFFERED);
+        // No account had better to offer, so both are asked again.
+        assert_eq!(count(&h.log, "Bearer tok-lacks"), 2 * round);
+    }
+}
+
+#[tokio::test]
 async fn codex_exhaustion_uses_usage_limit_shape() {
     let h = harness(ProviderId::Codex, &["tok-limited"]).await;
     let response = client()
@@ -1335,12 +1378,17 @@ async fn open_socket(
 
     let address = h.proxy.strip_prefix("http://").unwrap();
     let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    // Codex 0.175 sends no routing hint: `""` leaves it out.
+    let hint = match model {
+        "" => String::new(),
+        model => format!("x-codex-routing-hint: model={model}\r\n"),
+    };
     let handshake = format!(
         "GET /codex/responses HTTP/1.1\r\nhost: {address}\r\nupgrade: websocket\r\n\
          connection: Upgrade\r\nsec-websocket-version: 13\r\n\
          sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nauthorization: Bearer {KEY}\r\n\
          user-agent: codex_exec/0.159.3 (Linux; x86_64)\r\nsession-id: ws-session\r\n\
-         x-codex-routing-hint: model={model}\r\n\r\n"
+         {hint}\r\n"
     );
     stream.write_all(handshake.as_bytes()).await.unwrap();
     let (read, write) = tokio::io::split(stream);
@@ -1557,6 +1605,74 @@ async fn spent_accounts_close_the_socket_so_codex_reconnects_elsewhere() {
         .map(|s| s.headers["authorization"].to_str().unwrap().to_owned())
         .collect();
     assert_eq!(tokens, ["Bearer tok-limited", "Bearer tok-ok"]);
+}
+
+#[tokio::test]
+async fn sockets_move_off_a_plan_without_the_model() {
+    // With Codex's routing hint, and without it, as Codex 0.175 opens them.
+    for hint in ["gpt-6-sol", ""] {
+        let h = harness(ProviderId::Codex, &["tok-lacks", "tok-ok"]).await;
+        let create =
+            json!({"type": "response.create", "model": "gpt-6-sol", "input": [], "stream": true})
+                .to_string();
+        let (_, socket) = open_socket(&h, hint).await;
+        let (mut reader, mut writer) = socket.unwrap();
+        writer
+            .send(&ws::Message::Text(create.clone()))
+            .await
+            .unwrap();
+        let mut closed = None;
+        while let Some(message) = reader.message().await.unwrap() {
+            if let ws::Message::Close(close) = message {
+                closed = close;
+                break;
+            }
+        }
+        assert_eq!(closed.map(|(code, _)| code), Some(1012), "{hint:?}");
+        assert!(
+            h.app
+                .pool
+                .state(&h.ids[0])
+                .lacks(Some("gpt-6-sol"), Timestamp::now())
+        );
+
+        let (_, socket) = open_socket(&h, hint).await;
+        let (mut reader, mut writer) = socket.unwrap();
+        writer.send(&ws::Message::Text(create)).await.unwrap();
+        let mut completed = false;
+        while let Some(ws::Message::Text(text)) = reader.message().await.unwrap() {
+            if text.contains("response.completed") {
+                completed = true;
+                break;
+            }
+        }
+        assert!(
+            completed,
+            "the retry lands on the account with the model ({hint:?})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_socket_with_no_plan_offering_the_model_goes_over_http() {
+    let h = harness(ProviderId::Codex, &["tok-lacks"]).await;
+    let create =
+        json!({"type": "response.create", "model": "gpt-6-sol", "input": [], "stream": true})
+            .to_string();
+    let (_, socket) = open_socket(&h, "").await;
+    let (mut reader, mut writer) = socket.unwrap();
+    writer.send(&ws::Message::Text(create)).await.unwrap();
+    while let Some(message) = reader.message().await.unwrap() {
+        if matches!(message, ws::Message::Close(_)) {
+            break;
+        }
+    }
+    // Reopened on the same account, the socket would only close again.
+    let (status, socket) = open_socket(&h, "").await;
+    assert_eq!(status, 426);
+    assert!(socket.is_none());
+    let response = codex_request(&h).send().await.unwrap();
+    assert_eq!(response.status(), 400);
 }
 
 #[tokio::test]

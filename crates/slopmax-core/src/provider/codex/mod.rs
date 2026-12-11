@@ -125,6 +125,10 @@ impl Provider for Codex {
                 limits::refusal(status.as_u16(), headers, body, now).into()
             }
             StatusCode::BAD_REQUEST if wire::rejects_account_state(body) => Verdict::StaleState,
+            StatusCode::BAD_REQUEST => match wire::unoffered(body) {
+                Some(model) => Verdict::Unoffered { model },
+                None => Verdict::Final,
+            },
             // The backend sometimes reports an exhausted window as a 5xx.
             s if s.is_server_error() && wire::reports_usage_limit(body) => Verdict::Exhausted {
                 until: None,
@@ -270,6 +274,14 @@ mod tests {
             Verdict::StaleState
         );
         assert_eq!(verdict(400, "bad request"), Verdict::Final);
+        let unoffered = r#"{"detail":"The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account."}"#;
+        assert_eq!(
+            verdict(400, unoffered),
+            Verdict::Unoffered {
+                model: "gpt-6-sol".into()
+            }
+        );
+        assert_eq!(verdict(404, unoffered), Verdict::Final);
         let sharing = r#"{"error":{"type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded"}}"#;
         assert!(matches!(verdict(400, sharing), Verdict::Exhausted { .. }));
         assert_eq!(

@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- A ChatGPT account whose plan doesn't offer the model you asked for no longer fails the request: it moves to an account whose plan does. ChatGPT refuses such a request with "The '<model>' model is not supported when using Codex with a ChatGPT account.", and slopmax passed that to Codex or Claude Code, so with accounts on different plans a model only some of them have failed whenever the pool started on one without it. For the next hour that account is asked for the model only when no other account can take it, and it keeps serving its other models. When no account's plan offers the model, the agent still gets ChatGPT's refusal.
+
 ## [0.27.3] - 2026-12-08
 
 ### Fixed

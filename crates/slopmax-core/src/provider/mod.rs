@@ -264,6 +264,8 @@ pub enum Verdict {
     },
     /// Briefly throttled; the account itself is fine.
     Throttled { until: Option<Timestamp> },
+    /// The account's plan doesn't offer `model`; another account's may.
+    Unoffered { model: String },
 }
 
 impl Verdict {

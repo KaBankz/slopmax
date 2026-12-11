@@ -99,6 +99,9 @@ pub struct App {
     catalogs: Mutex<HashMap<String, (Instant, Vec<String>)>>,
     /// When each account was last warmed.
     warmed: Mutex<HashMap<String, Instant>>,
+    /// The model each Codex session's socket was last refused by a plan
+    /// without it, and until when that counts (see `socket::accept`).
+    lacked: Mutex<HashMap<String, (Timestamp, String)>>,
     /// config.toml as last read, to tell when it changes.
     config_text: Mutex<Option<String>>,
     /// The account files as last read, to tell when they change.
@@ -212,6 +215,7 @@ impl App {
             advisors: Default::default(),
             catalogs: Default::default(),
             warmed: Default::default(),
+            lacked: Default::default(),
             config_text: Mutex::new(config_text),
             seen: Mutex::default(),
             api_events: broadcast::channel(256).0,

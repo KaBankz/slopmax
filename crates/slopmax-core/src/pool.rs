@@ -53,11 +53,20 @@ pub fn spent_until(until: Option<Timestamp>, now: Timestamp) -> Timestamp {
 /// How long to sit out an account after short-term throttling.
 pub const DEFAULT_THROTTLE: SignedDuration = SignedDuration::from_secs(30);
 
+/// How long an account whose plan was found not to offer a model is a
+/// last resort for it ([`Pool::unoffered`]).
+pub const UNOFFERED_BLOCK: SignedDuration = SignedDuration::from_hours(1);
+
 /// A block that applies to one model only, e.g. an overage-only cap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelBlock {
     pub model: String,
     pub until: Timestamp,
+    /// The account's plan doesn't offer the model, rather than its quota
+    /// for it being spent: the account is then a last resort for the model
+    /// instead of out of the pool for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unoffered: bool,
 }
 
 /// What the proxy has learned about one account. Persisted between runs.
@@ -126,7 +135,7 @@ impl AccountState {
         let model_block = self
             .model_blocks
             .iter()
-            .filter(|b| model.is_some_and(|m| m.eq_ignore_ascii_case(&b.model)))
+            .filter(|b| !b.unoffered && model.is_some_and(|m| m.eq_ignore_ascii_case(&b.model)))
             .map(|b| b.until);
         let quota = self.limits.is_exhausted(now).then(|| {
             self.limits
@@ -139,6 +148,13 @@ impl AccountState {
             .chain(model_block)
             .filter(|at| *at > now)
             .max()
+    }
+
+    /// Whether the account's plan was lately found not to offer `model`.
+    pub fn lacks(&self, model: Option<&str>, now: Timestamp) -> bool {
+        self.model_blocks.iter().any(|b| {
+            b.unoffered && b.until > now && model.is_some_and(|m| m.eq_ignore_ascii_case(&b.model))
+        })
     }
 
     /// Whether the account is sitting out for quota reasons (not throttling).
@@ -685,6 +701,8 @@ impl Pool {
         // among the accounts the request may use.
         let mut bound_why = None;
         let mut ready: SmallVec<[&Arc<Account>; 8]> = SmallVec::new();
+        // Accounts whose plans were found not to offer the model.
+        let mut lacking: SmallVec<[&Arc<Account>; 8]> = SmallVec::new();
         let mut soonest: Option<Timestamp> = None;
         let mut busy = false;
         let (mut kept, mut pin) = (None, None);
@@ -713,8 +731,12 @@ impl Pool {
                     }
                 });
             }
+            let tried = req.exclude.iter().any(|t| t.id == account.id);
             match blocked {
-                Ok(()) if !req.exclude.iter().any(|t| t.id == account.id) => {
+                Ok(()) if !tried && state.is_some_and(|s| s.lacks(req.model, now)) => {
+                    lacking.push(account);
+                }
+                Ok(()) if !tried => {
                     bound_ready |= bound == Some(account.id.as_str());
                     if sticky && kept.is_none() && bound == Some(account.id.as_str()) {
                         kept = Some(account);
@@ -737,6 +759,13 @@ impl Pool {
                 busy: false,
                 reason: unusable(&inner.accounts, req),
             });
+        }
+
+        // An account whose plan lacked the model is tried only when no other
+        // could serve or is coming back: its refusal is then the answer, and
+        // the plan may have changed since.
+        if ready.is_empty() && soonest.is_none() {
+            ready = lacking;
         }
 
         // Keep the session where it is whenever its account can still serve.
@@ -869,12 +898,18 @@ impl Pool {
     }
 
     /// Records a successful request: binds the session and clears throttling.
-    pub fn record_success(&self, id: &str, now: Timestamp) {
+    pub fn record_success(&self, id: &str, model: Option<&str>, now: Timestamp) {
         let mut inner = self.lock();
         let state = inner.state_mut(id);
         state.last_used = Some(now);
         state.throttled_until = None;
         state.last_error = None;
+        // Its plan offers the model after all.
+        if let Some(model) = model {
+            state
+                .model_blocks
+                .retain(|b| !(b.unoffered && b.model.eq_ignore_ascii_case(model)));
+        }
         inner.dirty = true;
     }
 
@@ -957,23 +992,37 @@ impl Pool {
             Some(model) => {
                 // One model however it is spelled: `Claude-Fable-5-2` is
                 // `claude-fable-5-2`.
-                state
-                    .model_blocks
-                    .retain(|b| !b.model.eq_ignore_ascii_case(model) || b.until > until);
-                if !state
-                    .model_blocks
-                    .iter()
-                    .any(|b| b.model.eq_ignore_ascii_case(model))
-                {
+                let same = |b: &ModelBlock| !b.unoffered && b.model.eq_ignore_ascii_case(model);
+                state.model_blocks.retain(|b| !same(b) || b.until > until);
+                if !state.model_blocks.iter().any(same) {
                     state.model_blocks.push(ModelBlock {
                         model: model.to_owned(),
                         until,
+                        unoffered: false,
                     });
                 }
             }
             None => state.blocked_until = state.blocked_until.max(Some(until)),
         }
         state.last_error = Some(reason.to_owned());
+        inner.dirty = true;
+    }
+
+    /// Makes an account whose plan doesn't offer `model` a last resort for
+    /// it until `until`: requests for it go to the other accounts while one
+    /// can serve them, and its other models are untouched.
+    pub fn unoffered(&self, id: &str, model: &str, until: Timestamp) {
+        let mut inner = self.lock();
+        let state = inner.state_mut(id);
+        state
+            .model_blocks
+            .retain(|b| !(b.unoffered && b.model.eq_ignore_ascii_case(model)));
+        state.model_blocks.push(ModelBlock {
+            model: model.to_owned(),
+            until,
+            unoffered: true,
+        });
+        state.last_error = Some(format!("its plan doesn't offer {model}"));
         inner.dirty = true;
     }
 
@@ -1778,6 +1827,46 @@ mod tests {
         let blocks = pool.lock().states[&a.id].model_blocks.clone();
         assert_eq!(blocks.len(), 1, "{blocks:?}");
         assert_eq!(blocks[0].until, ts(9500));
+    }
+
+    #[test]
+    fn a_plan_without_the_model_is_its_last_resort() {
+        let (a, b) = (
+            account(ProviderId::Codex, "a", 1),
+            account(ProviderId::Codex, "b", 2),
+        );
+        let pool = pool(Strategy::FillFirst, &[&a, &b]);
+        pool.unoffered(&a.id, "gpt-6-sol", ts(9000));
+        let req = |model, exclude| Pick {
+            provider: ProviderId::Codex,
+            affinity: None,
+            housekeeping: false,
+            session: None,
+            model: Some(model),
+            candidates: None,
+            exclude,
+        };
+        let picked = |model, exclude, at| {
+            pool.pick(&req(model, exclude), ts(at))
+                .map(|c| c.account.id.clone())
+        };
+        // Another account serves the model; `a` keeps serving the others.
+        assert_eq!(picked("GPT-6-SOL", &[], 1000).unwrap(), b.id);
+        assert_eq!(picked("gpt-6-terra", &[], 1000).unwrap(), a.id);
+        assert_eq!(pool.state(&a.id).blocked_until, None);
+        // With nothing else to try, `a` is: its refusal is the answer.
+        let tried = [Arc::new(b.clone())];
+        assert_eq!(picked("gpt-6-sol", &tried, 1000).unwrap(), a.id);
+        // But an account coming back is worth waiting for, and the wait
+        // is the one reported, not the plan's.
+        pool.block(&b.id, ts(5000), None, "limit");
+        let none = pool.pick(&req("gpt-6-sol", &[]), ts(1000)).unwrap_err();
+        assert_eq!(none.until, Some(ts(5000)));
+        // The plan offers it once served, and in time either way.
+        assert!(pool.state(&a.id).lacks(Some("gpt-6-sol"), ts(1000)));
+        assert!(!pool.state(&a.id).lacks(Some("gpt-6-sol"), ts(9000)));
+        pool.record_success(&a.id, Some("gpt-6-sol"), ts(1000));
+        assert!(!pool.state(&a.id).lacks(Some("gpt-6-sol"), ts(1000)));
     }
 
     #[test]
