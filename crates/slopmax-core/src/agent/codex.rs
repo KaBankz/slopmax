@@ -39,14 +39,19 @@ const SESSION_COMMANDS: [&str; 5] = ["exec", "e", "review", "resume", "fork"];
 /// Named "OpenAI" so Codex keeps first-party behavior such as remote
 /// compaction; `env_key` sends the slopmax key as a bearer token, and
 /// `supports_websockets` lets Codex use the faster WebSocket transport.
+/// `model_catalog_url` is what makes Codex fetch the live model list: an
+/// "OpenAI" provider with its own base URL and no ChatGPT login otherwise
+/// keeps the list built into Codex, so new models never appear.
 fn overrides(config: &Config) -> Vec<String> {
     let base = format!("{}/codex", config.agent_base());
+    let catalog = format!("{base}/models");
     let set = |key: &str, val: &str| ["-c".to_owned(), format!("{key}={}", toml_string(val))];
     let mut args = Vec::new();
     args.extend(set("model_provider", PROVIDER));
     for (key, val) in [
         ("name", "OpenAI"),
         ("base_url", base.as_str()),
+        ("model_catalog_url", catalog.as_str()),
         ("wire_api", "responses"),
         ("env_key", KEY_ENV),
     ] {
@@ -162,7 +167,10 @@ impl Agent for Codex {
             .context("`model_providers` in config.toml is not a table")?;
         let mut table = Table::new();
         table["name"] = value("OpenAI");
-        table["base_url"] = value(format!("{}/codex", config.agent_base()));
+        let base = format!("{}/codex", config.agent_base());
+        table["base_url"] = value(base.as_str());
+        // The live model list, so new models appear (see `overrides`).
+        table["model_catalog_url"] = value(format!("{base}/models"));
         table["wire_api"] = value("responses");
         table["experimental_bearer_token"] = value(config.agent_token());
         if config.websockets {
@@ -325,6 +333,9 @@ mod tests {
             wired.contains(r#"base_url = "https://hub.example.ts.net:7567/codex""#),
             "{wired}"
         );
+        assert!(
+            wired.contains(r#"model_catalog_url = "https://hub.example.ts.net:7567/codex/models""#)
+        );
         assert!(wired.contains(r#"experimental_bearer_token = "tailnet""#));
         Codex.setup(&hub(Some("sm-x")), &file, &mut None).unwrap();
         let wired = std::fs::read_to_string(&file).unwrap();
@@ -339,6 +350,9 @@ mod tests {
         assert!(args.contains(r#"model_providers.slopmax.base_url="http://127.0.0.1:7567/codex""#));
         assert!(args.contains(r#"model_providers.slopmax.env_key="SLOPMAX_API_KEY""#));
         assert!(args.contains(r#"model_providers.slopmax.name="OpenAI""#));
+        assert!(args.contains(
+            r#"model_providers.slopmax.model_catalog_url="http://127.0.0.1:7567/codex/models""#
+        ));
     }
 
     #[test]
@@ -445,6 +459,7 @@ mod tests {
         assert!(wired.contains(r#"model_provider = "slopmax""#));
         assert!(wired.contains("[model_providers.slopmax]"));
         assert!(wired.contains(r#"base_url = "http://127.0.0.1:7567/codex""#));
+        assert!(wired.contains(r#"model_catalog_url = "http://127.0.0.1:7567/codex/models""#));
         assert!(wired.contains(r#"experimental_bearer_token = "sm-test""#));
         assert!(wired.contains("[model_providers.cliproxyapi]"));
         assert!(

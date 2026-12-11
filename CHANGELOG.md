@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex lists new GPT models as soon as ChatGPT offers them. Codex connected to slopmax never fetched the live model list, so it showed only the models built into it: a new model such as GPT-6.3 didn't appear in Codex or in apps that drive it, like T3 Code, even on a Codex version that supports it. `slopmax agent connect codex` and `slopmax run codex` now point Codex at the live list through the proxy. If Codex is already connected, run `slopmax agent connect codex` again to pick this up.
+
 ## [0.27.4] - 2026-12-11
 
 ### Fixed
