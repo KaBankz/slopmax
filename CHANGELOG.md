@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.4] - 2026-12-11
+
 ### Fixed
 
 - A ChatGPT account whose plan doesn't offer the model you asked for no longer fails the request: it moves to an account whose plan does. ChatGPT refuses such a request with "The '<model>' model is not supported when using Codex with a ChatGPT account.", and slopmax passed that to Codex or Claude Code, so with accounts on different plans a model only some of them have failed whenever the pool started on one without it. For the next hour that account is asked for the model only when no other account can take it, and it keeps serving its other models. When no account's plan offers the model, the agent still gets ChatGPT's refusal.
@@ -788,7 +790,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.3...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.4...HEAD
+[0.27.4]: https://github.com/KaBankz/slopmax/compare/v0.27.3...v0.27.4
 [0.27.3]: https://github.com/KaBankz/slopmax/compare/v0.27.2...v0.27.3
 [0.27.2]: https://github.com/KaBankz/slopmax/compare/v0.27.1...v0.27.2
 [0.27.1]: https://github.com/KaBankz/slopmax/compare/v0.27.0...v0.27.1
