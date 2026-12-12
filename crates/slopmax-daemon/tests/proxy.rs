@@ -153,15 +153,38 @@ async fn mock(log: Log, mut request: Request) -> Response {
                 reply(StatusCode::OK, &[], list.to_string()),
             )
         }
+        // Each plan (and a key) its own catalog, tagged.
         (Method::GET, "/codex/models") => {
-            let catalog = json!({"models": [
-                {"slug": "gpt-6-sol", "visibility": "list"},
-                {"slug": "gpt-internal", "visibility": "hide"}
-            ]});
-            keyed(
-                headers,
-                "Bearer tok-ok",
-                reply(StatusCode::OK, &[], catalog.to_string()),
+            let (models, etag) = match headers.get("authorization").map(|v| v.as_bytes()) {
+                Some(b"Bearer tok-ok") => (
+                    json!([
+                        {"slug": "gpt-6-sol", "visibility": "list"},
+                        {"slug": "gpt-internal", "visibility": "hide"}
+                    ]),
+                    "\"plus\"",
+                ),
+                Some(b"Bearer tok-pro") => (
+                    json!([
+                        {"slug": "gpt-6-sol", "visibility": "list"},
+                        {"slug": "gpt-internal", "visibility": "list"},
+                        {"slug": "gpt-pro-only", "visibility": "list"}
+                    ]),
+                    "\"pro\"",
+                ),
+                Some(b"Bearer key-openai") => (
+                    json!([
+                        {"slug": "gpt-6-sol", "visibility": "list"},
+                        {"slug": "gpt-api", "visibility": "list"}
+                    ]),
+                    "\"api\"",
+                ),
+                _ => return reply(StatusCode::UNAUTHORIZED, &[], ""),
+            };
+            let catalog = json!({ "models": models });
+            reply(
+                StatusCode::OK,
+                &[("etag", etag.to_owned())],
+                catalog.to_string(),
             )
         }
         (Method::POST, "/openai/v1/responses") => {
@@ -3836,4 +3859,103 @@ async fn the_client_crate_drives_the_daemon_and_follows_its_events() {
         wrong.status().await.unwrap_err(),
         slopmax_client::Error::Api(slopmax_client::api::ApiError::Unauthorized { .. })
     ));
+}
+
+/// Codex's catalog for a pool: its `(slug, visibility)` pairs and its tag,
+/// and how many catalogs the upstream was asked for.
+async fn codex_catalog(h: &Harness) -> (Vec<(String, String)>, String) {
+    let response = client()
+        .get(format!("{}/codex/models?client_version=0.177.1", h.proxy))
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("originator", "codex_cli_rs")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response.headers()["etag"].to_str().unwrap().to_owned();
+    let body: Value = response.json().await.unwrap();
+    let models = body["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            let field = |name: &str| m[name].as_str().unwrap().to_owned();
+            (field("slug"), field("visibility"))
+        })
+        .collect();
+    (models, etag)
+}
+
+fn catalogs_asked(h: &Harness) -> usize {
+    paths(h)
+        .iter()
+        .filter(|p| *p == "/codex/models?client_version=0.177.1")
+        .count()
+}
+
+#[tokio::test]
+async fn codex_lists_the_models_of_every_plan() {
+    let pool = |_: &str| {
+        vec![
+            account(ProviderId::Codex, "plus", "tok-ok", 1000),
+            account(ProviderId::Codex, "pro", "tok-pro", 1001),
+            key(ProviderId::OpenAI, "key-openai"),
+        ]
+    };
+    let h = harness_of(pool, |_| {}).await;
+    let (models, etag) = codex_catalog(&h).await;
+    let listed = |slug: &str| (slug.to_owned(), "list".to_owned());
+    assert_eq!(
+        models,
+        [
+            listed("gpt-6-sol"),
+            // Hidden on one plan, listed on another: listed.
+            listed("gpt-internal"),
+            listed("gpt-pro-only"),
+        ]
+    );
+    // No one plan's tag describes the whole list.
+    assert!(etag.starts_with("\"slopmax-"), "{etag}");
+    // Each plan was asked once; the key, which serves Codex's models only
+    // as paid overflow, not at all.
+    assert_eq!(catalogs_asked(&h), 2);
+
+    // Codex asks again whenever an answer's tag differs from its list's,
+    // so the list is reused a while.
+    assert_eq!(codex_catalog(&h).await, (models, etag));
+    assert_eq!(catalogs_asked(&h), 2);
+
+    // As overflow the key serves, and its models are listed, asked of the
+    // Codex backend as Codex asks with a key.
+    let h = harness_of(pool, |config| config.paid_overflow = true).await;
+    let (models, _) = codex_catalog(&h).await;
+    assert_eq!(models.last(), Some(&listed("gpt-api")));
+    assert_eq!(catalogs_asked(&h), 3);
+    let keyed = h.log.lock().unwrap().iter().any(|s| {
+        s.path.starts_with("/codex/models") && s.headers["authorization"] == "Bearer key-openai"
+    });
+    assert!(keyed);
+}
+
+#[tokio::test]
+async fn a_lone_plans_catalog_keeps_its_tag_and_keys_alone_serve_one() {
+    // One plan's catalog keeps ChatGPT's tag, so Codex finds its list
+    // current while it is.
+    let h = harness(ProviderId::Codex, &["tok-ok"]).await;
+    let (models, etag) = codex_catalog(&h).await;
+    assert_eq!(
+        models,
+        [
+            ("gpt-6-sol".to_owned(), "list".to_owned()),
+            ("gpt-internal".to_owned(), "hide".to_owned()),
+        ]
+    );
+    assert_eq!(etag, "\"plus\"");
+
+    // An OpenAI key alone serves the catalog as well.
+    let h = harness(ProviderId::OpenAI, &["key-openai"]).await;
+    let (models, etag) = codex_catalog(&h).await;
+    let slugs: Vec<&str> = models.iter().map(|(slug, _)| slug.as_str()).collect();
+    assert_eq!(slugs, ["gpt-6-sol", "gpt-api"]);
+    assert_eq!(etag, "\"api\"");
 }

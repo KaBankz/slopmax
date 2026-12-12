@@ -97,6 +97,8 @@ pub struct App {
     advisors: Mutex<advisors::Advisors>,
     /// Each account's model list, and when it was read.
     catalogs: Mutex<HashMap<String, (Instant, Vec<String>)>>,
+    /// Codex's catalog by what it was asked with, and when it was gathered.
+    codex_catalogs: Mutex<HashMap<String, (Instant, models::Catalog)>>,
     /// When each account was last warmed.
     warmed: Mutex<HashMap<String, Instant>>,
     /// The model each Codex session's socket was last refused by a plan
@@ -214,6 +216,7 @@ impl App {
             replay: Default::default(),
             advisors: Default::default(),
             catalogs: Default::default(),
+            codex_catalogs: Default::default(),
             warmed: Default::default(),
             lacked: Default::default(),
             config_text: Mutex::new(config_text),
@@ -892,6 +895,14 @@ async fn proxy(app: Arc<App>, request: Request, seen: &Seen) -> Response {
     }
     if let Some(agent) = crate::provider::claude::wire::client_agent(request.headers()) {
         app.pool.saw_agent(ProviderId::Claude, agent);
+    }
+    if request.method() == Method::GET
+        && target.provider == Some(ProviderId::Codex)
+        && target.path.split('?').next() == Some("/models")
+        && let Some(catalog) =
+            models::codex(&app, request.headers(), &target.path, who.key.as_ref()).await
+    {
+        return catalog;
     }
     // Codex's sockets are relayed when they can be; refusing a handshake
     // with 426 makes Codex stream over HTTP at once instead of retrying.

@@ -72,16 +72,18 @@ fn overrides(config: &Config, catalog: bool) -> Vec<String> {
 /// Whether Codex should fetch its model list through the proxy. An "OpenAI"
 /// provider with its own base URL and no ChatGPT login otherwise keeps the
 /// list built into Codex, so new models never appear. But with a catalog
-/// URL, Codex drops that built-in list, and only a ChatGPT account in use
-/// can serve the live one: a pool of OpenAI API keys alone keeps the
-/// built-in list. A hub serves from its own pool.
+/// URL, Codex drops that built-in list, so the proxy must be able to serve
+/// the live one: from a ChatGPT account or an OpenAI API key in use. A hub
+/// serves from its own pool.
 fn live_catalog(config: &Config, home: &Home) -> bool {
     config.hub_url().is_some()
         || crate::account::Store::of(home)
             .list()
             .is_ok_and(|accounts| {
                 accounts.iter().any(|a| {
-                    a.provider == ProviderId::Codex && !a.disabled && a.auth_error.is_none()
+                    matches!(a.provider, ProviderId::Codex | ProviderId::OpenAI)
+                        && !a.disabled
+                        && a.auth_error.is_none()
                 })
             })
 }
@@ -492,13 +494,13 @@ mod tests {
         let original = "# my config\nmodel_provider = \"cliproxyapi\"\nmodel = \"gpt-6-sol\"\n\n[model_providers.cliproxyapi]\nname = \"cliproxyapi\"\n";
         std::fs::write(&file, original).unwrap();
 
-        // OpenAI API keys alone can't serve the live model list, so Codex
+        // With nothing in use that can serve the live model list, Codex
         // keeps its own.
         let home = Home::sandbox(&dir);
         let store = crate::account::Store::of(&home);
-        store
-            .save(&Account::new(ProviderId::OpenAI, Tokens::default()))
-            .unwrap();
+        let mut key = Account::new(ProviderId::OpenAI, Tokens::default());
+        key.disabled = true;
+        store.save(&key).unwrap();
         let mut saved = None;
         Codex.setup(&config(), &home, &file, &mut saved).unwrap();
         let wired = std::fs::read_to_string(&file).unwrap();
@@ -514,16 +516,12 @@ mod tests {
             "not signed in to Codex"
         );
 
-        // Nor can a ChatGPT account that is turned off.
-        let mut chatgpt = Account::new(ProviderId::Codex, Tokens::default());
-        chatgpt.disabled = true;
-        store.save(&chatgpt).unwrap();
+        // An OpenAI API key in use serves it, as a ChatGPT account does.
+        key.disabled = false;
+        store.save(&key).unwrap();
         Codex.setup(&config(), &home, &file, &mut saved).unwrap();
         let wired = std::fs::read_to_string(&file).unwrap();
-        assert!(!wired.contains("model_catalog_url"), "{wired}");
-        // One in use serves the live model list.
-        chatgpt.disabled = false;
-        store.save(&chatgpt).unwrap();
+        assert!(wired.contains(r#"model_catalog_url = "http://127.0.0.1:7567/codex/models""#));
         // Signed in: the desktop app keeps its account screens.
         std::fs::write(dir.join("auth.json"), "{}").unwrap();
         Codex.setup(&config(), &home, &file, &mut saved).unwrap();
