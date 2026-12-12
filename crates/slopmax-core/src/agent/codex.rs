@@ -39,7 +39,9 @@ const SESSION_COMMANDS: [&str; 5] = ["exec", "e", "review", "resume", "fork"];
 /// Named "OpenAI" so Codex keeps first-party behavior such as remote
 /// compaction; `env_key` sends the slopmax key as a bearer token, and
 /// `supports_websockets` lets Codex use the faster WebSocket transport.
-fn overrides(config: &Config) -> Vec<String> {
+/// With [`live_catalog`], `model_catalog_url` points Codex at the live
+/// model list.
+fn overrides(config: &Config, catalog: bool) -> Vec<String> {
     let base = format!("{}/codex", config.agent_base());
     let set = |key: &str, val: &str| ["-c".to_owned(), format!("{key}={}", toml_string(val))];
     let mut args = Vec::new();
@@ -52,6 +54,12 @@ fn overrides(config: &Config) -> Vec<String> {
     ] {
         args.extend(set(&format!("model_providers.{PROVIDER}.{key}"), val));
     }
+    if catalog {
+        args.extend(set(
+            &format!("model_providers.{PROVIDER}.model_catalog_url"),
+            &format!("{base}/models"),
+        ));
+    }
     if config.websockets {
         args.push("-c".into());
         args.push(format!(
@@ -61,14 +69,31 @@ fn overrides(config: &Config) -> Vec<String> {
     args
 }
 
+/// Whether Codex should fetch its model list through the proxy. An "OpenAI"
+/// provider with its own base URL and no ChatGPT login otherwise keeps the
+/// list built into Codex, so new models never appear. But with a catalog
+/// URL, Codex drops that built-in list, and only a ChatGPT account in use
+/// can serve the live one: a pool of OpenAI API keys alone keeps the
+/// built-in list. A hub serves from its own pool.
+fn live_catalog(config: &Config, home: &Home) -> bool {
+    config.hub_url().is_some()
+        || crate::account::Store::of(home)
+            .list()
+            .is_ok_and(|accounts| {
+                accounts.iter().any(|a| {
+                    a.provider == ProviderId::Codex && !a.disabled && a.auth_error.is_none()
+                })
+            })
+}
+
 fn toml_string(s: &str) -> String {
     value(s).to_string().trim().to_owned()
 }
 
 /// The full Codex argument list: slopmax's overrides at the same level as
 /// any the user passes, so neither set drops the other.
-fn argv(config: &Config, args: &[String]) -> Vec<String> {
-    let overrides = overrides(config);
+fn argv(config: &Config, home: &Home, args: &[String]) -> Vec<String> {
+    let overrides = overrides(config, live_catalog(config, home));
     match args.split_first() {
         Some((command, rest)) if SESSION_COMMANDS.contains(&command.as_str()) => {
             std::iter::once(command.clone())
@@ -121,11 +146,11 @@ impl Agent for Codex {
             .or_else(|| rawjson::find_str(body, &[Seg::Key("prompt_cache_key")]))
     }
 
-    fn command(&self, config: &Config, _home: &Home, args: &[String]) -> Command {
+    fn command(&self, config: &Config, home: &Home, args: &[String]) -> Command {
         let mut command = Command::new("codex");
         command
             .env(KEY_ENV, config.agent_token())
-            .args(argv(config, args));
+            .args(argv(config, home, args));
         command
     }
 
@@ -140,7 +165,13 @@ impl Agent for Codex {
         home.codex().join("config.toml")
     }
 
-    fn setup(&self, config: &Config, file: &Path, saved: &mut Option<Value>) -> Result<()> {
+    fn setup(
+        &self,
+        config: &Config,
+        home: &Home,
+        file: &Path,
+        saved: &mut Option<Value>,
+    ) -> Result<()> {
         let mut doc = read_toml(file)?;
         if saved.is_none() {
             let previous = doc
@@ -162,7 +193,11 @@ impl Agent for Codex {
             .context("`model_providers` in config.toml is not a table")?;
         let mut table = Table::new();
         table["name"] = value("OpenAI");
-        table["base_url"] = value(format!("{}/codex", config.agent_base()));
+        let base = format!("{}/codex", config.agent_base());
+        table["base_url"] = value(base.as_str());
+        if live_catalog(config, home) {
+            table["model_catalog_url"] = value(format!("{base}/models"));
+        }
         table["wire_api"] = value("responses");
         table["experimental_bearer_token"] = value(config.agent_token());
         if config.websockets {
@@ -299,7 +334,7 @@ mod tests {
 
     #[test]
     fn with_a_hub_codex_uses_it() {
-        let args = overrides(&hub(None)).join(" ");
+        let args = overrides(&hub(None), true).join(" ");
         assert!(
             args.contains(
                 r#"model_providers.slopmax.base_url="https://hub.example.ts.net:7567/codex""#
@@ -319,14 +354,20 @@ mod tests {
 
         let dir = crate::testkit::temp_dir("codex-hub");
         let file = dir.join("config.toml");
-        Codex.setup(&hub(None), &file, &mut None).unwrap();
+        let home = Home::sandbox(dir.join("home"));
+        Codex.setup(&hub(None), &home, &file, &mut None).unwrap();
         let wired = std::fs::read_to_string(&file).unwrap();
         assert!(
             wired.contains(r#"base_url = "https://hub.example.ts.net:7567/codex""#),
             "{wired}"
         );
+        assert!(
+            wired.contains(r#"model_catalog_url = "https://hub.example.ts.net:7567/codex/models""#)
+        );
         assert!(wired.contains(r#"experimental_bearer_token = "tailnet""#));
-        Codex.setup(&hub(Some("sm-x")), &file, &mut None).unwrap();
+        Codex
+            .setup(&hub(Some("sm-x")), &home, &file, &mut None)
+            .unwrap();
         let wired = std::fs::read_to_string(&file).unwrap();
         assert!(wired.contains(r#"experimental_bearer_token = "sm-x""#));
         std::fs::remove_dir_all(dir).unwrap();
@@ -334,24 +375,37 @@ mod tests {
 
     #[test]
     fn overrides_define_a_custom_provider() {
-        let args = overrides(&config()).join(" ");
+        let args = overrides(&config(), true).join(" ");
         assert!(args.contains(r#"-c model_provider="slopmax""#), "{args}");
         assert!(args.contains(r#"model_providers.slopmax.base_url="http://127.0.0.1:7567/codex""#));
         assert!(args.contains(r#"model_providers.slopmax.env_key="SLOPMAX_API_KEY""#));
         assert!(args.contains(r#"model_providers.slopmax.name="OpenAI""#));
+        assert!(args.contains(
+            r#"model_providers.slopmax.model_catalog_url="http://127.0.0.1:7567/codex/models""#
+        ));
+        let args = overrides(&config(), false).join(" ");
+        assert!(!args.contains("model_catalog_url"), "{args}");
     }
 
     #[test]
     fn overrides_sit_at_the_users_level() {
         // Session subcommands take the overrides after the subcommand, next
         // to the user's own `-c` flags.
-        let args = argv(&config(), &strings(&["exec", "-c", "model=\"m\"", "hi"]));
+        let args = argv(
+            &config(),
+            &Home::sandbox("/home/me"),
+            &strings(&["exec", "-c", "model=\"m\"", "hi"]),
+        );
         assert_eq!(args[0], "exec");
         assert_eq!(args[1], "-c");
         assert!(args[2].starts_with("model_provider="));
         assert_eq!(&args[args.len() - 3..], ["-c", "model=\"m\"", "hi"]);
         // The interactive TUI (optionally with a prompt) takes them at the root.
-        let args = argv(&config(), &strings(&["fix the bug"]));
+        let args = argv(
+            &config(),
+            &Home::sandbox("/home/me"),
+            &strings(&["fix the bug"]),
+        );
         assert_eq!(args[0], "-c");
         assert_eq!(args.last().unwrap(), "fix the bug");
     }
@@ -438,13 +492,21 @@ mod tests {
         let original = "# my config\nmodel_provider = \"cliproxyapi\"\nmodel = \"gpt-6-sol\"\n\n[model_providers.cliproxyapi]\nname = \"cliproxyapi\"\n";
         std::fs::write(&file, original).unwrap();
 
+        // OpenAI API keys alone can't serve the live model list, so Codex
+        // keeps its own.
+        let home = Home::sandbox(&dir);
+        let store = crate::account::Store::of(&home);
+        store
+            .save(&Account::new(ProviderId::OpenAI, Tokens::default()))
+            .unwrap();
         let mut saved = None;
-        Codex.setup(&config(), &file, &mut saved).unwrap();
+        Codex.setup(&config(), &home, &file, &mut saved).unwrap();
         let wired = std::fs::read_to_string(&file).unwrap();
         assert!(wired.starts_with("# my config"), "{wired}");
         assert!(wired.contains(r#"model_provider = "slopmax""#));
         assert!(wired.contains("[model_providers.slopmax]"));
         assert!(wired.contains(r#"base_url = "http://127.0.0.1:7567/codex""#));
+        assert!(!wired.contains("model_catalog_url"), "{wired}");
         assert!(wired.contains(r#"experimental_bearer_token = "sm-test""#));
         assert!(wired.contains("[model_providers.cliproxyapi]"));
         assert!(
@@ -452,11 +514,22 @@ mod tests {
             "not signed in to Codex"
         );
 
+        // Nor can a ChatGPT account that is turned off.
+        let mut chatgpt = Account::new(ProviderId::Codex, Tokens::default());
+        chatgpt.disabled = true;
+        store.save(&chatgpt).unwrap();
+        Codex.setup(&config(), &home, &file, &mut saved).unwrap();
+        let wired = std::fs::read_to_string(&file).unwrap();
+        assert!(!wired.contains("model_catalog_url"), "{wired}");
+        // One in use serves the live model list.
+        chatgpt.disabled = false;
+        store.save(&chatgpt).unwrap();
         // Signed in: the desktop app keeps its account screens.
         std::fs::write(dir.join("auth.json"), "{}").unwrap();
-        Codex.setup(&config(), &file, &mut saved).unwrap();
+        Codex.setup(&config(), &home, &file, &mut saved).unwrap();
         let wired = std::fs::read_to_string(&file).unwrap();
         assert!(wired.contains("requires_openai_auth = true"));
+        assert!(wired.contains(r#"model_catalog_url = "http://127.0.0.1:7567/codex/models""#));
 
         Codex.undo(&file, saved.unwrap()).unwrap();
         let restored = std::fs::read_to_string(&file).unwrap();

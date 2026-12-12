@@ -105,7 +105,13 @@ pub trait Agent: Send + Sync {
 
     /// Points the config file at the proxy. When `saved` is empty, it first
     /// records what it replaces there, for [`Agent::undo`].
-    fn setup(&self, config: &Config, file: &Path, saved: &mut Option<Value>) -> Result<()>;
+    fn setup(
+        &self,
+        config: &Config,
+        home: &Home,
+        file: &Path,
+        saved: &mut Option<Value>,
+    ) -> Result<()>;
 
     /// Restores what [`Agent::setup`] replaced.
     fn undo(&self, file: &Path, saved: Value) -> Result<()>;
@@ -217,7 +223,7 @@ pub fn setup(agent: &dyn Agent, config: &Config, home: &Home) -> Result<PathBuf>
     let mut saved: BTreeMap<String, Value> = fsx::read_json(&backup)?.unwrap_or_default();
     let mut slot = saved.remove(agent.id());
     let fresh = slot.is_none();
-    agent.setup(config, &file, &mut slot)?;
+    agent.setup(config, home, &file, &mut slot)?;
     if fresh && let Some(previous) = slot {
         saved.insert(agent.id().to_owned(), previous);
         fsx::write_json(&backup, &saved)?;
@@ -335,7 +341,12 @@ mod tests {
             ..Config::default()
         };
         ClaudeCode
-            .setup(&config, &resolve(link.clone()), &mut None)
+            .setup(
+                &config,
+                &Home::sandbox("/home/me"),
+                &resolve(link.clone()),
+                &mut None,
+            )
             .unwrap();
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
         assert!(

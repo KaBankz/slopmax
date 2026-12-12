@@ -146,7 +146,13 @@ impl Agent for GrokBuild {
         home.grok().join("config.toml")
     }
 
-    fn setup(&self, config: &Config, file: &Path, saved: &mut Option<Value>) -> Result<()> {
+    fn setup(
+        &self,
+        config: &Config,
+        _home: &Home,
+        file: &Path,
+        saved: &mut Option<Value>,
+    ) -> Result<()> {
         let mut doc = read_toml(file)?;
         if saved.is_none() {
             let previous: serde_json::Map<String, Value> = SETTINGS
@@ -268,6 +274,11 @@ mod tests {
 
     use super::*;
 
+    /// A home with no accounts.
+    fn nobody() -> Home {
+        Home::sandbox("/home/me")
+    }
+
     fn config() -> Config {
         Config {
             api_key: "sm-test".into(),
@@ -373,7 +384,9 @@ mod tests {
         };
         let dir = crate::testkit::temp_dir("grok-hub");
         let file = dir.join("config.toml");
-        GrokBuild.setup(&hub(None), &file, &mut None).unwrap();
+        GrokBuild
+            .setup(&hub(None), &nobody(), &file, &mut None)
+            .unwrap();
         let text = fs::read_to_string(&file).unwrap();
         assert!(
             text.contains(r#"cli_chat_proxy_base_url = "https://hub.example.ts.net:7567/grok/v1""#),
@@ -384,7 +397,7 @@ mod tests {
             "{text}"
         );
         GrokBuild
-            .setup(&hub(Some("sm-x")), &file, &mut None)
+            .setup(&hub(Some("sm-x")), &nobody(), &file, &mut None)
             .unwrap();
         assert!(fs::read_to_string(&file).unwrap().contains("echo sm-x"));
         let script = GrokBuild.env(&hub(None), &Home::sandbox("/home/me"), Path::new("slopmax"));
@@ -405,7 +418,9 @@ mod tests {
         )
         .unwrap();
         let mut saved = None;
-        GrokBuild.setup(&config(), &file, &mut saved).unwrap();
+        GrokBuild
+            .setup(&config(), &nobody(), &file, &mut saved)
+            .unwrap();
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.contains(r#"cli_chat_proxy_base_url = "http://127.0.0.1:7567/grok/v1""#));
         let doc: toml_edit::DocumentMut = text.parse().unwrap();
@@ -424,7 +439,9 @@ mod tests {
 
         // A second setup keeps the first backup.
         let mut again = saved.clone();
-        GrokBuild.setup(&config(), &file, &mut again).unwrap();
+        GrokBuild
+            .setup(&config(), &nobody(), &file, &mut again)
+            .unwrap();
         assert_eq!(again, saved);
 
         GrokBuild.undo(&file, saved.unwrap()).unwrap();
@@ -447,7 +464,9 @@ mod tests {
         assert!(signed_in(&file));
 
         let mut saved = None;
-        GrokBuild.setup(&config(), &file, &mut saved).unwrap();
+        GrokBuild
+            .setup(&config(), &nobody(), &file, &mut saved)
+            .unwrap();
         let left: Value = serde_json::from_slice(&fs::read(&auth).unwrap()).unwrap();
         assert_eq!(left, json!({ "b::2": own }));
 
@@ -459,7 +478,9 @@ mod tests {
 
         // A file Grok Build can't read is not slopmax's to fix.
         fs::write(&auth, "not json").unwrap();
-        GrokBuild.setup(&config(), &file, &mut None).unwrap();
+        GrokBuild
+            .setup(&config(), &nobody(), &file, &mut None)
+            .unwrap();
         assert_eq!(fs::read_to_string(&auth).unwrap(), "not json");
     }
 
@@ -468,7 +489,9 @@ mod tests {
         let dir = crate::testkit::temp_dir("grok-undo");
         let file = dir.join("config.toml");
         let mut saved = None;
-        GrokBuild.setup(&config(), &file, &mut saved).unwrap();
+        GrokBuild
+            .setup(&config(), &nobody(), &file, &mut saved)
+            .unwrap();
         GrokBuild.undo(&file, saved.unwrap()).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap().trim(), "");
 
@@ -478,7 +501,9 @@ mod tests {
         )
         .unwrap();
         let mut saved = None;
-        GrokBuild.setup(&config(), &file, &mut saved).unwrap();
+        GrokBuild
+            .setup(&config(), &nobody(), &file, &mut saved)
+            .unwrap();
         GrokBuild.undo(&file, saved.unwrap()).unwrap();
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.contains(r#"auth_provider_command = "mine""#));

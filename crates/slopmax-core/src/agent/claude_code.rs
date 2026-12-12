@@ -108,7 +108,13 @@ impl Agent for ClaudeCode {
         home.claude().join("settings.json")
     }
 
-    fn setup(&self, config: &Config, file: &Path, saved: &mut Option<Value>) -> Result<()> {
+    fn setup(
+        &self,
+        config: &Config,
+        _home: &Home,
+        file: &Path,
+        saved: &mut Option<Value>,
+    ) -> Result<()> {
         let mut settings = read_settings(file)?;
         let env = settings
             .entry("env")
@@ -265,6 +271,11 @@ async fn account_from(http: &Client, login: SavedLogin) -> Result<Account> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A home with no accounts.
+    fn nobody() -> Home {
+        Home::sandbox("/home/me")
+    }
     use http::HeaderValue;
 
     fn config() -> Config {
@@ -327,7 +338,9 @@ mod tests {
     fn with_a_hub_claude_code_uses_it() {
         let dir = crate::testkit::temp_dir("claude-code-hub");
         let file = dir.join("settings.json");
-        ClaudeCode.setup(&hub(None), &file, &mut None).unwrap();
+        ClaudeCode
+            .setup(&hub(None), &nobody(), &file, &mut None)
+            .unwrap();
         let wired: Value = fsx::read_json(&file).unwrap().unwrap();
         assert_eq!(
             wired["env"]["ANTHROPIC_BASE_URL"],
@@ -336,7 +349,7 @@ mod tests {
         assert_eq!(wired["env"]["ANTHROPIC_AUTH_TOKEN"], "tailnet");
 
         ClaudeCode
-            .setup(&hub(Some("sm-x")), &file, &mut None)
+            .setup(&hub(Some("sm-x")), &nobody(), &file, &mut None)
             .unwrap();
         let wired: Value = fsx::read_json(&file).unwrap().unwrap();
         assert_eq!(wired["env"]["ANTHROPIC_AUTH_TOKEN"], "sm-x");
@@ -367,7 +380,9 @@ mod tests {
         std::fs::write(&file, original.to_string()).unwrap();
 
         let mut saved = None;
-        ClaudeCode.setup(&config(), &file, &mut saved).unwrap();
+        ClaudeCode
+            .setup(&config(), &nobody(), &file, &mut saved)
+            .unwrap();
         let wired: Value = fsx::read_json(&file).unwrap().unwrap();
         assert_eq!(wired["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:7567");
         assert_eq!(wired["env"]["ANTHROPIC_AUTH_TOKEN"], "sm-test");
@@ -376,7 +391,9 @@ mod tests {
         assert_eq!(wired["theme"], "auto");
 
         // A second setup keeps the original backup.
-        ClaudeCode.setup(&config(), &file, &mut saved).unwrap();
+        ClaudeCode
+            .setup(&config(), &nobody(), &file, &mut saved)
+            .unwrap();
         ClaudeCode.undo(&file, saved.unwrap()).unwrap();
         let restored: Value = fsx::read_json(&file).unwrap().unwrap();
         assert_eq!(restored, original);
@@ -415,11 +432,15 @@ mod tests {
         let dir = crate::testkit::temp_dir("claude-code-bad");
         let file = dir.join("settings.json");
         std::fs::write(&file, "[1, 2]").unwrap();
-        let error = ClaudeCode.setup(&config(), &file, &mut None).unwrap_err();
+        let error = ClaudeCode
+            .setup(&config(), &nobody(), &file, &mut None)
+            .unwrap_err();
         assert!(error.to_string().ends_with("is not a JSON object"));
 
         std::fs::write(&file, r#"{"env": "nope"}"#).unwrap();
-        let error = ClaudeCode.setup(&config(), &file, &mut None).unwrap_err();
+        let error = ClaudeCode
+            .setup(&config(), &nobody(), &file, &mut None)
+            .unwrap_err();
         assert_eq!(error.to_string(), "settings.json `env` is not an object");
 
         let error = ClaudeCode.undo(&file, json!("garbage")).unwrap_err();
@@ -434,7 +455,9 @@ mod tests {
         let dir = crate::testkit::temp_dir("claude-code-fresh");
         let file = dir.join("settings.json");
         let mut saved = None;
-        ClaudeCode.setup(&config(), &file, &mut saved).unwrap();
+        ClaudeCode
+            .setup(&config(), &nobody(), &file, &mut saved)
+            .unwrap();
         let wired: Value = fsx::read_json(&file).unwrap().unwrap();
         assert_eq!(
             wired["env"]["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"],

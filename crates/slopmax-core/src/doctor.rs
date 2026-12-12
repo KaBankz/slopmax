@@ -1567,7 +1567,14 @@ mod tests {
         };
         let grok = [account(ProviderId::Grok, "g@x.com")];
         let file = dir.join("config.toml");
-        crate::agent::Agent::setup(&crate::agent::GrokBuild, &config, &file, &mut None).unwrap();
+        crate::agent::Agent::setup(
+            &crate::agent::GrokBuild,
+            &config,
+            &Home::sandbox(dir.join("home")),
+            &file,
+            &mut None,
+        )
+        .unwrap();
         let s = grok_build(&config, &dir, &grok);
         let last = s.findings.last().unwrap();
         assert_eq!(
@@ -1597,7 +1604,14 @@ mod tests {
         };
         let mut saved = None;
         let file = dir.join("config.toml");
-        crate::agent::Agent::setup(&crate::agent::GrokBuild, &config, &file, &mut saved).unwrap();
+        crate::agent::Agent::setup(
+            &crate::agent::GrokBuild,
+            &config,
+            &Home::sandbox(dir.join("home")),
+            &file,
+            &mut saved,
+        )
+        .unwrap();
         let wired = std::fs::read_to_string(&file).unwrap();
         assert_eq!(
             with(Some(&wired)),
