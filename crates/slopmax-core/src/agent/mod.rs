@@ -280,11 +280,6 @@ fn shell_quote(s: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A home with no accounts.
-    fn nobody() -> Home {
-        Home::sandbox("/home/me")
-    }
-
     #[test]
     fn registry_ids_are_unique_and_cover_every_subscription() {
         let mut ids: Vec<&str> = AGENTS.iter().map(|a| a.id()).collect();
@@ -346,7 +341,12 @@ mod tests {
             ..Config::default()
         };
         ClaudeCode
-            .setup(&config, &nobody(), &resolve(link.clone()), &mut None)
+            .setup(
+                &config,
+                &Home::sandbox("/home/me"),
+                &resolve(link.clone()),
+                &mut None,
+            )
             .unwrap();
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
         assert!(
