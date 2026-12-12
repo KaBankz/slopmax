@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- GPT-6.3 Astra, which ChatGPT now lists for Codex, is priced like GPT-6.2 Astra: $8 per million input tokens, $40 output and $0.40 cached ($16, $60 and $0.80 past 272K input tokens). Its requests showed no API value and were left out of `slopmax usage` as a model without a price.
+
 ## [0.27.6] - 2026-12-12
 
 ### Fixed

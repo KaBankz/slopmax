@@ -70,10 +70,11 @@ const CLAUDE: &[(&str, f64, f64, f64)] = &[
     ("claude-haiku-4-5", 1.0, 5.0, 0.10),
 ];
 
-/// OpenAI API list prices as of 2026-12-01. Cached input is a tenth of input or less, and a
+/// OpenAI API list prices as of 2026-12-12. Cached input is a tenth of input or less, and a
 /// 30-minute cache write costs 1.25× input.
 const OPENAI: &[(&str, f64, f64, f64)] = &[
     // (model, input, output, cache read)
+    ("gpt-6.3-astra", 8.0, 40.0, 0.40),
     ("gpt-6.2-astra", 8.0, 40.0, 0.40),
     ("gpt-6.2-sol", 2.0, 10.0, 0.10),
     ("gpt-6-astra", 10.0, 50.0, 1.0),
@@ -110,6 +111,7 @@ const XAI: &[(&str, f64, f64, f64)] = &[
 const LONG: &[(&str, u64, f64, f64, f64)] = &[
     // (model, over, input, output, cache read)
     ("claude-haiku-5-5", 100_000, 0.50, 2.50, 0.05),
+    ("gpt-6.3-astra", 272_000, 16.0, 60.0, 0.80),
     ("gpt-6.2-astra", 272_000, 16.0, 60.0, 0.80),
     ("gpt-6.2-sol", 272_000, 4.0, 15.0, 0.20),
     ("gpt-6-astra", 272_000, 20.0, 75.0, 2.0),
@@ -518,8 +520,9 @@ mod tests {
         assert_eq!(list("gpt-6-luna").unwrap().output, 0.50);
     }
 
-    /// The models each provider listed (xAI's on 2026-11-20, the others on
-    /// 2026-11-18), at that day's list prices: (model, input, output, cache read).
+    /// The models each provider listed (xAI's on 2026-11-20, GPT-6.3 Astra
+    /// on 2026-12-12, the others on 2026-11-18), at that day's list prices:
+    /// (model, input, output, cache read).
     #[test]
     fn prices_every_listed_model() {
         let listed = [
@@ -529,6 +532,7 @@ mod tests {
             ("claude-sonnet-5-5", 2.0, 10.0, 0.10),
             ("claude-opus-4-5-20251101", 5.0, 25.0, 0.50),
             ("claude-sonnet-4-5-20250929", 3.0, 15.0, 0.30),
+            ("gpt-6.3-astra", 8.0, 40.0, 0.40),
             ("gpt-6.2-astra", 8.0, 40.0, 0.40),
             ("gpt-6.2-sol", 2.0, 10.0, 0.10),
             ("gpt-6-astra", 10.0, 50.0, 1.0),
