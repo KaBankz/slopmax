@@ -1034,6 +1034,17 @@ impl Pool {
         inner.dirty = true;
     }
 
+    /// Takes back a throttle [`Pool::throttle`] set until `until`, unless
+    /// another has since held the account longer.
+    pub fn lift_throttle(&self, id: &str, until: Timestamp) {
+        let mut inner = self.lock();
+        let state = inner.state_mut(id);
+        if state.throttled_until == Some(until) {
+            state.throttled_until = None;
+            inner.dirty = true;
+        }
+    }
+
     /// Notes a non-quota failure for display.
     pub fn record_error(&self, id: &str, error: &str) {
         let mut inner = self.lock();
@@ -2032,6 +2043,19 @@ mod tests {
         assert_eq!(err.until, Some(ts(8000)));
         assert!(!err.busy);
         assert_eq!(err.reason, "every Claude account is rate limited");
+    }
+
+    #[test]
+    fn lifting_a_throttle_keeps_a_longer_one_set_since() {
+        let a = account(ProviderId::Claude, "a", 1);
+        let pool = pool_of(&[&a]);
+        pool.throttle(&a.id, ts(1030));
+        pool.lift_throttle(&a.id, ts(1030));
+        assert_eq!(pool.state(&a.id).throttled_until, None);
+        pool.throttle(&a.id, ts(1030));
+        pool.throttle(&a.id, ts(1090));
+        pool.lift_throttle(&a.id, ts(1030));
+        assert_eq!(pool.state(&a.id).throttled_until, Some(ts(1090)));
     }
 
     #[test]

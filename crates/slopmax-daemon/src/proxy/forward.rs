@@ -421,24 +421,7 @@ impl Failure {
 /// message. Claude Code retries an overloaded API, so server errors reach
 /// it as that.
 fn retold(client: Dialect, status: StatusCode, body: &[u8]) -> Response {
-    // A JSON error, or the failure event a stream opened with.
-    let documents = std::iter::once(body).chain(
-        body.split(|b| *b == b'\n')
-            .filter_map(|line| line.strip_prefix(b"data:")),
-    );
-    let message = documents
-        .filter_map(|doc| serde_json::from_slice::<serde_json::Value>(doc.trim_ascii()).ok())
-        .find_map(|value| {
-            [
-                "/error/message",
-                "/response/error/message",
-                "/error",
-                "/detail",
-                "/message",
-            ]
-            .iter()
-            .find_map(|path| value.pointer(path)?.as_str().map(str::to_owned))
-        })
+    let message = error_text(body, &MESSAGE_PATHS)
         .unwrap_or_else(|| String::from_utf8_lossy(&body[..body.len().min(500)]).into_owned());
     let status = match client {
         Dialect::Messages if status.is_server_error() => {
@@ -447,6 +430,71 @@ fn retold(client: Dialect, status: StatusCode, body: &[u8]) -> Response {
         _ => status,
     };
     error(Some(client), status, &message)
+}
+
+/// Where an error body keeps its message, in the providers' formats.
+const MESSAGE_PATHS: [&str; 5] = [
+    "/error/message",
+    "/response/error/message",
+    "/error",
+    "/detail",
+    "/message",
+];
+
+/// The first string at one of `paths` in an error body: a JSON error, or
+/// the failure event a stream opened with.
+fn error_text(body: &[u8], paths: &[&str]) -> Option<String> {
+    std::iter::once(body)
+        .chain(
+            body.split(|b| *b == b'\n')
+                .filter_map(|line| line.strip_prefix(b"data:")),
+        )
+        .filter_map(|doc| serde_json::from_slice::<serde_json::Value>(doc.trim_ascii()).ok())
+        .find_map(|value| {
+            paths
+                .iter()
+                .find_map(|path| value.pointer(path)?.as_str().map(str::to_owned))
+        })
+}
+
+/// Headers that say why an upstream refused a request.
+const WHY_HEADERS: [&str; 5] = [
+    "retry-after",
+    "anthropic-ratelimit-unified-status",
+    "anthropic-ratelimit-unified-representative-claim",
+    "request-id",
+    "x-request-id",
+];
+
+/// A refusal as the log shows it: the status, the error's kind and
+/// message, and the headers that say why, so a refusal can be told apart
+/// from another with the same status.
+fn refusal_line(failure: &Failure) -> String {
+    let mut line = failure.status.as_u16().to_string();
+    let kind = error_text(
+        &failure.body,
+        &["/error/type", "/error/code", "/response/error/code"],
+    );
+    if let Some(kind) = kind {
+        line.push(' ');
+        line.push_str(&kind);
+    }
+    let message = error_text(&failure.body, &MESSAGE_PATHS);
+    if let Some(message) = message {
+        let message: String = message.chars().take(300).collect();
+        line.push_str(&format!(": {message:?}"));
+    }
+    let why: Vec<String> = WHY_HEADERS
+        .iter()
+        .filter_map(|name| {
+            let value = failure.headers.get(*name)?.to_str().ok()?;
+            Some(format!("{name}={value}"))
+        })
+        .collect();
+    if !why.is_empty() {
+        line.push_str(&format!(" ({})", why.join(", ")));
+    }
+    line
 }
 
 enum Attempt {
@@ -538,6 +586,7 @@ pub(super) async fn forward(app: Arc<App>, target: Target, request: Request, who
         return count_tokens(&inbound);
     }
     let mut tried: Vec<Arc<Account>> = Vec::new();
+    let mut throttled: Throttled = Vec::new();
     let mut last: Option<Failure> = None;
     let mut unavailable: Option<Unavailable> = None;
     // Whether the last account tried could not be reached at all.
@@ -570,9 +619,10 @@ pub(super) async fn forward(app: Arc<App>, target: Target, request: Request, who
                 }
             };
             tried.push(Arc::clone(&choice.account));
-            match attempt(&app, &inbound, step, choice, tried.len()).await {
+            match attempt(&app, &inbound, step, choice, tried.len(), &mut throttled).await {
                 Attempt::Served(response) => return response,
                 Attempt::Done(response) => {
+                    unthrottle(&app, &throttled);
                     // An error passed back is no answer: the ledger counts it
                     // as a failure.
                     if !response.status().is_success() {
@@ -596,6 +646,7 @@ pub(super) async fn forward(app: Arc<App>, target: Target, request: Request, who
             }
         }
     }
+    unthrottle(&app, &throttled);
     let provider = last.as_ref().map_or(steps[0].provider, |f| f.provider);
     let response = give_up(
         &app,
@@ -614,6 +665,31 @@ pub(super) async fn forward(app: Arc<App>, target: Target, request: Request, who
         tried.len(),
     );
     response
+}
+
+/// The throttles a request set: each account, and until when.
+type Throttled = Vec<(String, Timestamp)>;
+
+/// Lifts the throttles a request that no account served set, when more
+/// than one account refused it: then the refusal was about the request, not
+/// the accounts. Anthropic has refused a session's request on every account
+/// while they served other sessions' requests, and holding them all would
+/// have answered every session "busy" until the throttles ran out. The
+/// request's own agent is still told to retry.
+fn unthrottle(app: &App, throttled: &Throttled) {
+    // A rescued account may be tried, and refuse, twice.
+    let accounts: std::collections::HashSet<&str> =
+        throttled.iter().map(|(id, _)| id.as_str()).collect();
+    if accounts.len() < 2 {
+        return;
+    }
+    for (id, until) in throttled {
+        app.pool.lift_throttle(id, *until);
+    }
+    log::info!(
+        "{} accounts refused one request as throttled; not holding them for other requests",
+        accounts.len()
+    );
 }
 
 /// Records a request that ended without an answer, with the last account
@@ -669,6 +745,7 @@ async fn attempt(
     step: &Step<'_>,
     choice: Choice,
     attempts: usize,
+    throttled: &mut Throttled,
 ) -> Attempt {
     let id = choice.account.id.clone();
     let moved = choice.moved_from.is_some();
@@ -746,8 +823,9 @@ async fn attempt(
                                 true
                             }
                             Some(Verdict::Throttled { until }) => {
-                                app.pool
-                                    .throttle(&id, until.unwrap_or(now + DEFAULT_THROTTLE));
+                                let until = until.unwrap_or(now + DEFAULT_THROTTLE);
+                                app.pool.throttle(&id, until);
+                                throttled.push((id.clone(), until));
                                 false
                             }
                             _ if exhausted => {
@@ -761,7 +839,9 @@ async fn attempt(
                                 true
                             }
                             _ => {
-                                app.pool.throttle(&id, now + DEFAULT_THROTTLE);
+                                let until = now + DEFAULT_THROTTLE;
+                                app.pool.throttle(&id, until);
+                                throttled.push((id.clone(), until));
                                 false
                             }
                         };
@@ -810,7 +890,7 @@ async fn attempt(
 
         let mut failure = Failure::read(response, step.provider).await;
         failure.client = lane.map(|_| dialect);
-        log::info!("{id}: upstream returned {}", failure.status.as_u16());
+        log::info!("{id}: upstream returned {}", refusal_line(&failure));
         let verdict = provider.verdict(failure.status, &failure.headers, &failure.body, model, now);
         match verdict {
             Verdict::Unauthorized if !refreshed && refreshable && app.config().refresh_tokens => {
@@ -849,8 +929,9 @@ async fn attempt(
                 return Attempt::Failed(Some(failure));
             }
             Verdict::Throttled { until } => {
-                app.pool
-                    .throttle(&id, until.unwrap_or(now + DEFAULT_THROTTLE));
+                let until = until.unwrap_or(now + DEFAULT_THROTTLE);
+                app.pool.throttle(&id, until);
+                throttled.push((id, until));
                 return Attempt::Failed(Some(failure));
             }
             // Plans differ in the models they offer. Should no account
@@ -1526,6 +1607,34 @@ mod tests {
         assert_eq!(status, 502);
         let (status, _) = read(retold(Dialect::Messages, StatusCode::NOT_FOUND, body)).await;
         assert_eq!(status, 404);
+    }
+
+    #[test]
+    fn refusals_are_logged_with_their_reason() {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", HeaderValue::from_static("12"));
+        headers.insert("request-id", HeaderValue::from_static("req_1"));
+        headers.insert("authorization", HeaderValue::from_static("Bearer secret"));
+        let failure = Failure {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            headers,
+            body: Bytes::from_static(
+                br#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#,
+            ),
+            exhausted: false,
+            client: None,
+            provider: ProviderId::Claude,
+        };
+        assert_eq!(
+            refusal_line(&failure),
+            r#"429 rate_limit_error: "slow down" (retry-after=12, request-id=req_1)"#
+        );
+        let bare = Failure {
+            headers: HeaderMap::new(),
+            body: Bytes::from_static(b"<html>"),
+            ..failure
+        };
+        assert_eq!(refusal_line(&bare), "429");
     }
 
     #[tokio::test]

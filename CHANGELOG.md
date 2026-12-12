@@ -4,6 +4,11 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- One request that every Claude account refuses no longer makes every session "overloaded". Anthropic has been refusing a session's request with a 429 on each account while those accounts went on serving other sessions, and slopmax then held every account back for about 30 seconds, answering all your sessions "every Claude account is busy" as an overloaded error. Claude Code showed retries ("Provider recovered (1/10 retries)") and sometimes gave up with "Claude API overloaded". Now, when more than one account refuses the same request and none serves it, only that request's agent is asked to retry, and the accounts keep serving everyone else.
+- The proxy log says why an upstream refused a request: the error's type and message, `retry-after`, the request id, and Claude's rate-limit status, beside the status code it showed before.
+
 ## [0.27.7] - 2026-12-12
 
 ### Fixed
