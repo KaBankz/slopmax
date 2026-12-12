@@ -677,7 +677,10 @@ type Throttled = Vec<(String, Timestamp)>;
 /// have answered every session "busy" until the throttles ran out. The
 /// request's own agent is still told to retry.
 fn unthrottle(app: &App, throttled: &Throttled) {
-    if throttled.len() < 2 {
+    // A rescued account may be tried, and refuse, twice.
+    let accounts: std::collections::HashSet<&str> =
+        throttled.iter().map(|(id, _)| id.as_str()).collect();
+    if accounts.len() < 2 {
         return;
     }
     for (id, until) in throttled {
@@ -685,7 +688,7 @@ fn unthrottle(app: &App, throttled: &Throttled) {
     }
     log::info!(
         "{} accounts refused one request as throttled; not holding them for other requests",
-        throttled.len()
+        accounts.len()
     );
 }
 
