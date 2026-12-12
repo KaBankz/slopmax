@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.6] - 2026-12-12
+
 ### Fixed
 
 - Codex lists every model your pool offers it, not one account's. Codex got its model list from a single ChatGPT account, so with accounts on different plans a model only some of the plans include didn't appear. slopmax now asks each ChatGPT account in use and lists their models together, and a request for a model only some plans have goes to an account on one of them. With `paid_overflow` on, the OpenAI API keys' models are listed too. Codex may keep the list it already holds until a request lands on another plan's account; to see the full list at once, delete `models_cache.json` from Codex's home (`~/.codex`, or `$CODEX_HOME` if set) and restart Codex.
@@ -801,7 +803,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.5...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.6...HEAD
+[0.27.6]: https://github.com/KaBankz/slopmax/compare/v0.27.5...v0.27.6
 [0.27.5]: https://github.com/KaBankz/slopmax/compare/v0.27.4...v0.27.5
 [0.27.4]: https://github.com/KaBankz/slopmax/compare/v0.27.3...v0.27.4
 [0.27.3]: https://github.com/KaBankz/slopmax/compare/v0.27.2...v0.27.3
