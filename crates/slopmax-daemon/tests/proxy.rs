@@ -3959,3 +3959,33 @@ async fn a_lone_plans_catalog_keeps_its_tag_and_keys_alone_serve_one() {
     assert_eq!(slugs, ["gpt-6-sol", "gpt-api"]);
     assert_eq!(etag, "\"api\"");
 }
+
+#[tokio::test]
+async fn codex_catalogs_follow_routing_and_a_missing_answer() {
+    // A key beside a ChatGPT account, even one turned off, serves Codex's
+    // models only as paid overflow, so its catalog isn't asked for.
+    let mut off = account(ProviderId::Codex, "off", "tok-ok", 1000);
+    off.disabled = true;
+    let h = harness_of(
+        move |_| vec![off, key(ProviderId::OpenAI, "key-openai")],
+        |_| {},
+    )
+    .await;
+    client()
+        .get(format!("{}/codex/models?client_version=0.177.1", h.proxy))
+        .header("authorization", format!("Bearer {KEY}"))
+        .send()
+        .await
+        .unwrap();
+    let keyed = h.log.lock().unwrap().iter().any(|s| {
+        s.path.starts_with("/codex/models") && s.headers["authorization"] == "Bearer key-openai"
+    });
+    assert!(!keyed);
+
+    // An account that doesn't answer leaves the list without ChatGPT's tag,
+    // so Codex asks again rather than keep a list short of its models.
+    let h = harness(ProviderId::Codex, &["tok-ok", "tok-down"]).await;
+    let (models, etag) = codex_catalog(&h).await;
+    assert_eq!(models.len(), 2);
+    assert!(etag.starts_with("\"slopmax-"), "{etag}");
+}

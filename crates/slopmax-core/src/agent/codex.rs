@@ -73,15 +73,18 @@ fn overrides(config: &Config, catalog: bool) -> Vec<String> {
 /// provider with its own base URL and no ChatGPT login otherwise keeps the
 /// list built into Codex, so new models never appear. But with a catalog
 /// URL, Codex drops that built-in list, so the proxy must be able to serve
-/// the live one: from a ChatGPT account or an OpenAI API key in use. A hub
-/// serves from its own pool.
+/// the live one: from a ChatGPT account in use, or an OpenAI API key in use
+/// where keys serve Codex's models (no ChatGPT account, or paid overflow).
+/// A hub serves from its own pool.
 fn live_catalog(config: &Config, home: &Home) -> bool {
     config.hub_url().is_some()
         || crate::account::Store::of(home)
             .list()
             .is_ok_and(|accounts| {
+                let keys = config.paid_overflow
+                    || !accounts.iter().any(|a| a.provider == ProviderId::Codex);
                 accounts.iter().any(|a| {
-                    matches!(a.provider, ProviderId::Codex | ProviderId::OpenAI)
+                    (a.provider == ProviderId::Codex || (keys && a.provider == ProviderId::OpenAI))
                         && !a.disabled
                         && a.auth_error.is_none()
                 })
@@ -522,6 +525,16 @@ mod tests {
         Codex.setup(&config(), &home, &file, &mut saved).unwrap();
         let wired = std::fs::read_to_string(&file).unwrap();
         assert!(wired.contains(r#"model_catalog_url = "http://127.0.0.1:7567/codex/models""#));
+        // But not beside a ChatGPT account, even one turned off: keys serve
+        // Codex's models then only as paid overflow.
+        let mut chatgpt = Account::new(ProviderId::Codex, Tokens::default());
+        chatgpt.disabled = true;
+        store.save(&chatgpt).unwrap();
+        Codex.setup(&config(), &home, &file, &mut saved).unwrap();
+        let wired = std::fs::read_to_string(&file).unwrap();
+        assert!(!wired.contains("model_catalog_url"), "{wired}");
+        chatgpt.disabled = false;
+        store.save(&chatgpt).unwrap();
         // Signed in: the desktop app keeps its account screens.
         std::fs::write(dir.join("auth.json"), "{}").unwrap();
         Codex.setup(&config(), &home, &file, &mut saved).unwrap();

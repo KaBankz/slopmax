@@ -168,18 +168,13 @@ pub(super) async fn codex(
 /// Asks each account that serves Codex for its catalog, all at once.
 async fn gather(app: &Arc<App>, headers: &HeaderMap, path: &str) -> Option<Catalog> {
     let all = app.pool.accounts();
-    let usable = |a: &&Arc<Account>| !a.disabled && a.auth_error.is_none();
     // Keys serve Codex's models as routing has them: with no ChatGPT
-    // account, or as paid overflow. A model only a key has is listed only
-    // then, so Codex never offers one no account will take.
-    let keys = app.config().paid_overflow
-        || !all
-            .iter()
-            .filter(usable)
-            .any(|a| a.provider == ProviderId::Codex);
+    // account at all, or as paid overflow. A model only a key has is
+    // listed only then, so Codex never offers one no account will take.
+    let keys = app.config().paid_overflow || !all.iter().any(|a| a.provider == ProviderId::Codex);
     let mut accounts: Vec<Arc<Account>> = all
         .iter()
-        .filter(usable)
+        .filter(|a| !a.disabled && a.auth_error.is_none())
         .filter(|a| a.provider == ProviderId::Codex || (keys && a.provider == ProviderId::OpenAI))
         .cloned()
         .collect();
@@ -198,13 +193,14 @@ async fn gather(app: &Arc<App>, headers: &HeaderMap, path: &str) -> Option<Catal
             })
         })
         .collect();
+    let asked = asks.len();
     let mut answers = Vec::new();
     for ask in asks {
         if let Ok(Some(answer)) = ask.await {
             answers.push(answer);
         }
     }
-    merge(answers)
+    merge(answers, asked)
 }
 
 /// One account's catalog and its tag.
@@ -247,14 +243,16 @@ async fn ask(
     Some((models, etag))
 }
 
-/// The catalogs as one, each model once, in the order first seen.
-fn merge(answers: Vec<(Vec<Value>, Option<String>)>) -> Option<Catalog> {
+/// The catalogs as one, each model once, in the order first seen. `asked`
+/// is how many accounts were asked.
+fn merge(answers: Vec<(Vec<Value>, Option<String>)>, asked: usize) -> Option<Catalog> {
     let first = answers.first()?.1.clone();
     // Catalogs tagged alike are the same list, and ChatGPT's tag stays, so
-    // Codex finds its list current while it is. Otherwise the tag is the
-    // list's own.
-    let alike = answers.iter().all(|(_, etag)| *etag == first);
-    let hidden = |m: &Value| m["visibility"].as_str() == Some("hide");
+    // Codex finds its list current while it is. Otherwise, or when an
+    // account didn't answer, the tag is the list's own, and Codex asks
+    // again once this one is no longer reused.
+    let alike = answers.len() == asked && answers.iter().all(|(_, etag)| *etag == first);
+    let listed = |m: &Value| m["visibility"].as_str() == Some("list");
     let mut models: Vec<Value> = Vec::new();
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
     for model in answers.into_iter().flat_map(|(models, _)| models) {
@@ -267,7 +265,7 @@ fn merge(answers: Vec<(Vec<Value>, Option<String>)>) -> Option<Catalog> {
                 models.push(model);
             }
             // A model one plan hides and another lists is listed.
-            Some(&i) if hidden(&models[i]) && !hidden(&model) => models[i] = model,
+            Some(&i) if listed(&model) && !listed(&models[i]) => models[i] = model,
             Some(_) => {}
         }
     }
