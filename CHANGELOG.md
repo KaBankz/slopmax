@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.7] - 2026-12-12
+
 ### Fixed
 
 - GPT-6.3 Astra, which ChatGPT now lists for Codex, is priced like GPT-6.2 Astra: $8 per million input tokens, $40 output and $0.40 cached ($16, $60 and $0.80 past 272K input tokens). Its requests showed no API value and were left out of `slopmax usage` as a model without a price.
@@ -807,7 +809,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.6...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.7...HEAD
+[0.27.7]: https://github.com/KaBankz/slopmax/compare/v0.27.6...v0.27.7
 [0.27.6]: https://github.com/KaBankz/slopmax/compare/v0.27.5...v0.27.6
 [0.27.5]: https://github.com/KaBankz/slopmax/compare/v0.27.4...v0.27.5
 [0.27.4]: https://github.com/KaBankz/slopmax/compare/v0.27.3...v0.27.4
