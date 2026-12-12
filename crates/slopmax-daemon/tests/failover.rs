@@ -544,6 +544,42 @@ async fn only_throttled_accounts_ask_the_agent_to_retry() {
     );
 }
 
+/// Anthropic refused one session's request with a 429 on every account
+/// while those accounts went on serving other sessions. Holding them all
+/// answered every session "overloaded" until the throttles ran out; now
+/// only the refused request's agent is asked to retry.
+#[tokio::test]
+async fn a_request_every_account_refuses_does_not_hold_the_pool() {
+    let h = harness(
+        |_| {
+            vec![
+                oauth(ProviderId::Claude, "a", "tok-busy", "refresh-a", 1000),
+                oauth(ProviderId::Claude, "b", "tok-busy", "refresh-b", 1001),
+            ]
+        },
+        false,
+    )
+    .await;
+    let (status, body) = claude_code(&h).await;
+    assert_eq!(status.as_u16(), 529, "{body}");
+    assert!(
+        body.contains("every Claude account is busy (retry after "),
+        "{body}"
+    );
+    let now = Timestamp::now();
+    for id in &h.ids {
+        let state = h.app.pool.state(id);
+        assert!(
+            state.throttled_until.is_none_or(|until| until <= now),
+            "{id} is held"
+        );
+    }
+    // The next request goes to the accounts rather than being answered
+    // "busy" without them.
+    claude_code(&h).await;
+    assert_eq!(h.seen("/v1/messages").len(), 4);
+}
+
 #[tokio::test]
 async fn codex_at_capacity_on_every_account_retries_instead_of_ending_the_turn() {
     let h = harness(
@@ -567,7 +603,7 @@ async fn codex_at_capacity_on_every_account_retries_instead_of_ending_the_turn()
             .await
             .unwrap()
     };
-    // Both accounts refuse this one; the next finds them both set aside.
+    // Both accounts refuse each request.
     for _ in 0..2 {
         let response = codex().await;
         let status = response.status();
