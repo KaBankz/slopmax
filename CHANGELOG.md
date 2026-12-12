@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.5] - 2026-12-12
+
 ### Fixed
 
 - Codex lists new GPT models as soon as ChatGPT offers them. Codex connected to slopmax never fetched the live model list, so it showed only the models built into it: a new model such as GPT-6.3 didn't appear in Codex or in apps that drive it, like T3 Code, even on a Codex version that supports it. With a ChatGPT account in the pool (or a hub), `slopmax agent connect codex` and `slopmax run codex` now point Codex at the live list through the proxy; with only OpenAI API keys, which can't serve that list, Codex keeps its own. If Codex is already connected, run `slopmax agent connect codex` again to pick this up.
@@ -794,7 +796,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.4...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.5...HEAD
+[0.27.5]: https://github.com/KaBankz/slopmax/compare/v0.27.4...v0.27.5
 [0.27.4]: https://github.com/KaBankz/slopmax/compare/v0.27.3...v0.27.4
 [0.27.3]: https://github.com/KaBankz/slopmax/compare/v0.27.2...v0.27.3
 [0.27.2]: https://github.com/KaBankz/slopmax/compare/v0.27.1...v0.27.2
