@@ -6,7 +6,7 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ### Fixed
 
-- Codex lists every model your pool offers it, not one account's. Codex got its model list from a single ChatGPT account, so with accounts on different plans a model only some of the plans include didn't appear. slopmax now asks each ChatGPT account in use and lists their models together, and a request for a model only some plans have goes to an account on one of them. With `paid_overflow` on, the OpenAI API keys' models are listed too. Codex may keep the list it already holds until a request lands on another plan's account; to see the full list at once, delete `~/.codex/models_cache.json` and restart Codex.
+- Codex lists every model your pool offers it, not one account's. Codex got its model list from a single ChatGPT account, so with accounts on different plans a model only some of the plans include didn't appear. slopmax now asks each ChatGPT account in use and lists their models together, and a request for a model only some plans have goes to an account on one of them. With `paid_overflow` on, the OpenAI API keys' models are listed too. Codex may keep the list it already holds until a request lands on another plan's account; to see the full list at once, delete `models_cache.json` from Codex's home (`~/.codex`, or `$CODEX_HOME` if set) and restart Codex.
 - Codex lists new GPT models with only OpenAI API keys in the pool too, on your machine or on a hub. A key gets Codex's live model list from the same place Codex itself asks with one. Before, a hub with only keys sent Codex an empty list, and a pool of keys on your machine kept Codex's built-in list. Run `slopmax agent connect codex` again to pick this up.
 
 ## [0.27.5] - 2026-12-12

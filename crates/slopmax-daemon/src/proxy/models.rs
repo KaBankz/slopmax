@@ -248,10 +248,11 @@ async fn ask(
 fn merge(answers: Vec<(Vec<Value>, Option<String>)>, asked: usize) -> Option<Catalog> {
     let first = answers.first()?.1.clone();
     // Catalogs tagged alike are the same list, and ChatGPT's tag stays, so
-    // Codex finds its list current while it is. Otherwise, or when an
-    // account didn't answer, the tag is the list's own, and Codex asks
+    // Codex finds its list current while it is. Otherwise, untagged, or when
+    // an account didn't answer, the tag is the list's own, and Codex asks
     // again once this one is no longer reused.
-    let alike = answers.len() == asked && answers.iter().all(|(_, etag)| *etag == first);
+    let alike =
+        first.is_some() && answers.len() == asked && answers.iter().all(|(_, etag)| *etag == first);
     let listed = |m: &Value| m["visibility"].as_str() == Some("list");
     let mut models: Vec<Value> = Vec::new();
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
@@ -299,5 +300,15 @@ mod tests {
             HeaderValue::from_static("claude-cli/2.1.287 (external, cli)"),
         );
         assert!(!wants_list(&claude, "limit=1000"));
+    }
+
+    #[test]
+    fn an_untagged_catalog_gets_a_tag_of_its_own() {
+        let answer = (
+            vec![json!({"slug": "gpt-6-sol", "visibility": "list"})],
+            None,
+        );
+        let merged = merge(vec![answer], 1).unwrap();
+        assert!(merged.etag.unwrap().starts_with("\"slopmax-"));
     }
 }
