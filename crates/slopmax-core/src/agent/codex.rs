@@ -72,14 +72,18 @@ fn overrides(config: &Config, catalog: bool) -> Vec<String> {
 /// Whether Codex should fetch its model list through the proxy. An "OpenAI"
 /// provider with its own base URL and no ChatGPT login otherwise keeps the
 /// list built into Codex, so new models never appear. But with a catalog
-/// URL, Codex drops that built-in list, and only a ChatGPT account can
-/// serve the live one: a pool of OpenAI API keys alone keeps the built-in
-/// list. A hub serves from its own pool.
+/// URL, Codex drops that built-in list, and only a ChatGPT account in use
+/// can serve the live one: a pool of OpenAI API keys alone keeps the
+/// built-in list. A hub serves from its own pool.
 fn live_catalog(config: &Config, home: &Home) -> bool {
     config.hub_url().is_some()
         || crate::account::Store::of(home)
             .list()
-            .is_ok_and(|accounts| accounts.iter().any(|a| a.provider == ProviderId::Codex))
+            .is_ok_and(|accounts| {
+                accounts.iter().any(|a| {
+                    a.provider == ProviderId::Codex && !a.disabled && a.auth_error.is_none()
+                })
+            })
 }
 
 fn toml_string(s: &str) -> String {
@@ -510,10 +514,16 @@ mod tests {
             "not signed in to Codex"
         );
 
-        // A ChatGPT account serves the live model list.
-        store
-            .save(&Account::new(ProviderId::Codex, Tokens::default()))
-            .unwrap();
+        // Nor can a ChatGPT account that is turned off.
+        let mut chatgpt = Account::new(ProviderId::Codex, Tokens::default());
+        chatgpt.disabled = true;
+        store.save(&chatgpt).unwrap();
+        Codex.setup(&config(), &home, &file, &mut saved).unwrap();
+        let wired = std::fs::read_to_string(&file).unwrap();
+        assert!(!wired.contains("model_catalog_url"), "{wired}");
+        // One in use serves the live model list.
+        chatgpt.disabled = false;
+        store.save(&chatgpt).unwrap();
         // Signed in: the desktop app keeps its account screens.
         std::fs::write(dir.join("auth.json"), "{}").unwrap();
         Codex.setup(&config(), &home, &file, &mut saved).unwrap();
