@@ -52,6 +52,7 @@ impl Provider for Compat {
             let Some(mut endpoint) = options.endpoint else {
                 bail!("a compatible endpoint needs its address: --url <base url>");
             };
+            endpoint.base_url = base_url(&endpoint.base_url, endpoint.dialect);
             let key = options.key.unwrap_or_default();
             let header = KeyHeader::for_dialect(endpoint.dialect);
             let checked = keys::probe(http, &models_url(&endpoint), header, &key).await?;
@@ -151,6 +152,30 @@ impl Provider for Compat {
     }
 }
 
+/// The base URL an address names, as requests append their path to it. A
+/// pasted endpoint loses that path (`/chat/completions`, `/responses`,
+/// `/v1/messages`), and an Anthropic-style one its `/v1` too, which the
+/// OpenAI-style `http://host/v1` teaches: requests would otherwise go to
+/// `/v1/v1/messages`.
+fn base_url(url: &str, dialect: Dialect) -> String {
+    let mut base = url.trim_end_matches('/');
+    let suffixes: &[&str] = match dialect {
+        Dialect::Chat => &["/chat/completions"],
+        Dialect::Responses => &["/responses"],
+        Dialect::Messages => &["/messages/count_tokens", "/messages", "/v1"],
+    };
+    for suffix in suffixes {
+        base = strip_suffix_ignore_case(base, suffix).unwrap_or(base);
+    }
+    base.trim_end_matches('/').to_owned()
+}
+
+fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let at = text.len().checked_sub(suffix.len())?;
+    let (head, tail) = (text.get(..at)?, text.get(at..)?);
+    tail.eq_ignore_ascii_case(suffix).then_some(head)
+}
+
 /// Where the endpoint lists its models.
 fn models_url(endpoint: &Endpoint) -> String {
     let base = endpoint.base_url.trim_end_matches('/');
@@ -246,7 +271,10 @@ mod tests {
         assert_eq!(endpoint.models, ["local-1", "local-2"]);
         assert_eq!(account.tokens.access_token, "good");
         assert!(account.id.starts_with("compat-"));
-        assert_eq!(Compat.identity(&account), Some(format!("{base} good")));
+        assert_eq!(
+            Compat.identity(&account),
+            Some(format!("{}/v1 good", mock.url))
+        );
 
         // Anthropic-style endpoints list under /v1 with x-api-key.
         let messages = login(options(
@@ -258,6 +286,90 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(messages.endpoint.unwrap().models.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn logins_keep_the_base_of_a_pasted_endpoint() {
+        let mock = server().await;
+        // `/v1` is the OpenAI-style habit; Anthropic-style requests add their
+        // own, so it would have sent them to `/v1/v1/messages`.
+        for pasted in [
+            "/anthropic/v1",
+            "/anthropic/v1/messages/",
+            "/anthropic/V1/Messages",
+        ] {
+            let account = login(options(
+                format!("{}{pasted}", mock.url),
+                Dialect::Messages,
+                &[],
+                "good",
+            ))
+            .await
+            .unwrap();
+            let endpoint = account.endpoint.unwrap();
+            assert_eq!(
+                endpoint.base_url,
+                format!("{}/anthropic", mock.url),
+                "{pasted}"
+            );
+            assert_eq!(endpoint.models, ["local-1", "local-2"], "{pasted}");
+        }
+        for (pasted, dialect) in [
+            ("/v1/chat/completions", Dialect::Chat),
+            ("/v1/responses/", Dialect::Responses),
+        ] {
+            let account = login(options(
+                format!("{}{pasted}", mock.url),
+                dialect,
+                &[],
+                "good",
+            ))
+            .await
+            .unwrap();
+            assert_eq!(
+                account.endpoint.unwrap().base_url,
+                format!("{}/v1", mock.url)
+            );
+        }
+    }
+
+    #[test]
+    fn base_urls_keep_gateway_prefixes() {
+        for (url, dialect, base) in [
+            (
+                "https://api.z.ai/api/anthropic",
+                Dialect::Messages,
+                "https://api.z.ai/api/anthropic",
+            ),
+            (
+                "https://gw.example/v1/messages/count_tokens",
+                Dialect::Messages,
+                "https://gw.example",
+            ),
+            (
+                "http://localhost:11434/v1",
+                Dialect::Chat,
+                "http://localhost:11434/v1",
+            ),
+            (
+                "http://localhost:11434/v1",
+                Dialect::Responses,
+                "http://localhost:11434/v1",
+            ),
+            // Only the dialect's own path is taken off.
+            (
+                "https://gw.example/v1/responses",
+                Dialect::Chat,
+                "https://gw.example/v1/responses",
+            ),
+            (
+                "https://gw.example/v1",
+                Dialect::Chat,
+                "https://gw.example/v1",
+            ),
+        ] {
+            assert_eq!(base_url(url, dialect), base, "{url} as {dialect:?}");
+        }
     }
 
     #[tokio::test]
