@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.9] - 2026-12-13
+
 ### Fixed
 
 - An Anthropic-style endpoint added with an address ending in `/v1`, the way OpenAI-style ones are written (`slopmax login compat --dialect messages --url https://host/v1`), sent every request to `/v1/v1/messages`, so Claude Code's requests failed with a 404 and, without `--models`, the login failed to list the models. slopmax now keeps the base of the address you give it: a trailing `/v1` on an Anthropic-style endpoint, or a whole endpoint pasted as the address (`/v1/messages`, `/chat/completions`, `/responses`), is taken off. An endpoint already added that way keeps its address: remove it and add it again.
@@ -820,7 +822,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.8...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.9...HEAD
+[0.27.9]: https://github.com/KaBankz/slopmax/compare/v0.27.8...v0.27.9
 [0.27.8]: https://github.com/KaBankz/slopmax/compare/v0.27.7...v0.27.8
 [0.27.7]: https://github.com/KaBankz/slopmax/compare/v0.27.6...v0.27.7
 [0.27.6]: https://github.com/KaBankz/slopmax/compare/v0.27.5...v0.27.6
