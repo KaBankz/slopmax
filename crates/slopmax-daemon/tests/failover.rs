@@ -162,9 +162,31 @@ async fn mock(log: Log, request: Request) -> Response {
             json,
             r#"{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}"#,
         ),
-        (Method::POST, "/backend-api/codex/responses", "Bearer tok-ok") => {
-            reply(200, sse, CODEX_STREAM)
+        (
+            Method::POST,
+            "/backend-api/codex/responses",
+            "Bearer tok-ok" | "Bearer tok-search-limited",
+        ) => reply(200, sse, CODEX_STREAM),
+        (Method::POST, "/backend-api/codex/alpha/search", "Bearer tok-ok") => {
+            reply(200, json, r#"{"output":"results"}"#)
         }
+        // Search's own rate limit: the account's turns are untouched.
+        (Method::POST, "/backend-api/codex/alpha/search", "Bearer tok-search-limited") => {
+            let mut response = reply(
+                429,
+                json,
+                r#"{"error":{"type":"rate_limit_exceeded","code":"rate_limit_exceeded","message":"Rate limit reached for search."}}"#,
+            );
+            response
+                .headers_mut()
+                .insert("retry-after", "600".parse().unwrap());
+            response
+        }
+        (Method::POST, "/backend-api/codex/alpha/search", "Bearer tok-capacity") => reply(
+            429,
+            json,
+            r#"{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":3600}}"#,
+        ),
         // "Codex is at capacity": throttled, not spent.
         (Method::POST, "/backend-api/codex/responses", "Bearer tok-capacity") => reply(
             429,
@@ -621,6 +643,110 @@ async fn codex_at_capacity_on_every_account_retries_instead_of_ending_the_turn()
     for id in &h.ids {
         assert!(!h.app.pool.state(id).is_blocked(now));
     }
+}
+
+async fn codex(h: &Harness, path: &str, body: &str) -> (StatusCode, String) {
+    let response = Client::builder()
+        .build()
+        .post(format!("{}/codex{path}", h.proxy))
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("user-agent", "codex_exec/0.177.4 (Linux; x86_64)")
+        .header("x-codex-window-id", "w1")
+        .header("session_id", "s1")
+        .header("content-type", "application/json")
+        .body(body.to_owned())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, response.text().await.unwrap())
+}
+
+const CODEX_SEARCH: &str =
+    r#"{"model":"gpt-6.3-astra","input":[{"type":"search","query":"slopmax"}]}"#;
+const CODEX_TURN: &str = r#"{"model":"gpt-6.3-astra","input":[],"stream":true}"#;
+
+/// Codex's web search has a rate limit of its own. A search refused under
+/// it held the account for turns too, moving the session to another
+/// account, and keeping a lone account's turns waiting for the search's
+/// `Retry-After`.
+#[tokio::test]
+async fn a_rate_limited_web_search_leaves_the_account_to_codex_turns() {
+    let h = harness(
+        |_| {
+            vec![
+                oauth(
+                    ProviderId::Codex,
+                    "a",
+                    "tok-search-limited",
+                    "refresh-a",
+                    1000,
+                ),
+                oauth(ProviderId::Codex, "b", "tok-ok", "refresh-b", 1001),
+            ]
+        },
+        false,
+    )
+    .await;
+    // Another account searches instead.
+    let (status, body) = codex(&h, "/alpha/search", CODEX_SEARCH).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let searched: Vec<_> = h
+        .seen("/backend-api/codex/alpha/search")
+        .into_iter()
+        .map(|s| s.authorization)
+        .collect();
+    assert_eq!(searched, ["Bearer tok-search-limited", "Bearer tok-ok"]);
+    let now = Timestamp::now();
+    let state = h.app.pool.state(&h.ids[0]);
+    assert!(state.throttled_until.is_none_or(|until| until <= now));
+    assert!(!state.is_blocked(now));
+    // The session's next turn stays on its account.
+    let (status, body) = codex(&h, "/responses", CODEX_TURN).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let turns = h.seen("/backend-api/codex/responses");
+    assert_eq!(turns[0].authorization, "Bearer tok-search-limited");
+}
+
+#[tokio::test]
+async fn a_lone_accounts_rate_limited_search_is_codexs_to_handle() {
+    let h = harness(
+        |_| {
+            vec![oauth(
+                ProviderId::Codex,
+                "a",
+                "tok-search-limited",
+                "refresh-a",
+                1000,
+            )]
+        },
+        false,
+    )
+    .await;
+    // ChatGPT's own answer, not a busy pool.
+    let (status, body) = codex(&h, "/alpha/search", CODEX_SEARCH).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert!(body.contains("Rate limit reached for search."), "{body}");
+    let (status, body) = codex(&h, "/responses", CODEX_TURN).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A search that says the account's usage is spent still sets it aside.
+#[tokio::test]
+async fn a_search_refused_for_spent_usage_still_sets_the_account_aside() {
+    let h = harness(
+        |_| {
+            vec![
+                oauth(ProviderId::Codex, "a", "tok-capacity", "refresh-a", 1000),
+                oauth(ProviderId::Codex, "b", "tok-ok", "refresh-b", 1001),
+            ]
+        },
+        false,
+    )
+    .await;
+    let (status, body) = codex(&h, "/alpha/search", CODEX_SEARCH).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(h.app.pool.state(&h.ids[0]).is_blocked(Timestamp::now()));
 }
 
 #[tokio::test]

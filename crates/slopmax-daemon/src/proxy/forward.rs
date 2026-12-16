@@ -167,6 +167,14 @@ impl Inbound {
         self.parts.method != http::Method::POST || self.target.path.contains("/count_tokens")
     }
 
+    /// Whether the provider rate-limits the request apart from model turns:
+    /// Codex's web search has a limit of its own, so a search refused as
+    /// throttled says nothing of the account's turns.
+    fn limited_apart(&self) -> bool {
+        let path = self.target.path.split('?').next().unwrap_or_default();
+        path.ends_with("/alpha/search")
+    }
+
     /// Whether a Chat client asked for a usage chunk at the end.
     fn wants_usage(&self) -> bool {
         let path = [Seg::Key("stream_options"), Seg::Key("include_usage")];
@@ -594,9 +602,15 @@ pub(super) async fn forward(app: Arc<App>, target: Target, request: Request, who
     for step in &steps {
         let mut rescued = false;
         loop {
+            // A request with a limit of its own that another account takes
+            // over leaves the session on its account.
+            let session = inbound
+                .session
+                .as_deref()
+                .filter(|_| tried.is_empty() || !inbound.limited_apart());
             let pick = Pick {
                 provider: step.provider,
-                session: inbound.session.as_deref(),
+                session,
                 affinity: inbound.affinity,
                 housekeeping: inbound.housekeeping(),
                 model: Some(step.model).filter(|m| !m.is_empty()),
@@ -930,6 +944,13 @@ async fn attempt(
                 app.pool
                     .block(&id, until, model.as_deref(), "usage limit reached");
                 log::info!("{id}: limited until {until}; switching accounts");
+                return Attempt::Failed(Some(failure));
+            }
+            // Another account may take the request. A limit of its own
+            // leaves the account to the agent's turns: holding it would
+            // move the session off its account, or keep a lone account's
+            // turns waiting.
+            Verdict::Throttled { .. } if inbound.limited_apart() => {
                 return Attempt::Failed(Some(failure));
             }
             Verdict::Throttled { until } => {

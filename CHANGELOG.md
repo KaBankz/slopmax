@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- A Codex web search that ChatGPT turns away under its search rate limit no longer holds the account back from Codex's turns. GPT-6 models search through slopmax, and searches have a limit of their own; slopmax read the refusal as the whole account being busy, so the session's next turns moved to another account and lost its prompt cache, and with one account every turn waited out the search's wait ("every ChatGPT account is busy"). Another account now runs the search while the session stays where it was, or, with no other account, Codex gets ChatGPT's answer. A search refused because the account's usage is spent still sets the account aside.
+
 ## [0.27.10] - 2026-12-16
 
 ### Fixed
