@@ -140,8 +140,12 @@ const PLANS: &[(ProviderId, &str, f64)] = &[
     (ProviderId::Claude, "max 5x", 100.0),
     (ProviderId::Claude, "max 20x", 200.0),
     (ProviderId::Claude, "team", 30.0),
+    (ProviderId::Codex, "go", 8.0),
     (ProviderId::Codex, "plus", 20.0),
+    // Pro comes as Pro 100, Pro 200 and Pro 500.
+    (ProviderId::Codex, "prolite", 100.0),
     (ProviderId::Codex, "pro", 200.0),
+    (ProviderId::Codex, "promax", 500.0),
     (ProviderId::Codex, "team", 30.0),
     (ProviderId::Codex, "business", 30.0),
     (ProviderId::Grok, "lite", 10.0),
@@ -504,6 +508,16 @@ mod tests {
         // "pro" is a different plan on each service.
         assert_eq!(plan_monthly(ProviderId::Claude, "Pro", &none), Some(20.0));
         assert_eq!(plan_monthly(ProviderId::Codex, "pro", &none), Some(200.0));
+        // ChatGPT's Pro 100 and Pro 500, and Go.
+        assert_eq!(
+            plan_monthly(ProviderId::Codex, "prolite", &none),
+            Some(100.0)
+        );
+        assert_eq!(
+            plan_monthly(ProviderId::Codex, "promax", &none),
+            Some(500.0)
+        );
+        assert_eq!(plan_monthly(ProviderId::Codex, "go", &none), Some(8.0));
         assert_eq!(plan_monthly(ProviderId::Codex, "enterprise", &none), None);
         assert_eq!(plan_monthly(ProviderId::Grok, "heavy", &none), Some(300.0));
         let mine = BTreeMap::from([("codex/pro".to_owned(), 229.0)]);

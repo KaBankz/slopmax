@@ -776,6 +776,7 @@ async fn attempt(
                 return Attempt::Done(error(Some(dialect), StatusCode::BAD_REQUEST, &message));
             }
         };
+        let sent = std::time::Instant::now();
         let response = match send(app, inbound, outbound).await {
             Ok(response) => response,
             Err(e) => {
@@ -858,6 +859,9 @@ async fn attempt(
                 }
             }
             app.pool.record_success(&id, model, now);
+            if refreshable {
+                auth::wake::answered(step.provider, sent);
+            }
             let path = inbound.target.path.split('?').next().unwrap_or_default();
             log::info!(
                 "{id} {} {path} {} → {}{}",

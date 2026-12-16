@@ -6,11 +6,24 @@
 //! after a resume. Windows says when it sleeps, wakes and turns the display
 //! on or off by callback rather than on request, so slopmax listens from
 //! the first refresh it weighs and keeps what it heard.
+//!
+//! Modern Standby keeps the network up, though, and slopmax may go on
+//! serving an agent left running with the screen off. A provider that
+//! answered a request sent well after the machine went to stand by, and
+//! lately, shows it awake and reaching that provider, so its refreshes go
+//! ahead; held, they would wait until the tokens expired, and the agent's
+//! requests would fail.
 
 use std::time::{Duration, Instant};
 
+use crate::provider::ProviderId;
+
 /// How long the network gets to come back after a resume.
 const SETTLE: Duration = Duration::from_secs(15);
+
+/// How lately a provider must have answered for a machine standing by to
+/// count as serving it.
+const LATELY: Duration = Duration::from_secs(5 * 60);
 
 /// What Windows reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +54,12 @@ struct Power {
     seen: bool,
     /// When the machine last resumed, until the network has settled.
     resumed: Option<Instant>,
+    /// When it last went to stand by: the display off on Modern Standby,
+    /// sleep, or a wake by itself.
+    since: Option<Instant>,
+    /// The last request each provider answered while the machine stood by:
+    /// when it was sent, and when the answer came.
+    answers: Vec<(ProviderId, Instant, Instant)>,
 }
 
 impl Power {
@@ -52,12 +71,57 @@ impl Power {
             display: None,
             seen: false,
             resumed: None,
+            since: None,
+            answers: Vec::new(),
         }
+    }
+
+    /// Whether the machine is standing by, as far as Windows has said.
+    fn standing_by(&self) -> bool {
+        self.suspended || self.unattended || (self.modern_standby && self.display == Some(false))
+    }
+
+    /// Notes that `provider` answered at `now` a request sent at `sent`.
+    /// Only a request sent once the network had settled from the machine
+    /// standing by counts.
+    fn answered(&mut self, provider: ProviderId, sent: Instant, now: Instant) {
+        if !self.modern_standby || !self.standing_by() {
+            return;
+        }
+        if self.since.is_some_and(|since| sent < since + SETTLE) {
+            return;
+        }
+        self.answers.retain(|(p, ..)| *p != provider);
+        self.answers.push((provider, sent, now));
+    }
+
+    /// Whether `provider` answered lately a request sent since the machine
+    /// went to stand by.
+    fn serving(&self, provider: ProviderId, now: Instant) -> bool {
+        self.answers.iter().any(|&(p, sent, at)| {
+            p == provider
+                && now.saturating_duration_since(at) <= LATELY
+                && self.since.is_none_or(|since| sent >= since + SETTLE)
+        })
+    }
+
+    /// Notes the machine going to stand by at `now`.
+    fn stand_by(&mut self, now: Instant) {
+        self.since = Some(now);
+    }
+
+    /// Someone is at the machine: it no longer stands by.
+    fn attended(&mut self) {
+        self.since = None;
+        self.answers.clear();
     }
 
     fn on(&mut self, event: Event, now: Instant) {
         match event {
             Event::Suspend => {
+                if !self.suspended {
+                    self.stand_by(now);
+                }
                 self.suspended = true;
                 self.unattended = false;
                 self.seen = false;
@@ -72,20 +136,26 @@ impl Power {
                 // wait for good.
                 if self.modern_standby && !self.seen {
                     self.unattended = true;
+                    self.stand_by(now);
                 }
             }
             Event::ResumeByUser => {
                 self.suspended = false;
                 self.unattended = false;
                 self.resumed = Some(now);
+                self.attended();
             }
             Event::Display(on) => {
                 let was_off = self.display == Some(false);
                 self.display = Some(on);
                 if !on {
+                    if self.modern_standby && !was_off {
+                        self.stand_by(now);
+                    }
                     return;
                 }
                 self.seen = true;
+                self.attended();
                 // Waking from sleep, or leaving Modern Standby, starts the
                 // settle; a desktop's screen coming back on does not.
                 if self.suspended || self.unattended || (self.modern_standby && was_off) {
@@ -97,15 +167,18 @@ impl Power {
         }
     }
 
-    /// Why a refresh should wait at `now`, or `None` when it may go ahead.
-    fn held(&mut self, now: Instant) -> Option<String> {
-        if self.suspended {
+    /// Why a refresh of `provider`'s token should wait at `now`, or `None`
+    /// when it may go ahead.
+    fn held(&mut self, provider: ProviderId, now: Instant) -> Option<String> {
+        // On Modern Standby, a machine serving the provider is awake enough.
+        let serving = self.modern_standby && self.serving(provider, now);
+        if self.suspended && !serving {
             return Some("token refresh deferred: Windows is going to sleep".into());
         }
-        if self.unattended {
+        if self.unattended && !serving {
             return Some("token refresh deferred: Windows woke by itself for maintenance".into());
         }
-        if self.modern_standby && self.display == Some(false) {
+        if self.modern_standby && self.display == Some(false) && !serving {
             return Some("token refresh deferred: Windows is in Modern Standby".into());
         }
         let since = now.saturating_duration_since(self.resumed?);
@@ -121,7 +194,7 @@ impl Power {
 }
 
 #[cfg(windows)]
-pub use self::windows::deferral;
+pub use self::windows::{answered, deferral};
 
 #[cfg(windows)]
 mod windows {
@@ -142,15 +215,21 @@ mod windows {
     };
 
     use super::{Event, Power};
+    use crate::provider::ProviderId;
 
     static POWER: Mutex<Power> = Mutex::new(Power::new());
     static LISTEN: Once = Once::new();
 
     /// Why a refresh should wait, or `None` when it may go ahead. A machine
     /// whose reports can't be had never holds a refresh back.
-    pub fn deferral() -> Option<String> {
+    pub fn deferral(provider: ProviderId) -> Option<String> {
         LISTEN.call_once(listen);
-        power().held(Instant::now())
+        power().held(provider, Instant::now())
+    }
+
+    /// Notes that `provider` answered a request sent at `sent`.
+    pub fn answered(provider: ProviderId, sent: Instant) {
+        power().answered(provider, sent, Instant::now());
     }
 
     fn power() -> MutexGuard<'static, Power> {
@@ -245,6 +324,8 @@ mod windows {
 mod tests {
     use super::*;
 
+    const P: ProviderId = ProviderId::Claude;
+
     fn at(start: Instant, seconds: u64) -> Instant {
         start + Duration::from_secs(seconds)
     }
@@ -257,30 +338,30 @@ mod tests {
             ..Power::new()
         };
         power.on(Event::Display(true), start);
-        assert_eq!(power.held(start), None);
+        assert_eq!(power.held(P, start), None);
         // The lid closes: the display goes off, and the laptop is asleep.
         power.on(Event::Display(false), at(start, 1));
         assert_eq!(
-            power.held(at(start, 1)).as_deref(),
+            power.held(P, at(start, 1)).as_deref(),
             Some("token refresh deferred: Windows is in Modern Standby")
         );
         power.on(Event::Suspend, at(start, 2));
         // Hours later it wakes for maintenance, display still off.
         power.on(Event::ResumeAutomatic, at(start, 9000));
         assert_eq!(
-            power.held(at(start, 9100)).as_deref(),
+            power.held(P, at(start, 9100)).as_deref(),
             Some("token refresh deferred: Windows woke by itself for maintenance")
         );
         // The lid opens: the display comes on and the network settles.
         power.on(Event::Display(true), at(start, 20_000));
         assert_eq!(
-            power.held(at(start, 20_005)).as_deref(),
+            power.held(P, at(start, 20_005)).as_deref(),
             Some(
                 "token refresh deferred: the network is settling after Windows resumed (10s left)"
             )
         );
-        assert_eq!(power.held(at(start, 20_015)), None);
-        assert_eq!(power.held(at(start, 20_016)), None);
+        assert_eq!(power.held(P, at(start, 20_015)), None);
+        assert_eq!(power.held(P, at(start, 20_016)), None);
     }
 
     #[test]
@@ -288,12 +369,12 @@ mod tests {
         let start = Instant::now();
         let mut power = Power::new();
         power.on(Event::Display(false), start);
-        assert_eq!(power.held(start), None, "a screen off is not sleep");
+        assert_eq!(power.held(P, start), None, "a screen off is not sleep");
         power.on(Event::Suspend, at(start, 1));
-        assert!(power.held(at(start, 1)).is_some(), "going to sleep");
+        assert!(power.held(P, at(start, 1)).is_some(), "going to sleep");
         power.on(Event::ResumeAutomatic, at(start, 3600));
-        assert!(power.held(at(start, 3610)).is_some(), "settling");
-        assert_eq!(power.held(at(start, 3615)), None, "nobody needs to come");
+        assert!(power.held(P, at(start, 3610)).is_some(), "settling");
+        assert_eq!(power.held(P, at(start, 3615)), None, "nobody needs to come");
     }
 
     #[test]
@@ -305,10 +386,10 @@ mod tests {
         };
         power.on(Event::Suspend, start);
         power.on(Event::ResumeAutomatic, at(start, 60));
-        assert!(power.held(at(start, 600)).is_some());
+        assert!(power.held(P, at(start, 600)).is_some());
         power.on(Event::ResumeByUser, at(start, 700));
-        assert!(power.held(at(start, 701)).is_some(), "settling");
-        assert_eq!(power.held(at(start, 715)), None);
+        assert!(power.held(P, at(start, 701)).is_some(), "settling");
+        assert_eq!(power.held(P, at(start, 715)), None);
     }
 
     #[test]
@@ -317,12 +398,64 @@ mod tests {
         let mut power = Power::new();
         power.on(Event::Display(false), start);
         power.on(Event::Display(true), at(start, 60));
-        assert_eq!(power.held(at(start, 61)), None);
+        assert_eq!(power.held(P, at(start, 61)), None);
+    }
+
+    #[test]
+    fn a_laptop_serving_with_its_screen_off_refreshes_what_it_serves() {
+        let start = Instant::now();
+        let mut power = Power {
+            modern_standby: true,
+            ..Power::new()
+        };
+        power.on(Event::Display(true), start);
+        // The screen goes off with an agent still running: Modern Standby,
+        // the network still up.
+        power.on(Event::Display(false), at(start, 100));
+        // A request already on its way when it went off proves nothing, nor
+        // one sent while the network may still be settling.
+        power.answered(P, at(start, 90), at(start, 130));
+        power.answered(P, at(start, 110), at(start, 130));
+        assert!(power.held(P, at(start, 130)).is_some());
+        // Claude answers a request sent after that: its refresh goes ahead,
+        // ChatGPT's, which has answered nothing, still waits.
+        power.answered(P, at(start, 200), at(start, 230));
+        assert_eq!(power.held(P, at(start, 240)), None);
+        assert!(power.held(ProviderId::Codex, at(start, 240)).is_some());
+        // Five minutes without an answer, and it waits again.
+        assert_eq!(power.held(P, at(start, 530)), None);
+        assert!(power.held(P, at(start, 531)).is_some());
+        // Gone to sleep: what it served before no longer counts, but what
+        // it serves after it settles does.
+        power.answered(P, at(start, 600), at(start, 610));
+        power.on(Event::Suspend, at(start, 620));
+        assert!(power.held(P, at(start, 621)).is_some());
+        power.answered(P, at(start, 640), at(start, 650));
+        assert_eq!(power.held(P, at(start, 651)), None);
+        // A maintenance wake starts over too.
+        power.on(Event::ResumeAutomatic, at(start, 9000));
+        assert!(power.held(P, at(start, 9001)).is_some());
+        // Someone comes back: the usual settle, and nothing kept from
+        // standing by.
+        power.on(Event::Display(true), at(start, 20_000));
+        power.answered(P, at(start, 20_001), at(start, 20_002));
+        assert!(power.held(P, at(start, 20_005)).is_some(), "settling");
+        assert_eq!(power.held(P, at(start, 20_015)), None);
+        assert!(power.answers.is_empty());
+    }
+
+    #[test]
+    fn a_desktop_asleep_waits_whatever_it_served() {
+        let start = Instant::now();
+        let mut power = Power::new();
+        power.on(Event::Suspend, start);
+        power.answered(P, at(start, 60), at(start, 61));
+        assert!(power.held(P, at(start, 62)).is_some());
     }
 
     #[test]
     fn nothing_reported_holds_nothing_back() {
-        assert_eq!(Power::new().held(Instant::now()), None);
+        assert_eq!(Power::new().held(P, Instant::now()), None);
     }
 
     /// The test machine is awake, and Windows tells a listener the
@@ -330,12 +463,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn this_windows_machine_reads_as_awake() {
-        assert_eq!(deferral(), None);
+        assert_eq!(deferral(P), None);
         let asked = Instant::now();
         while windows::reported().is_none() && asked.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(windows::reported().is_some(), "no display report");
-        assert_eq!(deferral(), None);
+        assert_eq!(deferral(P), None);
     }
 }

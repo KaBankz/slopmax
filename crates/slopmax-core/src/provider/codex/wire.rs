@@ -165,6 +165,21 @@ pub fn mark_phases(body: &mut Value) {
     }
 }
 
+/// Whether a 403 refuses the session rather than the account: a cyber
+/// access program (`x-codex-cyber-access-program: daybreak_red`) needs a
+/// stronger sign-in than the session has. Set aside for it, the account,
+/// and each the request then went on to, would turn away every other
+/// session for half an hour, for what one session asked for.
+pub fn refuses_session(body: &[u8]) -> bool {
+    const CODE: &str = "daybreak_red_strong_session_required";
+    let Ok(body) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    ["/error/code", "/code", "/detail/code"]
+        .into_iter()
+        .any(|at| body.pointer(at).and_then(Value::as_str) == Some(CODE))
+}
+
 /// Whether a 400 says the request carried state minted by another account.
 pub fn rejects_account_state(body: &[u8]) -> bool {
     let text = String::from_utf8_lossy(body).to_ascii_lowercase();
@@ -220,6 +235,22 @@ mod tests {
             map.insert(*k, HeaderValue::from_static(v));
         }
         map
+    }
+
+    #[test]
+    fn a_strong_session_refusal_is_the_sessions() {
+        let code = "daybreak_red_strong_session_required";
+        for body in [
+            format!(r#"{{"error":{{"code":"{code}","message":"x"}}}}"#),
+            format!(r#"{{"code":"{code}"}}"#),
+            format!(r#"{{"detail":{{"code":"{code}"}}}}"#),
+        ] {
+            assert!(refuses_session(body.as_bytes()), "{body}");
+        }
+        assert!(!refuses_session(
+            br#"{"error":{"code":"account_deactivated"}}"#
+        ));
+        assert!(!refuses_session(b"forbidden"));
     }
 
     #[test]

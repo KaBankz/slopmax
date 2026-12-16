@@ -10,15 +10,29 @@
 #[cfg(any(windows, test))]
 mod standby;
 
-/// Why a refresh should wait, or `None` when it may go ahead. A state that
-/// can't be read never holds a refresh back: a token that is never
-/// refreshed signs the account out too.
-pub async fn deferral() -> Option<String> {
+use crate::provider::ProviderId;
+
+/// Why a refresh of `provider`'s token should wait, or `None` when it may
+/// go ahead. A state that can't be read never holds a refresh back: a token
+/// that is never refreshed signs the account out too.
+pub async fn deferral(provider: ProviderId) -> Option<String> {
     #[cfg(windows)]
-    if let Some(why) = standby::deferral() {
+    if let Some(why) = standby::deferral(provider) {
         return Some(why);
     }
+    #[cfg(not(windows))]
+    let _ = provider;
     held(&system_state().await?)
+}
+
+/// Notes that `provider` answered a request of a signed-in account, sent
+/// at `sent`: on a Windows laptop in Modern Standby, proof that it is
+/// awake and reaches the provider ([`standby`]).
+pub fn answered(provider: ProviderId, sent: std::time::Instant) {
+    #[cfg(windows)]
+    standby::answered(provider, sent);
+    #[cfg(not(windows))]
+    let _ = (provider, sent);
 }
 
 /// What `pmset -g systemstate` reports, on macOS.

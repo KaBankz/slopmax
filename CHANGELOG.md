@@ -4,6 +4,13 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- On a Windows laptop with Modern Standby, an agent left running with the screen off lost its accounts once their tokens expired. With the display off, Windows counts the laptop as standing by and keeps the network up, so slopmax went on serving the agent but held back every token refresh until someone came back to the machine; a Claude sign-in lasts about 8 hours, after which each request on it failed. A refresh now goes ahead when the provider has answered a request lately, sent after the laptop went to stand by. A laptop asleep, or awake for a few seconds of maintenance, still waits for you.
+- A Codex request ChatGPT refuses for its session, not its account, no longer sets every ChatGPT account aside. A cyber access program (Codex's `daybreak_red`) answers 403 `daybreak_red_strong_session_required` when it needs a stronger sign-in than the session has; slopmax read that as the account being forbidden, held it back for 30 minutes and tried the next, until every account was held back and no session could use any of them. Codex now gets ChatGPT's answer, and the accounts keep serving.
+- Codex over a WebSocket now learns how big a request the socket takes, as it does from ChatGPT directly, and sends a bigger one over HTTP. One past 64 MiB closed the socket with no reason given. The turn's routing token ChatGPT names when the socket opens reaches Codex too.
+- ChatGPT's Go, Pro 100 and Pro 500 plans (`go`, `prolite` and `promax`) have list prices, $8, $100 and $500 a month, so `slopmax usage` and the dashboard count what their accounts' unused limits cost instead of leaving them out as unpriced.
+
 ## [0.27.9] - 2026-12-13
 
 ### Fixed

@@ -134,6 +134,7 @@ impl Provider for Codex {
                 until: None,
                 model: None,
             },
+            StatusCode::FORBIDDEN if wire::refuses_session(body) => Verdict::Final,
             _ => Verdict::of_status(status),
         }
     }
@@ -293,6 +294,10 @@ mod tests {
         );
         assert_eq!(verdict(502, "gateway"), Verdict::Final);
         assert_eq!(verdict(403, ""), Verdict::Forbidden);
+        // A cyber access program's sign-in check is the session's, not the
+        // account's: Codex is told, and no account is set aside.
+        let session = r#"{"error":{"message":"x","code":"daybreak_red_strong_session_required"}}"#;
+        assert_eq!(verdict(403, session), Verdict::Final);
 
         // Without a reset in the body, the headers say when.
         let mut spent = HeaderMap::new();

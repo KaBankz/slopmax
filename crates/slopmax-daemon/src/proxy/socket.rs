@@ -20,7 +20,6 @@ use tokio::time::Instant;
 use super::tailnet::Seen;
 use super::{App, Target, Who, error};
 use crate::account::Account;
-use crate::agent;
 use crate::ledger::{End, Entry};
 use crate::limits::Refusal;
 use crate::log;
@@ -34,9 +33,13 @@ use crate::route;
 use crate::time::Timestamp;
 use crate::wire::rawjson::{self, Seg};
 use crate::wire::{Dialect, Outcome, Usage, responses, sse};
+use crate::{agent, auth};
 
 /// The WebSocket protocol version ChatGPT's endpoint speaks.
 const BETA: &str = "responses_websockets=2026-02-06";
+/// The handshake header naming the largest message a socket takes.
+const MAX_MESSAGE_BYTES: &str = "x-codex-websocket-max-message-bytes";
+
 /// How long the upstream handshake may take.
 const CONNECT: Duration = Duration::from_secs(15);
 
@@ -160,11 +163,7 @@ pub(super) async fn accept(
     if let Ok(accept) = HeaderValue::from_str(&ws::accept_key(&key)) {
         out.insert("sec-websocket-accept", accept);
     }
-    for name in ["openai-model", "x-reasoning-included", "x-models-etag"] {
-        if let Some(value) = answer.get(name) {
-            out.insert(name, value.clone());
-        }
-    }
+    handshake_headers(&answer, out);
     let upgrading = hyper::upgrade::on(&mut request);
     let origin = Origin {
         agent: agent.map(|a| a.id()),
@@ -184,6 +183,26 @@ pub(super) async fn accept(
     });
     log::info!("websocket opened on {}", choice.account.id);
     response
+}
+
+/// What ChatGPT's handshake tells Codex, passed on: the model and
+/// catalog, the turn's routing token, and how big a message the socket
+/// takes. The size is held to what slopmax relays, so Codex sends a bigger
+/// request over HTTP instead, as it does past ChatGPT's own limit.
+fn handshake_headers(answer: &HeaderMap, out: &mut HeaderMap) {
+    for name in [
+        "openai-model",
+        "x-reasoning-included",
+        "x-models-etag",
+        "x-codex-turn-state",
+    ] {
+        if let Some(value) = answer.get(name) {
+            out.insert(name, value.clone());
+        }
+    }
+    let advertised = text(answer, MAX_MESSAGE_BYTES).and_then(|v| v.parse::<usize>().ok());
+    let limit = advertised.map_or(ws::MAX_MESSAGE, |n| n.min(ws::MAX_MESSAGE));
+    out.insert(MAX_MESSAGE_BYTES, HeaderValue::from(limit));
 }
 
 fn upgrade_required() -> Response {
@@ -576,6 +595,7 @@ async fn from_chatgpt(
         if responses::observe_raw(text.as_bytes(), &mut outcome) {
             app.pool
                 .record_success(id, turn.model.as_deref(), Timestamp::now());
+            answered(turn);
             let usage = Usage {
                 requests: 1,
                 ..outcome.usage
@@ -611,6 +631,7 @@ async fn from_chatgpt(
         }
         "response.completed" | "response.incomplete" | "response.done" => {
             app.pool.record_success(id, turn.model.as_deref(), now);
+            answered(turn);
             let usage = event
                 .pointer("/response/usage")
                 .map(responses::events::usage);
@@ -708,6 +729,14 @@ pub(super) fn refusal(event: &Value, now: Timestamp) -> Option<Refusal> {
 
 /// Records a turn in the ledger and the account's counters: finished
 /// with the `usage` it reported, or cut short as `end` says.
+/// ChatGPT answered the turn: on a laptop standing by, proof that it is
+/// awake and reaches ChatGPT, for refreshes to go ahead.
+fn answered(turn: &Turn) {
+    if let Some(sent) = turn.started {
+        auth::wake::answered(ProviderId::Codex, sent.into_std());
+    }
+}
+
 fn record(
     app: &App,
     id: &str,
@@ -759,6 +788,36 @@ mod tests {
             HeaderValue::from_static("model=gpt-6-sol;tier=priority"),
         );
         assert_eq!(routing_model(&headers).as_deref(), Some("gpt-6-sol"));
+    }
+
+    #[test]
+    fn the_handshake_passes_on_what_codex_reads() {
+        let answer = |pairs: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(*name, HeaderValue::from_static(value));
+            }
+            let mut out = HeaderMap::new();
+            handshake_headers(&headers, &mut out);
+            out
+        };
+        let out = answer(&[
+            ("openai-model", "gpt-6.2-sol"),
+            ("x-codex-turn-state", "route-1"),
+            ("x-codex-websocket-max-message-bytes", "16777216"),
+            ("set-cookie", "a=b"),
+        ]);
+        assert_eq!(out["openai-model"], "gpt-6.2-sol");
+        assert_eq!(out["x-codex-turn-state"], "route-1");
+        assert_eq!(out[MAX_MESSAGE_BYTES], "16777216");
+        assert!(!out.contains_key("set-cookie"));
+        // No bigger than slopmax relays, and said when ChatGPT doesn't.
+        let max = ws::MAX_MESSAGE.to_string();
+        let bigger = answer(&[("x-codex-websocket-max-message-bytes", "999999999999")]);
+        assert_eq!(bigger[MAX_MESSAGE_BYTES], max.as_str());
+        assert_eq!(answer(&[])[MAX_MESSAGE_BYTES], max.as_str());
+        let garbled = answer(&[("x-codex-websocket-max-message-bytes", "lots")]);
+        assert_eq!(garbled[MAX_MESSAGE_BYTES], max.as_str());
     }
 
     #[test]
