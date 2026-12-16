@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.11] - 2026-12-16
+
 ### Fixed
 
 - A Codex web search that ChatGPT turns away under its search rate limit no longer holds the account back from Codex's turns. GPT-6 models search through slopmax, and searches have a limit of their own; slopmax read the refusal as the whole account being busy, so the session's next turns moved to another account and lost its prompt cache, and with one account every turn waited out the search's wait ("every ChatGPT account is busy"). Another account now runs the search while the session stays where it was, or, with no other account, Codex gets ChatGPT's answer. A search refused because the account's usage is spent still sets the account aside.
@@ -835,7 +837,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.10...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.11...HEAD
+[0.27.11]: https://github.com/KaBankz/slopmax/compare/v0.27.10...v0.27.11
 [0.27.10]: https://github.com/KaBankz/slopmax/compare/v0.27.9...v0.27.10
 [0.27.9]: https://github.com/KaBankz/slopmax/compare/v0.27.8...v0.27.9
 [0.27.8]: https://github.com/KaBankz/slopmax/compare/v0.27.7...v0.27.8
