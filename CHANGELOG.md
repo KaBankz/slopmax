@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.10] - 2026-12-16
+
 ### Fixed
 
 - On a Windows laptop with Modern Standby, an agent left running with the screen off lost its accounts once their tokens expired. With the display off, Windows counts the laptop as standing by and keeps the network up, so slopmax went on serving the agent but held back every token refresh until someone came back to the machine; a Claude sign-in lasts about 8 hours, after which each request on it failed. A refresh now goes ahead when the provider has answered a request lately, sent after the laptop went to stand by. A laptop asleep, or awake for a few seconds of maintenance, still waits for you.
@@ -829,7 +831,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.9...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.10...HEAD
+[0.27.10]: https://github.com/KaBankz/slopmax/compare/v0.27.9...v0.27.10
 [0.27.9]: https://github.com/KaBankz/slopmax/compare/v0.27.8...v0.27.9
 [0.27.8]: https://github.com/KaBankz/slopmax/compare/v0.27.7...v0.27.8
 [0.27.7]: https://github.com/KaBankz/slopmax/compare/v0.27.6...v0.27.7
