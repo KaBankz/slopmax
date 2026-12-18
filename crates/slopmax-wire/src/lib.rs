@@ -37,6 +37,29 @@ pub(crate) fn str_of(value: &Value, key: &str) -> String {
         .to_owned()
 }
 
+/// OpenAI's error code for a conversation past the model's context
+/// window. Codex compacts its history when a request fails with it, and
+/// only then.
+pub const CONTEXT_EXCEEDED: &str = "context_length_exceeded";
+
+/// Whether an error message says the conversation no longer fits the
+/// model's context, in the words providers use: Anthropic's "prompt is too
+/// long: N tokens > M maximum", OpenAI's "maximum context length" and
+/// "exceeds the context window", Bedrock's "input is too long for
+/// requested model".
+pub fn overflows_context(message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    [
+        "prompt is too long",
+        "input is too long for requested model",
+        "maximum context length",
+        "exceeds the context window",
+        CONTEXT_EXCEEDED,
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+}
+
 /// A request and response format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -181,10 +181,13 @@ pub fn refuses_session(body: &[u8]) -> bool {
 }
 
 /// Whether a 400 says the request carried state minted by another account.
+/// xAI says it flat: `{"code":"invalid-argument","error":"Could not
+/// decrypt the provided encrypted_content ..."}`.
 pub fn rejects_account_state(body: &[u8]) -> bool {
     let text = String::from_utf8_lossy(body).to_ascii_lowercase();
     text.contains("encrypted content")
         || text.contains("invalid_encrypted_content")
+        || text.contains("could not decrypt the provided encrypted_content")
         || text.contains("not issued to this caller")
         || (text.contains("item with id") && text.contains("not found"))
 }

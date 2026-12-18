@@ -16,6 +16,16 @@ pub fn error(kind: &str, message: &str) -> Value {
     json!({ "error": { "type": kind, "message": message } })
 }
 
+/// A request past the model's context window, as OpenAI says it, so Codex
+/// compacts its history instead of failing the turn.
+pub fn context_exceeded(message: &str) -> Value {
+    json!({ "error": {
+        "type": "invalid_request_error",
+        "code": crate::CONTEXT_EXCEEDED,
+        "message": message,
+    } })
+}
+
 /// Codex shows `usage_limit_reached` as its usage-limit message and waits
 /// until `resets_at`.
 pub fn limit_reached(

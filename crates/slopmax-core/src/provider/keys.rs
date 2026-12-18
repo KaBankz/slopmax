@@ -353,7 +353,7 @@ pub fn metered_verdict(
         429 | 503 | 529 => Verdict::Throttled {
             until: limits::retry_after(headers, now),
         },
-        _ => Verdict::of_status(status),
+        _ => Verdict::of_status(status, body),
     }
 }
 

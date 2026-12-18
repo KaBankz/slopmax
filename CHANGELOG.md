@@ -4,6 +4,12 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- Grok Build no longer loses its session after slopmax moves it to another SuperGrok account. Grok Build sends its earlier reasoning back with every turn, sealed so that only xAI can read it; when xAI refused to read what the first account wrote ("Could not decrypt the provided encrypted_content"), slopmax passed that on to Grok Build, which ended the run with "This session's conversation history is incompatible with the current model" and failed every turn after. slopmax now sends the turn again without the reasoning the account can't read, as it already did for ChatGPT.
+- A request Cloudflare turns away for the agent's headers no longer sets every account aside. An endpoint behind Cloudflare can answer a client it doesn't like with a bare 403 `error code: 1010`; slopmax read that as the account being forbidden, held it back for 30 minutes and tried the next, until every account was held back and Codex was told it had hit its usage limit. The agent now gets the 403, and the accounts keep serving.
+- Codex on a Chat Completions endpoint now compacts a conversation that has grown past the model's context window, as it does on ChatGPT. slopmax passed the endpoint's refusal on without OpenAI's `context_length_exceeded` code, so Codex showed it as an invalid request and sent the same history again on the next turn. An endpoint that says it in words ("maximum context length", "prompt is too long") gets the code too.
+
 ## [0.27.11] - 2026-12-16
 
 ### Fixed

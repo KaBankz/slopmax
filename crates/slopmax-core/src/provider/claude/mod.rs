@@ -119,7 +119,7 @@ impl Provider for Claude {
             }
             StatusCode::TOO_MANY_REQUESTS => limits::refusal(headers, model, now).into(),
             StatusCode::BAD_REQUEST if messages::rejects_advisor(body) => Verdict::StaleState,
-            _ => Verdict::of_status(status),
+            _ => Verdict::of_status(status, body),
         }
     }
 }

@@ -338,6 +338,7 @@ fn error_json(failure: &Failure) -> Value {
     let code = match failure.status {
         429 => "rate_limit_exceeded",
         503 | 529 => "server_is_overloaded",
+        400 if crate::overflows_context(&failure.message) => crate::CONTEXT_EXCEEDED,
         400 => "invalid_request_error",
         _ => "server_error",
     };
@@ -423,6 +424,29 @@ mod tests {
         let last = events(&out).pop().unwrap();
         assert_eq!(last["type"], "response.failed");
         assert_eq!(last["response"]["error"]["code"], "rate_limit_exceeded");
+    }
+
+    #[test]
+    fn a_conversation_too_long_for_the_model_says_so_in_codexs_terms() {
+        let failed = |status, message: &str| {
+            let mut out = Vec::new();
+            let failure = Failure {
+                status,
+                message: message.into(),
+            };
+            Reply::new("m").event(&Event::Error(failure), &mut out);
+            events(&out).pop().unwrap()["response"]["error"]["code"].clone()
+        };
+        assert_eq!(
+            failed(400, "prompt is too long: 210000 tokens > 200000 maximum"),
+            "context_length_exceeded"
+        );
+        assert_eq!(
+            failed(400, "This model's maximum context length is 128000 tokens."),
+            "context_length_exceeded"
+        );
+        assert_eq!(failed(400, "tools[0] is invalid"), "invalid_request_error");
+        assert_eq!(failed(500, "prompt is too long"), "server_error");
     }
 
     #[test]

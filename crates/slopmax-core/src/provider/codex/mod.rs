@@ -135,7 +135,7 @@ impl Provider for Codex {
                 model: None,
             },
             StatusCode::FORBIDDEN if wire::refuses_session(body) => Verdict::Final,
-            _ => Verdict::of_status(status),
+            _ => Verdict::of_status(status, body),
         }
     }
 

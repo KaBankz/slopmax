@@ -44,7 +44,7 @@ use crate::time::{SignedDuration, Timestamp};
 use crate::wire::ir::{self, Answer, Event, Part};
 use crate::wire::rawjson::{self, Seg};
 use crate::wire::sse::{Shape, Tap};
-use crate::wire::{Dialect, messages, responses, translate};
+use crate::wire::{self, Dialect, messages, responses, translate};
 
 /// Largest request body accepted (images make Messages bodies big).
 const MAX_BODY: usize = 256 * 1024 * 1024;
@@ -427,10 +427,20 @@ impl Failure {
 
 /// An upstream error in the client's format, keeping its status and
 /// message. Claude Code retries an overloaded API, so server errors reach
-/// it as that.
+/// it as that. A conversation too long for the model reaches Codex with
+/// OpenAI's code for it, which is what makes Codex compact its history:
+/// other providers word it in a sentence.
 fn retold(client: Dialect, status: StatusCode, body: &[u8]) -> Response {
     let message = error_text(body, &MESSAGE_PATHS)
         .unwrap_or_else(|| String::from_utf8_lossy(&body[..body.len().min(500)]).into_owned());
+    let too_long = error_text(body, &CODE_PATHS).as_deref() == Some(wire::CONTEXT_EXCEEDED)
+        || (matches!(status.as_u16(), 400 | 422) && wire::overflows_context(&message));
+    if too_long && client != Dialect::Messages {
+        return json_reply(
+            StatusCode::BAD_REQUEST,
+            &responses::context_exceeded(&message),
+        );
+    }
     let status = match client {
         Dialect::Messages if status.is_server_error() => {
             StatusCode::from_u16(529).expect("529 is a valid status")
@@ -448,6 +458,9 @@ const MESSAGE_PATHS: [&str; 5] = [
     "/detail",
     "/message",
 ];
+
+/// Where an error body keeps its code.
+const CODE_PATHS: [&str; 2] = ["/error/code", "/response/error/code"];
 
 /// The first string at one of `paths` in an error body: a JSON error, or
 /// the failure event a stream opened with.
@@ -1618,6 +1631,48 @@ mod tests {
         ))
         .await;
         assert_eq!(message(&reply).len(), 500);
+    }
+
+    #[tokio::test]
+    async fn codex_hears_a_conversation_too_long_as_its_context_full() {
+        let bodies: [(StatusCode, &[u8]); 4] = [
+            (
+                StatusCode::BAD_REQUEST,
+                br#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+            ),
+            (
+                StatusCode::BAD_REQUEST,
+                br#"{"error":{"message":"This model's maximum context length is 131072 tokens. However, you requested 140000 tokens.","type":"invalid_request_error","code":"context_length_exceeded"}}"#,
+            ),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                br#"{"error":{"message":"Input exceeds the context window of this model"}}"#,
+            ),
+            (
+                StatusCode::OK,
+                b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too much\"}}}\n\n",
+            ),
+        ];
+        for (status, body) in bodies {
+            for client in [Dialect::Responses, Dialect::Chat] {
+                let (code, reply) = read(retold(client, status, body)).await;
+                assert_eq!(code, 400, "{client:?} {status}");
+                assert_eq!(reply["error"]["code"], "context_length_exceeded");
+                assert!(!message(&reply).is_empty());
+            }
+            // Claude Code reads Claude's own words.
+            let (_, reply) = read(retold(Dialect::Messages, status, body)).await;
+            assert!(reply["error"].get("code").is_none());
+        }
+        // Other refusals keep their kind, and a server error isn't the
+        // request's length.
+        let other = br#"{"error":{"message":"tools[0].name is invalid"}}"#;
+        let (_, reply) = read(retold(Dialect::Responses, StatusCode::BAD_REQUEST, other)).await;
+        assert!(reply["error"].get("code").is_none());
+        let busy = br#"{"error":{"message":"prompt is too long for the queue"}}"#;
+        let (code, reply) = read(retold(Dialect::Responses, StatusCode::BAD_GATEWAY, busy)).await;
+        assert_eq!(code, 502);
+        assert!(reply["error"].get("code").is_none());
     }
 
     #[tokio::test]

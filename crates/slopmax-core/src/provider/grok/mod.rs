@@ -129,7 +129,7 @@ impl Provider for Grok {
             StatusCode::BAD_REQUEST if responses::rejects_account_state(body) => {
                 Verdict::StaleState
             }
-            _ => Verdict::of_status(status),
+            _ => Verdict::of_status(status, body),
         }
     }
 }
@@ -374,6 +374,15 @@ mod tests {
                 400,
                 &none,
                 r#"{"error":{"code":"invalid_encrypted_content"}}"#
+            ),
+            Verdict::StaleState
+        );
+        // Reasoning another account sealed, as xAI refuses it.
+        assert_eq!(
+            verdict(
+                400,
+                &none,
+                r#"{"code":"invalid-argument","error":"Could not decrypt the provided encrypted_content: invalid ciphertext"}"#
             ),
             Verdict::StaleState
         );

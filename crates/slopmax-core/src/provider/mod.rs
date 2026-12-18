@@ -270,13 +270,22 @@ pub enum Verdict {
 
 impl Verdict {
     /// The answer for statuses every provider treats the same way.
-    pub fn of_status(status: StatusCode) -> Self {
+    pub fn of_status(status: StatusCode, body: &[u8]) -> Self {
         match status {
             StatusCode::UNAUTHORIZED => Self::Unauthorized,
+            StatusCode::FORBIDDEN if refuses_client(body) => Self::Final,
             StatusCode::FORBIDDEN => Self::Forbidden,
             _ => Self::Final,
         }
     }
+}
+
+/// Whether a 403 is Cloudflare turning away the request's client, by its
+/// user agent or other headers, before it reached the provider: the bare
+/// text `error code: 1010`. Every account sends the agent's headers, so
+/// every one would get the same answer, and none of them is at fault.
+fn refuses_client(body: &[u8]) -> bool {
+    std::str::from_utf8(body).is_ok_and(|text| text.trim().eq_ignore_ascii_case("error code: 1010"))
 }
 
 impl From<Refusal> for Verdict {
@@ -515,7 +524,28 @@ mod tests {
             Verdict::from(Refusal::Throttled { until: at }),
             Verdict::Throttled { until: at }
         );
-        assert_eq!(Verdict::of_status(StatusCode::NOT_FOUND), Verdict::Final);
+        assert_eq!(
+            Verdict::of_status(StatusCode::NOT_FOUND, b""),
+            Verdict::Final
+        );
+    }
+
+    #[test]
+    fn a_cloudflare_client_block_is_the_requests_not_the_accounts() {
+        let forbidden = |body: &str| Verdict::of_status(StatusCode::FORBIDDEN, body.as_bytes());
+        assert_eq!(forbidden("error code: 1010"), Verdict::Final);
+        assert_eq!(forbidden("Error Code: 1010\n"), Verdict::Final);
+        assert_eq!(forbidden("error code: 10100"), Verdict::Forbidden);
+        assert_eq!(forbidden("error code: 1020"), Verdict::Forbidden);
+        assert_eq!(
+            forbidden(r#"{"error":{"message":"error code: 1010"}}"#),
+            Verdict::Forbidden
+        );
+        assert_eq!(forbidden(""), Verdict::Forbidden);
+        assert_eq!(
+            Verdict::of_status(StatusCode::UNAUTHORIZED, b"error code: 1010"),
+            Verdict::Unauthorized
+        );
     }
 
     #[tokio::test]
