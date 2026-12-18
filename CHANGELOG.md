@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.12] - 2026-12-18
+
 ### Fixed
 
 - Grok Build no longer loses its session after slopmax moves it to another SuperGrok account. Grok Build sends its earlier reasoning back with every turn, sealed so that only xAI can read it; when xAI refused to read what the first account wrote ("Could not decrypt the provided encrypted_content"), slopmax passed that on to Grok Build, which ended the run with "This session's conversation history is incompatible with the current model" and failed every turn after. slopmax now sends the turn again without the reasoning the account can't read, as it already did for ChatGPT.
@@ -843,7 +845,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.11...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.12...HEAD
+[0.27.12]: https://github.com/KaBankz/slopmax/compare/v0.27.11...v0.27.12
 [0.27.11]: https://github.com/KaBankz/slopmax/compare/v0.27.10...v0.27.11
 [0.27.10]: https://github.com/KaBankz/slopmax/compare/v0.27.9...v0.27.10
 [0.27.9]: https://github.com/KaBankz/slopmax/compare/v0.27.8...v0.27.9
