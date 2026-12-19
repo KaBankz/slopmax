@@ -225,6 +225,19 @@ async fn mock(log: Log, request: Request) -> Response {
         (Method::GET, "/v1/settings", "Bearer grok-ok" | "Bearer grok-spent") => {
             reply(200, json, r#"{"subscription_tier_display":"SuperGrok"}"#)
         }
+        // A relay in front of OpenAI's Responses API: it can't read
+        // reasoning another key sealed, and tags OpenAI's refusal as its own.
+        (Method::POST, "/relay/v1/responses", _) => {
+            if String::from_utf8_lossy(&body).contains("encrypted_content") {
+                reply(
+                    400,
+                    json,
+                    r#"{"error":{"type":"invalid_request_error","code":null,"message":"The encrypted content gAAA...Hw2I could not be verified. Reason: Encrypted content could not be decrypted or parsed. [hub-]"}}"#,
+                )
+            } else {
+                reply(200, sse, CODEX_STREAM)
+            }
+        }
         (Method::POST, "/local/v1/chat/completions", _) => reply(
             200,
             json,
@@ -1072,6 +1085,32 @@ async fn a_compressed_body_slopmax_edits_goes_on_plain() {
     let resent: Value = serde_json::from_slice(&tried[1].body).unwrap();
     assert_eq!(resent["model"], "grok-4.7");
     assert!(resent["input"][0].get("encrypted_content").is_none());
+}
+
+#[tokio::test]
+async fn reasoning_a_responses_endpoint_cannot_read_is_left_out() {
+    let h = harness(
+        |upstream| {
+            let mut relay = endpoint(&format!("{upstream}/relay/v1"), 1000);
+            let endpoint = relay.endpoint.as_mut().unwrap();
+            endpoint.dialect = Dialect::Responses;
+            endpoint.models = vec!["relay-model".into()];
+            vec![relay]
+        },
+        false,
+    )
+    .await;
+    let sealed = r#"{"model":"relay-model","input":[{"type":"reasoning","encrypted_content":"from-another-key","summary":[]},{"type":"message","role":"user","content":"hi"}],"stream":true}"#;
+    let (status, body) = post(&h, "/v1/responses", sealed).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("response.completed"), "{body}");
+    let tried = h.seen("/relay/v1/responses");
+    assert_eq!(tried.len(), 2, "refused once, then sent without the state");
+    let resent: Value = serde_json::from_slice(&tried[1].body).unwrap();
+    assert!(resent["input"][0].get("encrypted_content").is_none());
+    assert_eq!(resent["input"][1]["content"], "hi");
+    // The request's fault, not the key's.
+    assert!(h.app.pool.state(&h.ids[0]).last_error.is_none());
 }
 
 #[tokio::test]

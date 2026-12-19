@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- A Codex session that moves to an OpenAI API key or a Responses-speaking compatible endpoint no longer fails on its next turn. Codex sends its earlier reasoning back with every turn, sealed so that only whoever ran it can read it; another key, or the ChatGPT account the session came from, can't, and the API refuses the turn ("The encrypted content … could not be verified"). slopmax passed that refusal on to Codex, which stopped there. It now leaves that reasoning out when the session moves, and sends a turn the endpoint refused for it again without it, as it already did between ChatGPT accounts. A relay that adds its own tag to the refusal is understood too.
+
 ## [0.27.12] - 2026-12-18
 
 ### Fixed

@@ -168,21 +168,28 @@ impl Provider for KeyProvider {
         _model: Option<&str>,
         now: Timestamp,
     ) -> Verdict {
-        if self.id == ProviderId::Anthropic
-            && status == StatusCode::BAD_REQUEST
-            && messages::rejects_advisor(body)
-        {
+        let foreign = match self.id {
+            ProviderId::Anthropic => messages::rejects_advisor(body),
+            ProviderId::OpenAI => codex::wire::rejects_account_state(body),
+            _ => false,
+        };
+        if status == StatusCode::BAD_REQUEST && foreign {
             return Verdict::StaleState;
         }
         metered_verdict(status, headers, body, now)
     }
 
     /// Anthropic seals advisor results to the key that asked, as it does
-    /// for Claude accounts.
+    /// for Claude accounts. OpenAI seals reasoning to the organization that
+    /// ran it, so what Codex brings from a ChatGPT account or another
+    /// organization's key can't be read; xAI's key speaks Chat, which
+    /// carries none.
     fn rebind(&self, body: &[u8]) -> Option<Vec<u8>> {
-        (self.id == ProviderId::Anthropic)
-            .then(|| messages::strip_advisor(body, |_| false))
-            .flatten()
+        match self.id {
+            ProviderId::Anthropic => messages::strip_advisor(body, |_| false),
+            ProviderId::OpenAI => codex::wire::strip_account_state(body),
+            _ => None,
+        }
     }
 }
 
@@ -387,6 +394,16 @@ mod tests {
         );
         assert_eq!(
             XAI.verdict(StatusCode::BAD_REQUEST, &none, sealed, None, now),
+            Verdict::Final
+        );
+        // A relay may append its own tag to OpenAI's wording.
+        let foreign = br#"{"error":{"type":"invalid_request_error","message":"The encrypted content gAAA...Hw2I could not be verified. Reason: Encrypted content could not be decrypted or parsed. [hub-]"}}"#;
+        assert_eq!(
+            OPENAI.verdict(StatusCode::BAD_REQUEST, &none, foreign, None, now),
+            Verdict::StaleState
+        );
+        assert_eq!(
+            ANTHROPIC.verdict(StatusCode::BAD_REQUEST, &none, foreign, None, now),
             Verdict::Final
         );
         let mut headers = HeaderMap::new();
@@ -629,6 +646,10 @@ mod tests {
         assert!(XAI.serves(&account, "grok-4"));
         assert!(!XAI.serves(&account, "gpt-6"));
         assert_eq!(XAI.rebind(b"{}"), None);
+        let sealed = br#"{"input":[{"type":"reasoning","summary":[],"encrypted_content":"gAAA"}]}"#;
+        assert_eq!(XAI.rebind(sealed), None);
+        let rebound: Value = serde_json::from_slice(&OPENAI.rebind(sealed).unwrap()).unwrap();
+        assert!(rebound["input"][0].get("encrypted_content").is_none());
         let mut body = json!({ "max_tokens": 5 });
         XAI.shape(Dialect::Chat, &mut body);
         assert_eq!(body, json!({ "max_tokens": 5 }));

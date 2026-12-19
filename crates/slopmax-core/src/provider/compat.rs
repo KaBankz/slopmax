@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use http::{HeaderMap, StatusCode};
 
 use super::keys::{self, KeyHeader};
-use super::{Billing, BoxFuture, Credential, Provider, ProviderId, Spec, Verdict};
+use super::{Billing, BoxFuture, Credential, Provider, ProviderId, Spec, Verdict, codex};
 use crate::account::{Account, Endpoint, Tokens};
 use crate::auth::{LoginOptions, Prompt};
 use crate::net::Client;
@@ -148,7 +148,20 @@ impl Provider for Compat {
         _model: Option<&str>,
         now: Timestamp,
     ) -> Verdict {
+        // A Responses endpoint seals reasoning to whoever ran it, as OpenAI
+        // does; another key, or another account Codex came from, can't
+        // read it.
+        if status == StatusCode::BAD_REQUEST && codex::wire::rejects_account_state(body) {
+            return Verdict::StaleState;
+        }
         keys::metered_verdict(status, headers, body, now)
+    }
+
+    /// Leaves out the sealed reasoning a Responses request carries. Chat
+    /// and Messages requests carry none of it, so they come back as they
+    /// were.
+    fn rebind(&self, body: &[u8]) -> Option<Vec<u8>> {
+        codex::wire::strip_account_state(body)
     }
 }
 
@@ -471,5 +484,27 @@ mod tests {
             ),
             Verdict::Throttled { until: None }
         );
+    }
+
+    #[test]
+    fn foreign_reasoning_is_left_out() {
+        let refused = br#"{"error":{"message":"The encrypted content gAAA...Hw2I could not be verified. Reason: Encrypted content could not be decrypted or parsed. [hub-]","type":"invalid_request_error"}}"#;
+        let verdict = |body: &[u8]| {
+            Compat.verdict(
+                StatusCode::BAD_REQUEST,
+                &HeaderMap::new(),
+                body,
+                None,
+                Timestamp::now(),
+            )
+        };
+        assert_eq!(verdict(refused), Verdict::StaleState);
+        assert_eq!(verdict(b"max_tokens too large"), Verdict::Final);
+        let sealed = br#"{"previous_response_id":"resp_1","input":[{"type":"reasoning","summary":[],"encrypted_content":"gAAA"}]}"#;
+        let rebound: serde_json::Value =
+            serde_json::from_slice(&Compat.rebind(sealed).unwrap()).unwrap();
+        assert!(rebound.get("previous_response_id").is_none());
+        assert!(rebound["input"][0].get("encrypted_content").is_none());
+        assert_eq!(Compat.rebind(br#"{"messages":[]}"#), None);
     }
 }
