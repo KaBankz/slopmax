@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- On a Windows laptop with Modern Standby used over Remote Desktop, accounts no longer sign out about 8 hours after you sign them in. Nobody sits at such a laptop's own screen, so Windows reports its display off for as long as you work over Remote Desktop; slopmax read that as the laptop standing by and held back every token refresh, unless an agent had been served in the last few minutes, until the tokens expired and each request on them failed. A refresh now goes ahead while someone is signed in to an active Remote Desktop session, after the usual wait for the network when the laptop has just woken. A laptop asleep still waits.
+
 ## [0.27.13] - 2026-12-19
 
 ### Fixed

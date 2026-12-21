@@ -13,6 +13,11 @@
 //! lately, shows it awake and reaching that provider, so its refreshes go
 //! ahead; held, they would wait until the tokens expired, and the agent's
 //! requests would fail.
+//!
+//! The display Windows reports is the console's. A machine used over Remote
+//! Desktop keeps it off with someone at work, and one used only that way
+//! keeps it off for good, so an active remote session counts as someone
+//! there, as the console display coming on does.
 
 use std::time::{Duration, Instant};
 
@@ -168,17 +173,21 @@ impl Power {
     }
 
     /// Why a refresh of `provider`'s token should wait at `now`, or `None`
-    /// when it may go ahead.
-    fn held(&mut self, provider: ProviderId, now: Instant) -> Option<String> {
+    /// when it may go ahead. `remote` says someone is signed in to an
+    /// active Remote Desktop session.
+    fn held(&mut self, provider: ProviderId, now: Instant, remote: bool) -> Option<String> {
         // On Modern Standby, a machine serving the provider is awake enough.
         let serving = self.modern_standby && self.serving(provider, now);
         if self.suspended && !serving {
             return Some("token refresh deferred: Windows is going to sleep".into());
         }
-        if self.unattended && !serving {
+        // Someone at the machine over Remote Desktop leaves its console
+        // display off, but it is no more standing by than with them at it.
+        let attended = serving || remote;
+        if self.unattended && !attended {
             return Some("token refresh deferred: Windows woke by itself for maintenance".into());
         }
-        if self.modern_standby && self.display == Some(false) && !serving {
+        if self.modern_standby && self.display == Some(false) && !attended {
             return Some("token refresh deferred: Windows is in Modern Standby".into());
         }
         let since = now.saturating_duration_since(self.resumed?);
@@ -191,6 +200,13 @@ impl Power {
         self.resumed = None;
         None
     }
+}
+
+/// Whether a session's window station name is a remote one's: Remote
+/// Desktop's `RDP-Tcp#0`, or Citrix's `ICA-…`. The console's is `Console`.
+fn remote_station(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    name.starts_with("rdp-") || name.starts_with("ica-")
 }
 
 #[cfg(windows)]
@@ -208,13 +224,17 @@ mod windows {
         PowerRegisterSuspendResumeNotification, PowerSettingRegisterNotification,
         SYSTEM_POWER_CAPABILITIES,
     };
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW, WTSActive, WTSClientProtocolType,
+        WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW,
+    };
     use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
         PBT_POWERSETTINGCHANGE,
     };
 
-    use super::{Event, Power};
+    use super::{Event, Power, remote_station};
     use crate::provider::ProviderId;
 
     static POWER: Mutex<Power> = Mutex::new(Power::new());
@@ -224,7 +244,81 @@ mod windows {
     /// whose reports can't be had never holds a refresh back.
     pub fn deferral(provider: ProviderId) -> Option<String> {
         LISTEN.call_once(listen);
-        power().held(provider, Instant::now())
+        let why = power().held(provider, Instant::now(), false)?;
+        // Windows is asked about sessions only for a refresh that would
+        // wait, and outside the lock its sleep reports take.
+        if !remote_session() {
+            return Some(why);
+        }
+        power().held(provider, Instant::now(), true)
+    }
+
+    /// Whether someone is signed in to an active Remote Desktop session.
+    /// Sessions that can't be listed count as none.
+    #[allow(unsafe_code)]
+    pub(super) fn remote_session() -> bool {
+        let mut sessions: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+        let mut count = 0u32;
+        // SAFETY: both out-pointers are live; on success Windows points
+        // `sessions` at `count` entries, freed below.
+        let listed = unsafe {
+            WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut sessions, &mut count)
+        };
+        if listed == 0 || sessions.is_null() {
+            return false;
+        }
+        // SAFETY: Windows wrote `count` entries at `sessions`.
+        let list = unsafe { std::slice::from_raw_parts(sessions, count as usize) };
+        // Session 0 holds the services, nobody's desktop.
+        let remote = list
+            .iter()
+            .any(|s| s.State == WTSActive && s.SessionId != 0 && remote_protocol(s));
+        // SAFETY: the list came from WTSEnumerateSessionsW and is freed once.
+        unsafe { WTSFreeMemory(sessions.cast()) };
+        remote
+    }
+
+    /// Whether `session` came in over a remote protocol: its client's
+    /// protocol is 0 on the console. A session whose protocol can't be read
+    /// goes by its window station's name.
+    #[allow(unsafe_code)]
+    fn remote_protocol(session: &WTS_SESSION_INFOW) -> bool {
+        let mut buffer: windows_sys::core::PWSTR = std::ptr::null_mut();
+        let mut bytes = 0u32;
+        // SAFETY: both out-pointers are live; on success Windows points
+        // `buffer` at `bytes` bytes, freed below.
+        let asked = unsafe {
+            WTSQuerySessionInformationW(
+                WTS_CURRENT_SERVER_HANDLE,
+                session.SessionId,
+                WTSClientProtocolType,
+                &mut buffer,
+                &mut bytes,
+            )
+        };
+        if asked != 0 && !buffer.is_null() {
+            // SAFETY: the protocol is a USHORT, read only when Windows
+            // returned that many bytes; the buffer is freed once.
+            let protocol = unsafe {
+                let protocol = (bytes >= 2).then(|| buffer.cast::<u16>().read_unaligned());
+                WTSFreeMemory(buffer.cast());
+                protocol
+            };
+            if let Some(protocol) = protocol {
+                return protocol != 0;
+            }
+        }
+        let name = session.pWinStationName;
+        if name.is_null() {
+            return false;
+        }
+        // SAFETY: the name is a NUL-terminated wide string in the list,
+        // which outlives this call.
+        let name = unsafe {
+            let len = (0..).take_while(|&i| *name.add(i) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(name, len))
+        };
+        remote_station(&name)
     }
 
     /// Notes that `provider` answered a request sent at `sent`.
@@ -338,30 +432,30 @@ mod tests {
             ..Power::new()
         };
         power.on(Event::Display(true), start);
-        assert_eq!(power.held(P, start), None);
+        assert_eq!(power.held(P, start, false), None);
         // The lid closes: the display goes off, and the laptop is asleep.
         power.on(Event::Display(false), at(start, 1));
         assert_eq!(
-            power.held(P, at(start, 1)).as_deref(),
+            power.held(P, at(start, 1), false).as_deref(),
             Some("token refresh deferred: Windows is in Modern Standby")
         );
         power.on(Event::Suspend, at(start, 2));
         // Hours later it wakes for maintenance, display still off.
         power.on(Event::ResumeAutomatic, at(start, 9000));
         assert_eq!(
-            power.held(P, at(start, 9100)).as_deref(),
+            power.held(P, at(start, 9100), false).as_deref(),
             Some("token refresh deferred: Windows woke by itself for maintenance")
         );
         // The lid opens: the display comes on and the network settles.
         power.on(Event::Display(true), at(start, 20_000));
         assert_eq!(
-            power.held(P, at(start, 20_005)).as_deref(),
+            power.held(P, at(start, 20_005), false).as_deref(),
             Some(
                 "token refresh deferred: the network is settling after Windows resumed (10s left)"
             )
         );
-        assert_eq!(power.held(P, at(start, 20_015)), None);
-        assert_eq!(power.held(P, at(start, 20_016)), None);
+        assert_eq!(power.held(P, at(start, 20_015), false), None);
+        assert_eq!(power.held(P, at(start, 20_016), false), None);
     }
 
     #[test]
@@ -369,12 +463,23 @@ mod tests {
         let start = Instant::now();
         let mut power = Power::new();
         power.on(Event::Display(false), start);
-        assert_eq!(power.held(P, start), None, "a screen off is not sleep");
+        assert_eq!(
+            power.held(P, start, false),
+            None,
+            "a screen off is not sleep"
+        );
         power.on(Event::Suspend, at(start, 1));
-        assert!(power.held(P, at(start, 1)).is_some(), "going to sleep");
+        assert!(
+            power.held(P, at(start, 1), false).is_some(),
+            "going to sleep"
+        );
         power.on(Event::ResumeAutomatic, at(start, 3600));
-        assert!(power.held(P, at(start, 3610)).is_some(), "settling");
-        assert_eq!(power.held(P, at(start, 3615)), None, "nobody needs to come");
+        assert!(power.held(P, at(start, 3610), false).is_some(), "settling");
+        assert_eq!(
+            power.held(P, at(start, 3615), false),
+            None,
+            "nobody needs to come"
+        );
     }
 
     #[test]
@@ -386,10 +491,10 @@ mod tests {
         };
         power.on(Event::Suspend, start);
         power.on(Event::ResumeAutomatic, at(start, 60));
-        assert!(power.held(P, at(start, 600)).is_some());
+        assert!(power.held(P, at(start, 600), false).is_some());
         power.on(Event::ResumeByUser, at(start, 700));
-        assert!(power.held(P, at(start, 701)).is_some(), "settling");
-        assert_eq!(power.held(P, at(start, 715)), None);
+        assert!(power.held(P, at(start, 701), false).is_some(), "settling");
+        assert_eq!(power.held(P, at(start, 715), false), None);
     }
 
     #[test]
@@ -398,7 +503,7 @@ mod tests {
         let mut power = Power::new();
         power.on(Event::Display(false), start);
         power.on(Event::Display(true), at(start, 60));
-        assert_eq!(power.held(P, at(start, 61)), None);
+        assert_eq!(power.held(P, at(start, 61), false), None);
     }
 
     #[test]
@@ -416,31 +521,38 @@ mod tests {
         // one sent while the network may still be settling.
         power.answered(P, at(start, 90), at(start, 130));
         power.answered(P, at(start, 110), at(start, 130));
-        assert!(power.held(P, at(start, 130)).is_some());
+        assert!(power.held(P, at(start, 130), false).is_some());
         // Claude answers a request sent after that: its refresh goes ahead,
         // ChatGPT's, which has answered nothing, still waits.
         power.answered(P, at(start, 200), at(start, 230));
-        assert_eq!(power.held(P, at(start, 240)), None);
-        assert!(power.held(ProviderId::Codex, at(start, 240)).is_some());
+        assert_eq!(power.held(P, at(start, 240), false), None);
+        assert!(
+            power
+                .held(ProviderId::Codex, at(start, 240), false)
+                .is_some()
+        );
         // Five minutes without an answer, and it waits again.
-        assert_eq!(power.held(P, at(start, 530)), None);
-        assert!(power.held(P, at(start, 531)).is_some());
+        assert_eq!(power.held(P, at(start, 530), false), None);
+        assert!(power.held(P, at(start, 531), false).is_some());
         // Gone to sleep: what it served before no longer counts, but what
         // it serves after it settles does.
         power.answered(P, at(start, 600), at(start, 610));
         power.on(Event::Suspend, at(start, 620));
-        assert!(power.held(P, at(start, 621)).is_some());
+        assert!(power.held(P, at(start, 621), false).is_some());
         power.answered(P, at(start, 640), at(start, 650));
-        assert_eq!(power.held(P, at(start, 651)), None);
+        assert_eq!(power.held(P, at(start, 651), false), None);
         // A maintenance wake starts over too.
         power.on(Event::ResumeAutomatic, at(start, 9000));
-        assert!(power.held(P, at(start, 9001)).is_some());
+        assert!(power.held(P, at(start, 9001), false).is_some());
         // Someone comes back: the usual settle, and nothing kept from
         // standing by.
         power.on(Event::Display(true), at(start, 20_000));
         power.answered(P, at(start, 20_001), at(start, 20_002));
-        assert!(power.held(P, at(start, 20_005)).is_some(), "settling");
-        assert_eq!(power.held(P, at(start, 20_015)), None);
+        assert!(
+            power.held(P, at(start, 20_005), false).is_some(),
+            "settling"
+        );
+        assert_eq!(power.held(P, at(start, 20_015), false), None);
         assert!(power.answers.is_empty());
     }
 
@@ -450,12 +562,52 @@ mod tests {
         let mut power = Power::new();
         power.on(Event::Suspend, start);
         power.answered(P, at(start, 60), at(start, 61));
-        assert!(power.held(P, at(start, 62)).is_some());
+        assert!(power.held(P, at(start, 62), false).is_some());
+    }
+
+    #[test]
+    fn someone_on_remote_desktop_is_at_the_machine() {
+        let start = Instant::now();
+        // A laptop used only over Remote Desktop: its console display is
+        // off from the start, and never comes on.
+        let mut power = Power {
+            modern_standby: true,
+            ..Power::new()
+        };
+        power.on(Event::Display(false), start);
+        assert_eq!(
+            power.held(P, at(start, 60), false).as_deref(),
+            Some("token refresh deferred: Windows is in Modern Standby")
+        );
+        assert_eq!(power.held(P, at(start, 60), true), None);
+        // Asleep, a remote session is no proof: its connection is gone.
+        power.on(Event::Suspend, at(start, 100));
+        assert!(power.held(P, at(start, 101), true).is_some());
+        // Woken by itself, with someone signed back in over Remote
+        // Desktop: the usual settle, then the refresh goes ahead.
+        power.on(Event::ResumeAutomatic, at(start, 9000));
+        assert_eq!(
+            power.held(P, at(start, 9005), false).as_deref(),
+            Some("token refresh deferred: Windows woke by itself for maintenance")
+        );
+        assert!(power.held(P, at(start, 9005), true).is_some(), "settling");
+        assert_eq!(power.held(P, at(start, 9015), true), None);
+        assert!(power.held(P, at(start, 9016), false).is_some());
+    }
+
+    #[test]
+    fn remote_desktop_stations_read_as_remote() {
+        assert!(remote_station("RDP-Tcp#0"));
+        assert!(remote_station("rdp-sxs123"));
+        assert!(remote_station("ICA-TCP#2"));
+        assert!(!remote_station("Console"));
+        assert!(!remote_station("Services"));
+        assert!(!remote_station(""));
     }
 
     #[test]
     fn nothing_reported_holds_nothing_back() {
-        assert_eq!(Power::new().held(P, Instant::now()), None);
+        assert_eq!(Power::new().held(P, Instant::now(), false), None);
     }
 
     /// The test machine is awake, and Windows tells a listener the
@@ -470,5 +622,14 @@ mod tests {
         }
         assert!(windows::reported().is_some(), "no display report");
         assert_eq!(deferral(P), None);
+    }
+
+    /// Windows lists the sessions; the runner's own may or may not be a
+    /// remote one.
+    #[cfg(windows)]
+    #[test]
+    fn this_windows_machine_lists_its_sessions() {
+        let remote = windows::remote_session();
+        eprintln!("an active remote session: {remote}");
     }
 }
