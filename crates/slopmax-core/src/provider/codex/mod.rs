@@ -190,10 +190,16 @@ async fn usage(http: &Client, account: &Account) -> Result<Reading, UsageError> 
         .map_err(|e| UsageError::Other(e.into()))?;
     let body = super::usage_body(response).await?;
     let (limits, plan) = limits::from_usage(&body, Timestamp::now());
+    // `rate_limit` lists every window the plan has, so a window it leaves
+    // out is gone: one the plan dropped, or an empty slot read as a window
+    // by an older version.
+    let complete = body
+        .get("rate_limit")
+        .is_some_and(serde_json::Value::is_object);
     Ok(Reading {
         limits,
         plan,
-        complete: false,
+        complete,
     })
 }
 
@@ -403,6 +409,8 @@ mod tests {
         assert_eq!(reading.limits.windows[0].span, "5h");
         assert_eq!(reading.limits.windows[0].used, 20.0);
         assert_eq!(reading.limits.reset_credits, Some(2));
+        // It lists every window, so windows it leaves out are dropped.
+        assert!(reading.complete);
         let sent = &mock.seen_at("/wham/usage")[0];
         assert_eq!(sent.header("chatgpt-account-id"), Some("ws-1"));
 

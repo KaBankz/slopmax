@@ -49,11 +49,22 @@ pub fn from_headers(headers: &HeaderMap, now: Timestamp) -> Option<Limits> {
             let used = header_f64(headers, &slot.used_percent)?;
             let minutes = header_f64(headers, &slot.window_minutes);
             let reset = header_time(headers, &slot.reset_at);
-            let span = minutes.map_or("7d", |m| span_for((m * 60.0) as i64));
-            Some(Window::new(span, used, reset))
+            window(used, minutes.map(|m| (m * 60.0) as i64), reset)
         })
         .collect();
     Limits::observed(windows, now)
+}
+
+/// A window slot's reading, or `None` when the slot is empty. ChatGPT fills
+/// a slot the plan doesn't have with zeros (Pro, which has no 5-hour
+/// window, sends its second slot as 0% of 0 minutes with no reset), so,
+/// like Codex, a slot counts only with some use, a length or a reset.
+fn window(used: f64, seconds: Option<i64>, reset: Option<Timestamp>) -> Option<Window> {
+    let seconds = seconds.filter(|s| *s > 0);
+    if used == 0.0 && seconds.is_none() && reset.is_none() {
+        return None;
+    }
+    Some(Window::new(seconds.map_or("7d", span_for), used, reset))
 }
 
 /// Removes the serving account's standing from `x-codex-{primary,secondary}-*`,
@@ -122,8 +133,7 @@ pub fn from_event(event: &Value, now: Timestamp) -> Option<Limits> {
             let used = w.get("used_percent")?.as_f64()?;
             let minutes = w.get("window_minutes").and_then(Value::as_f64);
             let reset = w.get("reset_at").and_then(parse_time);
-            let span = minutes.map_or("7d", |m| span_for((m * 60.0) as i64));
-            Some(Window::new(span, used, reset))
+            window(used, minutes.map(|m| (m * 60.0) as i64), reset)
         })
         .collect();
     Limits::observed(windows, now)
@@ -139,10 +149,10 @@ pub fn from_usage(body: &Value, now: Timestamp) -> (Limits, Option<String>) {
             let used = w.get("used_percent")?.as_f64()?;
             let seconds = w.get("limit_window_seconds").and_then(Value::as_i64);
             let reset = w.get("reset_at").and_then(parse_time).or_else(|| {
-                let after = w.get("reset_after_seconds")?.as_i64()?;
+                let after = w.get("reset_after_seconds")?.as_i64().filter(|s| *s > 0)?;
                 Some(now + SignedDuration::from_secs(after))
             });
-            Some(Window::new(seconds.map_or("7d", span_for), used, reset))
+            window(used, seconds, reset)
         })
         .collect();
     let reset_credits = body
@@ -302,6 +312,49 @@ mod tests {
         assert_eq!(limits.windows[0].span, "7d");
         assert_eq!(limits.windows[1].span, "5h");
         assert!(limits.is_exhausted(ts(1000)));
+    }
+
+    #[test]
+    fn an_empty_slot_is_no_window() {
+        // What ChatGPT sends a Pro account, which has no 5-hour window.
+        let pro = headers(&[
+            ("x-codex-primary-used-percent", "12"),
+            ("x-codex-primary-window-minutes", "10080"),
+            ("x-codex-primary-reset-at", "1798325733"),
+            ("x-codex-primary-reset-after-seconds", "435357"),
+            ("x-codex-secondary-used-percent", "0"),
+            ("x-codex-secondary-window-minutes", "0"),
+            ("x-codex-secondary-reset-after-seconds", "0"),
+            ("x-codex-secondary-reset-at", ""),
+        ]);
+        let limits = from_headers(&pro, ts(1000)).unwrap();
+        let spans: Vec<&str> = limits.windows.iter().map(|w| w.span.as_str()).collect();
+        assert_eq!(spans, ["7d"]);
+
+        let event = json!({"type": "codex.rate_limits", "rate_limits": {
+            "primary": {"used_percent": 12, "window_minutes": 10080, "reset_at": 9000},
+            "secondary": {"used_percent": 0, "window_minutes": 0, "reset_at": null}}});
+        assert_eq!(from_event(&event, ts(1000)).unwrap().windows.len(), 1);
+
+        let usage = json!({"rate_limit": {
+            "primary_window": {"used_percent": 12, "limit_window_seconds": 604800, "reset_at": 9000},
+            "secondary_window": {"used_percent": 0, "limit_window_seconds": 0, "reset_after_seconds": 0}}});
+        assert_eq!(from_usage(&usage, ts(1000)).0.windows.len(), 1);
+
+        // An untouched 5-hour window is still a window: it has a length.
+        let plus = headers(&[
+            ("x-codex-primary-used-percent", "0"),
+            ("x-codex-primary-window-minutes", "300"),
+            ("x-codex-secondary-used-percent", "3"),
+            ("x-codex-secondary-window-minutes", "10080"),
+        ]);
+        let spans: Vec<(String, f64)> = from_headers(&plus, ts(1000))
+            .unwrap()
+            .windows
+            .into_iter()
+            .map(|w| (w.span, w.used))
+            .collect();
+        assert_eq!(spans, [("5h".into(), 0.0), ("7d".into(), 3.0)]);
     }
 
     #[test]

@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- A ChatGPT plan without a 5-hour limit (Pro) no longer shows one. For such a plan ChatGPT sends the second window as 0% of a 0-minute window with no reset, which Codex itself reads as no window; slopmax read it as a 5-hour window at 0% that never reset. That window showed in `slopmax status`, the terminal UI and the dashboard, counted as room in the pool's 5 hours beside an account that has them, and reached Codex and T3 Code as a 5-hour limit. It is now left out, and the next usage check drops the one already saved, along with any window ChatGPT stops reporting when a plan loses it.
+
 ## [0.27.14] - 2026-12-21
 
 ### Fixed
