@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.14] - 2026-12-21
+
 ### Fixed
 
 - On a Windows laptop with Modern Standby used over Remote Desktop, accounts no longer sign out about 8 hours after you sign them in. Nobody sits at such a laptop's own screen, so Windows reports its display off for as long as you work over Remote Desktop; slopmax read that as the laptop standing by and held back every token refresh, unless an agent had been served in the last few minutes, until the tokens expired and each request on them failed. A refresh now goes ahead while someone is signed in to an active Remote Desktop session, after the usual wait for the network when the laptop has just woken. A laptop asleep still waits.
@@ -855,7 +857,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.13...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.14...HEAD
+[0.27.14]: https://github.com/KaBankz/slopmax/compare/v0.27.13...v0.27.14
 [0.27.13]: https://github.com/KaBankz/slopmax/compare/v0.27.12...v0.27.13
 [0.27.12]: https://github.com/KaBankz/slopmax/compare/v0.27.11...v0.27.12
 [0.27.11]: https://github.com/KaBankz/slopmax/compare/v0.27.10...v0.27.11
