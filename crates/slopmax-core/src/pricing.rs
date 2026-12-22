@@ -44,7 +44,7 @@ impl From<Custom> for Price {
     }
 }
 
-/// Anthropic first-party API list prices as of 2026-11-14, by model id
+/// Anthropic first-party API list prices as of 2026-12-22, by model id
 /// prefix (dated ids such as `claude-haiku-4-5-20251001` match too). Cache
 /// writes are 1.25× input; cache reads vary by model. Haiku 5.5's are for
 /// prompts up to 100,000 tokens; [`LONG`] has its prices for longer ones.
@@ -56,12 +56,14 @@ const CLAUDE: &[(&str, f64, f64, f64)] = &[
     ("claude-mythos-5-1", 10.0, 50.0, 0.25),
     ("claude-fable-5", 10.0, 50.0, 1.0),
     ("claude-mythos-5", 10.0, 50.0, 1.0),
+    ("claude-opus-5-6", 4.0, 20.0, 0.20),
     ("claude-opus-5-5", 4.0, 20.0, 0.20),
     ("claude-opus-5", 5.0, 25.0, 0.50),
     ("claude-opus-4-8", 5.0, 25.0, 0.50),
     ("claude-opus-4-7", 5.0, 25.0, 0.50),
     ("claude-opus-4-6", 5.0, 25.0, 0.50),
     ("claude-opus-4-5", 5.0, 25.0, 0.50),
+    ("claude-sonnet-5-6", 2.0, 10.0, 0.10),
     ("claude-sonnet-5-5", 2.0, 10.0, 0.10),
     ("claude-sonnet-5", 2.0, 10.0, 0.20),
     ("claude-sonnet-4-6", 3.0, 15.0, 0.30),
@@ -473,7 +475,7 @@ mod tests {
         assert_eq!(list("claude-haiku-4-5-20251001").unwrap().output, 5.0);
         assert_eq!(list("claude-opus-5-5[1m]").unwrap().input, 4.0);
         // An unknown version is not priced as its predecessor.
-        assert!(list("claude-opus-5-6").is_none());
+        assert!(list("claude-opus-5-7").is_none());
         assert!(list("claude-opus-5-5-fast").is_none());
         assert!(list("gpt-6-sol-pro").is_none());
     }
@@ -535,13 +537,16 @@ mod tests {
     }
 
     /// The models each provider listed (xAI's on 2026-11-20, GPT-6.3 Astra
-    /// on 2026-12-12, the others on 2026-11-18), at that day's list prices:
+    /// on 2026-12-12, Claude Opus and Sonnet 5.6 on 2026-12-22, the others
+    /// on 2026-11-18), at that day's list prices:
     /// (model, input, output, cache read).
     #[test]
     fn prices_every_listed_model() {
         let listed = [
             ("claude-fable-5-2", 8.0, 40.0, 0.20),
             ("claude-mythos-5-2", 8.0, 40.0, 0.20),
+            ("claude-opus-5-6", 4.0, 20.0, 0.20),
+            ("claude-sonnet-5-6", 2.0, 10.0, 0.10),
             ("claude-haiku-5-5", 0.10, 0.50, 0.01),
             ("claude-sonnet-5-5", 2.0, 10.0, 0.10),
             ("claude-opus-4-5-20251101", 5.0, 25.0, 0.50),

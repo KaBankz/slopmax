@@ -164,7 +164,7 @@ fn print(report: &summary::Summary, range: &str, by: &str, from_hub: bool) -> bo
     println!("{}", ui::bold(line("total", total)));
     let mut note = format!(
         "Usage for {title}. API cost is what these requests would cost at API list \
-         prices (Anthropic's and OpenAI's as of 2026-11, and any set in config.toml)."
+         prices (Anthropic's and OpenAI's as of 2026-12, and any set in config.toml)."
     );
     if total.unpriced > 0 {
         let n = total.unpriced;

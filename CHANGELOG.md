@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude Opus 5.6 and Claude Sonnet 5.6, which Claude now lists, are priced at Anthropic's rates: $4 per million input tokens, $20 output and $0.20 cached for Opus 5.6, and $2, $10 and $0.10 for Sonnet 5.6. Their requests showed no API value and were left out of `slopmax usage` and the dashboard as models without a price.
+
 ## [0.27.15] - 2026-12-21
 
 ### Fixed
