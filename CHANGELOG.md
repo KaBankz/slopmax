@@ -7,6 +7,7 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 ### Fixed
 
 - Claude Opus 5.6 and Claude Sonnet 5.6, which Claude now lists, are priced at Anthropic's rates: $4 per million input tokens, $20 output and $0.20 cached for Opus 5.6, and $2, $10 and $0.10 for Sonnet 5.6. Their requests showed no API value and were left out of `slopmax usage` and the dashboard as models without a price.
+- Codex on a Chat Completions endpoint no longer fails a turn after another thread or a background task has sent it a message. Codex keeps such a message in the conversation as a tool output that answers no call; slopmax passed it on as a tool reply with no call id, which the endpoint refused ("messages with role 'tool' must be a response to a preceeding message with 'tool_calls'"), and the conversation failed on every turn after. The message now reaches the model as something the user passed on.
 
 ## [0.27.15] - 2026-12-21
 

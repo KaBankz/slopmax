@@ -153,6 +153,20 @@ fn item_into(item: &Value, request: &mut Request) {
                 Some(Value::Array(parts)) => parts.iter().filter_map(content_part).collect(),
                 _ => Vec::new(),
             };
+            // Codex delivers messages from outside the turn, such as another
+            // thread's reply or a background notice, as an output with no
+            // call: it answers nothing, so it reads as what the user passed on.
+            let answers = item
+                .get("call_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.trim().is_empty());
+            if !answers {
+                let blank = |p: &Part| matches!(p, Part::Text(text) if text.trim().is_empty());
+                for part in content.into_iter().filter(|p| !blank(p)) {
+                    push(request, Role::User, part);
+                }
+                return;
+            }
             let result = ToolResult {
                 id: str_of(item, "call_id"),
                 content,
@@ -474,6 +488,47 @@ mod tests {
         assert!(
             matches!(&request.messages[3].parts[0], Part::Call(c) if c.kind == ToolKind::Freeform)
         );
+    }
+
+    #[test]
+    fn an_output_with_no_call_is_passed_on_as_the_users() {
+        let body = json!({
+            "model": "gpt-6-sol",
+            "input": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix it"}]},
+                {"type": "function_call", "call_id": "c1", "name": "shell", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c1", "output": "a.rs"},
+                {"type": "function_call_output", "id": "fco_01a06a8e-65c1-7e22-8b84-c42ca9cf1b6c",
+                 "name": "send_message_to_thread", "namespace": "codex_app",
+                 "output": [{"type": "input_text", "text": "The other thread is done."}]},
+                {"type": "function_call_output", "id": "fco_2", "name": "ci_notification",
+                 "call_id": null, "output": "CI passed."},
+                {"type": "function_call_output", "call_id": " ", "output": ""}
+            ]
+        });
+        let request = decode(&body).unwrap();
+        let roles: Vec<Role> = request.messages.iter().map(|m| m.role).collect();
+        assert_eq!(roles, [Role::User, Role::Assistant, Role::User, Role::User]);
+        assert!(matches!(&request.messages[2].parts[..], [Part::Result(r)] if r.id == "c1"));
+        let passed_on: Vec<&str> = request.messages[3]
+            .parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(text) => text.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(passed_on, ["The other thread is done.", "CI passed."]);
+        // On a Chat endpoint, every tool message answers a call.
+        let chat = crate::chat::request::encode(&request);
+        let tool_ids: Vec<&Value> = chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| &m["tool_call_id"])
+            .collect();
+        assert_eq!(tool_ids, ["c1"]);
     }
 
     #[test]
