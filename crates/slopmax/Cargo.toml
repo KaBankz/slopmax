@@ -1,11 +1,12 @@
 [package]
 name = "slopmax"
-description = "Lightweight multi-account switcher and proxy for Claude Code and Codex"
+description = "Pools Claude, ChatGPT, and Grok subscriptions for Claude Code, Codex, and Grok Build"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 readme = "../../README.md"
 keywords = ["claude", "codex", "proxy", "oauth", "cli"]
 categories = ["command-line-utilities"]

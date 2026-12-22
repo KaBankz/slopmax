@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.91"
 license = "MIT"
 repository = "https://github.com/KaBankz/slopmax"
+homepage = "https://slopmax.sh"
 
 [workspace.dependencies]
 slopmax-api = { path = "crates/slopmax-api" }
