@@ -2,16 +2,16 @@
 
 ## Linux and macOS
 
-The install script fetches the latest release for your machine, checks its SHA-256, and puts `slopmax` in `~/.local/bin`:
+The install script fetches the latest release for your machine, checks its SHA-256, and puts `slopmax` in `~/.local/bin`. [slopmax.sh/install](https://slopmax.sh/install) serves [install.sh](../install.sh) from this repository's `master` branch:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KaBankz/slopmax/master/install.sh | sh
+curl -fsSL https://slopmax.sh/install | sh
 ```
 
 `SLOPMAX_VERSION` picks a release (`SLOPMAX_VERSION=v0.18.2`; the default is the latest), and `SLOPMAX_INSTALL_DIR` picks where the binary goes. Pass them to `sh`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KaBankz/slopmax/master/install.sh | SLOPMAX_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://slopmax.sh/install | SLOPMAX_INSTALL_DIR=/usr/local/bin sh
 ```
 
 Prebuilt binaries cover x86_64 and arm64 on Linux (static, so any distribution) and macOS.
