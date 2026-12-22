@@ -14,13 +14,17 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/KaBankz/slopmax" alt="MIT license"></a>
 </p>
 
+<p align="center">
+  <a href="https://slopmax.sh"><b>slopmax.sh</b></a> · <a href="#install">Install</a> · <a href="#documentation">Docs</a> · <a href="CHANGELOG.md">Changelog</a>
+</p>
+
 slopmax is a tiny local proxy that sits between your coding agent and your accounts. **Claude Code, Codex, and Grok Build** keep working when an account hits its limit: the next account picks up before the agent sees an error. To the agent, all your accounts look like one big account.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KaBankz/slopmax/master/install.sh | sh
+curl -fsSL https://slopmax.sh/install | sh
 ```
 
-Then run `slopmax setup`, and you're done.
+Then run `slopmax setup`, and you're done. To watch a session move between accounts, visit [slopmax.sh](https://slopmax.sh).
 
 ## Why slopmax
 
@@ -67,10 +71,10 @@ strategy reset-first · proxy running
 **Linux and macOS:**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KaBankz/slopmax/master/install.sh | sh
+curl -fsSL https://slopmax.sh/install | sh
 ```
 
-It installs to `~/.local/bin`, and says so if that isn't on your `PATH` yet.
+It installs to `~/.local/bin`, and says so if that isn't on your `PATH` yet. `slopmax.sh/install` serves [install.sh](install.sh) from this repository, so you can read the script before you run it.
 
 **mise:** `mise use -g github:KaBankz/slopmax`
 
@@ -128,6 +132,7 @@ Or skip `agent connect` and launch through slopmax: `slopmax run claude`, `slopm
 | [Commands and configuration](docs/configuration.md) | Every command and every setting |
 | [CLI reference](docs/cli/README.md) | Each command's help page, generated from the binary |
 | [Development](docs/development.md) and [architecture](ARCHITECTURE.md) | Building, testing, benchmarks, and how the code fits together |
+| [slopmax.sh](https://slopmax.sh) | The website. Its source lives in [`apps/slopmax`](https://github.com/KaBankz/krabby.dev/tree/master/apps/slopmax) of the krabby.dev repository |
 
 ## Caveats
 

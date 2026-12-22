@@ -24,3 +24,7 @@ The invariants the code relies on without checking at run time are held to tests
 cargo install --locked kani-verifier && cargo kani setup   # once
 mise run kani      # every proof harness, in slopmax-common, slopmax-net and slopmax-wire
 ``` [ARCHITECTURE.md](../ARCHITECTURE.md) maps the code, walks through adding a provider, an agent, or an API format, and lists the current numbers.
+
+## Website
+
+[slopmax.sh](https://slopmax.sh) is built from [`apps/slopmax`](https://github.com/KaBankz/krabby.dev/tree/master/apps/slopmax) in the krabby.dev repository. Its `/install` serves [install.sh](../install.sh) from `master` on every request, so a change to the script reaches everyone who installs as soon as it merges. The page repeats a few facts from here: the latency, binary size, and idle memory in [ARCHITECTURE.md](../ARCHITECTURE.md#performance), the routing strategies, and the `slopmax tailscale on` and `slopmax setup --hub` commands. Update it when those change.
