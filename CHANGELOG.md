@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.27.16] - 2026-12-22
+
 ### Fixed
 
 - Claude Opus 5.6 and Claude Sonnet 5.6, which Claude now lists, are priced at Anthropic's rates: $4 per million input tokens, $20 output and $0.20 cached for Opus 5.6, and $2, $10 and $0.10 for Sonnet 5.6. Their requests showed no API value and were left out of `slopmax usage` and the dashboard as models without a price.
@@ -868,7 +870,9 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.14...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.16...HEAD
+[0.27.16]: https://github.com/KaBankz/slopmax/compare/v0.27.15...v0.27.16
+[0.27.15]: https://github.com/KaBankz/slopmax/compare/v0.27.14...v0.27.15
 [0.27.14]: https://github.com/KaBankz/slopmax/compare/v0.27.13...v0.27.14
 [0.27.13]: https://github.com/KaBankz/slopmax/compare/v0.27.12...v0.27.13
 [0.27.12]: https://github.com/KaBankz/slopmax/compare/v0.27.11...v0.27.12
