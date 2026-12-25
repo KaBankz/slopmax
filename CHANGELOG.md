@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-25
+
 ### Fixed
 
 - Claude's Overview and account details now highlight when requests use paid credits. They show the prepaid balance, the total of the current grants, and how much has been spent when the organization supplies these figures. The monthly cap is labeled separately.
@@ -885,7 +887,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.28.1...HEAD
+[0.28.1]: https://github.com/KaBankz/slopmax/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/KaBankz/slopmax/compare/v0.27.16...v0.28.0
 [0.27.16]: https://github.com/KaBankz/slopmax/compare/v0.27.15...v0.27.16
 [0.27.15]: https://github.com/KaBankz/slopmax/compare/v0.27.14...v0.27.15
