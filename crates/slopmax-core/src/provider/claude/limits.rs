@@ -4,7 +4,8 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
 use crate::limits::{
-    Limits, PoolWindow, Refusal, Window, header, header_f64, header_time, parse_time, retry_after,
+    Limits, PoolWindow, Refusal, UsageCredits, Window, header, header_f64, header_time, parse_time,
+    retry_after,
 };
 use crate::time::{SignedDuration, Timestamp};
 
@@ -44,6 +45,7 @@ const STATUS: HeaderName = HeaderName::from_static("anthropic-ratelimit-unified-
 const CLAIM: HeaderName =
     HeaderName::from_static("anthropic-ratelimit-unified-representative-claim");
 const RESET: HeaderName = HeaderName::from_static("anthropic-ratelimit-unified-reset");
+const OVERAGE: HeaderName = HeaderName::from_static("anthropic-ratelimit-unified-overage-status");
 
 /// Claude: `anthropic-ratelimit-unified-{5h,7d}-{utilization,reset}`.
 /// Utilization is a 0–1 fraction; resets are unix seconds.
@@ -51,7 +53,10 @@ pub fn from_headers(headers: &HeaderMap, now: Timestamp) -> Option<Limits> {
     let windows: Vec<Window> = WINDOWS
         .iter()
         .filter_map(|w| {
-            let fraction = header_f64(headers, &w.utilization)?;
+            let fraction = match header(headers, &w.status) {
+                Some("rejected") => 1.0,
+                _ => header_f64(headers, &w.utilization)?,
+            };
             Some(Window::new(
                 w.key,
                 fraction * 100.0,
@@ -59,7 +64,33 @@ pub fn from_headers(headers: &HeaderMap, now: Timestamp) -> Option<Limits> {
             ))
         })
         .collect();
-    Limits::observed(windows, now)
+    // Claude can return a successful response with a rejected plan
+    // window when the overage claim covers the request.
+    let disabled = header(
+        headers,
+        "anthropic-ratelimit-unified-overage-disabled-reason",
+    )
+    .is_some_and(|s| !s.is_empty());
+    let available = match header(headers, &OVERAGE) {
+        _ if disabled => Some(false),
+        Some("allowed" | "allowed_warning") => Some(true),
+        Some("rejected") => Some(false),
+        _ => None,
+    };
+    let credits = available.map(|available| UsageCredits {
+        available,
+        ..Default::default()
+    });
+    Limits::observed(windows, credits, now)
+}
+
+pub fn credit_headers(credits: &UsageCredits, out: &mut Vec<(HeaderName, HeaderValue)>) {
+    let status = if credits.available {
+        "allowed"
+    } else {
+        "rejected"
+    };
+    out.push((OVERAGE, HeaderValue::from_static(status)));
 }
 
 /// Removes the upstream's `anthropic-ratelimit-unified-*` headers, for the
@@ -133,6 +164,67 @@ pub fn pool_headers(windows: &[PoolWindow], out: &mut Vec<(HeaderName, HeaderVal
     }
 }
 
+/// Claude reports a monthly spend cap and sometimes a separate prepaid
+/// balance. The cap alone says nothing about how much was purchased.
+fn usage_credits(body: &Value) -> Option<UsageCredits> {
+    let extra = &body["extra_usage"];
+    let spend = &body["spend"];
+    let enabled = extra["is_enabled"].as_bool();
+    let active = spend["enabled"].as_bool();
+    let mut available = enabled.or(active)? && active != Some(false);
+    for section in [extra, spend, &extra["daily"], &extra["weekly"]] {
+        if section["disabled_reason"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+            || ["utilization", "percent"]
+                .iter()
+                .any(|key| section[key].as_f64().is_some_and(|p| p >= 100.0))
+        {
+            available = false;
+        }
+    }
+    // Older responses give cents in extra_usage. The newer spend fields
+    // each give their own currency exponent, including zero for e.g. JPY.
+    let mut amount = |name: &str, legacy: &str| {
+        let money = &spend[name];
+        let (minor, exponent) = if !money.is_null() {
+            (&money["amount_minor"], &money["exponent"])
+        } else if extra[legacy].is_null() {
+            return None;
+        } else {
+            (&extra[legacy], &extra["decimal_places"])
+        };
+        let digits = if exponent.is_null() {
+            Some(2)
+        } else {
+            exponent.as_u64()
+        };
+        let (Some(minor), Some(digits @ 0..=9)) = (minor.as_f64(), digits) else {
+            available = false;
+            return None;
+        };
+        Some(minor / 10f64.powi(digits as i32))
+    };
+    let limit = amount("limit", "monthly_limit");
+    let used = amount("used", "used_credits");
+    let balance = amount("balance", "balance");
+    let currency = [extra, &spend["used"], &spend["limit"], &spend["balance"]]
+        .iter()
+        .find_map(|m| m["currency"].as_str())
+        .unwrap_or("USD");
+    Some(UsageCredits {
+        available: available
+            && limit.is_none_or(|cap| cap > used.unwrap_or(0.0).max(0.0))
+            && balance.is_none_or(|b| b > 0.0),
+        currency: (currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_alphabetic()))
+            .then(|| currency.to_ascii_uppercase()),
+        used,
+        limit,
+        balance,
+        ..Default::default()
+    })
+}
+
 /// Claude `GET /api/oauth/usage`: `five_hour`, `seven_day`, and model-scoped
 /// weekly limits, with utilization in percent and ISO reset times.
 pub fn from_usage(body: &Value, now: Timestamp) -> Limits {
@@ -150,19 +242,31 @@ pub fn from_usage(body: &Value, now: Timestamp) -> Limits {
         .flatten()
         .collect();
 
-    let scoped = body
+    let rows = body
         .get("limits")
         .and_then(Value::as_array)
         .into_iter()
-        .flatten()
-        .filter(|l| l.get("kind").and_then(Value::as_str) == Some("weekly_scoped"));
-    for limit in scoped {
+        .flatten();
+    for limit in rows {
+        let Some(used) = limit.get("percent").and_then(Value::as_f64) else {
+            continue;
+        };
+        let reset = limit.get("resets_at").and_then(parse_time);
+        let kind = limit.get("kind").and_then(Value::as_str);
+        if let Some("session" | "weekly_all") = kind {
+            let span = if kind == Some("session") { "5h" } else { "7d" };
+            if !windows.iter().any(|w| w.model.is_none() && w.span == span) {
+                windows.push(Window::new(span, used, reset));
+            }
+            continue;
+        }
+        if kind != Some("weekly_scoped") {
+            continue;
+        }
         let model = limit
             .pointer("/scope/model/display_name")
             .and_then(Value::as_str);
-        let used = limit.get("percent").and_then(Value::as_f64);
-        if let (Some(model), Some(used)) = (model, used) {
-            let reset = limit.get("resets_at").and_then(parse_time);
+        if let Some(model) = model {
             windows.push(Window {
                 model: Some(model.into()),
                 ..Window::new("7d", used, reset)
@@ -184,6 +288,7 @@ pub fn from_usage(body: &Value, now: Timestamp) -> Limits {
         windows,
         observed_at: Some(now),
         reset_credits: None,
+        usage_credits: usage_credits(body),
     }
 }
 
@@ -368,6 +473,86 @@ mod tests {
         assert_eq!(limits.windows[0].resets_at, Some(ts(2000)));
         assert_eq!(limits.windows[1].resets_at, None);
         assert!(from_headers(&HeaderMap::new(), ts(0)).is_none());
+    }
+
+    #[test]
+    fn extra_usage_covers_full_windows_without_turning_a_cap_into_a_balance() {
+        let body = json!({
+            "seven_day": { "utilization": 100, "resets_at": 9000 },
+            "extra_usage": { "is_enabled": true, "monthly_limit": 25000,
+                "used_credits": 1250, "currency": "usd", "utilization": 5.0 },
+            "spend": { "enabled": true, "balance": null }
+        });
+        let limits = from_usage(&body, ts(1000));
+        assert!(limits.included_exhausted(ts(1000)));
+        assert!(!limits.is_exhausted(ts(1000)));
+        assert_eq!(limits.score(ts(1000)), 100.0);
+        let credits = limits.usage_credits.unwrap();
+        assert_eq!(credits.currency.as_deref(), Some("USD"));
+        assert_eq!((credits.used, credits.limit), (Some(12.5), Some(250.0)));
+        assert_eq!(credits.balance, None);
+        assert!(!credits.unlimited);
+
+        let no_cap = json!({"extra_usage": {"is_enabled": true, "monthly_limit": null}});
+        assert!(from_usage(&no_cap, ts(0)).has_usage_credits());
+        let spend = json!({
+            "limits": [{"kind":"weekly_all","percent":100,"resets_at":8000}],
+            "spend": { "enabled": true,
+                "balance": {"amount_minor": 25000, "currency":"USD", "exponent":2} }
+        });
+        let paid = from_usage(&spend, ts(0));
+        assert!(paid.needs_credits(None, ts(1000)));
+        assert_eq!(paid.usage_credits.unwrap().balance, Some(250.0));
+    }
+
+    #[test]
+    fn usage_credits_require_enablement_and_room_under_every_reported_cap() {
+        for extra in [
+            Value::Null,
+            json!({"monthly_limit": 25000, "used_credits": 0}),
+            json!({"is_enabled": false, "monthly_limit": 25000}),
+            json!({"is_enabled": true, "disabled_reason": "out_of_credits"}),
+            json!({"is_enabled": true, "monthly_limit": 0}),
+            json!({"is_enabled": true, "balance": "invalid"}),
+            json!({"is_enabled": true, "decimal_places": -1, "balance": 100}),
+            json!({"is_enabled": true, "monthly_limit": 25000, "used_credits": 25000}),
+            json!({"is_enabled": true, "utilization": 100}),
+            json!({"is_enabled": true, "daily": {"utilization": 102.5}}),
+        ] {
+            let body = json!({"five_hour":{"utilization":100}, "extra_usage":extra});
+            assert!(from_usage(&body, ts(1000)).is_exhausted(ts(1000)), "{body}");
+        }
+        let depleted = json!({"extra_usage":{"is_enabled":true},
+            "spend":{"balance":{"amount_minor":0,"currency":"USD","exponent":2}}});
+        assert!(!from_usage(&depleted, ts(0)).has_usage_credits());
+    }
+
+    #[test]
+    fn overage_headers_distinguish_covered_and_refused_windows() {
+        let mut h = headers(&[
+            ("anthropic-ratelimit-unified-7d-status", "rejected"),
+            ("anthropic-ratelimit-unified-7d-reset", "9000"),
+            (
+                "anthropic-ratelimit-unified-overage-status",
+                "allowed_warning",
+            ),
+        ]);
+        assert!(
+            from_headers(&h, ts(1000))
+                .unwrap()
+                .needs_credits(None, ts(1000))
+        );
+        h.insert(
+            "anthropic-ratelimit-unified-overage-disabled-reason",
+            HeaderValue::from_static("out_of_credits"),
+        );
+        assert!(from_headers(&h, ts(1000)).unwrap().is_exhausted(ts(1000)));
+        let rejection = headers(&[("anthropic-ratelimit-unified-overage-status", "rejected")]);
+        assert!(
+            !from_headers(&rejection, ts(1000))
+                .unwrap()
+                .has_usage_credits()
+        );
     }
 
     #[test]

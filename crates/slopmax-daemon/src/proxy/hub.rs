@@ -366,7 +366,15 @@ fn reading(app: &App, account: &Account) -> Result<Limits, (StatusCode, String)>
     if account.auth_error.is_some() {
         return Err(signed_out());
     }
-    let limits = app.pool.state(&account.id).limits;
+    let state = app.pool.state(&account.id);
+    let mut limits = state.limits;
+    if state
+        .blocked_until
+        .is_some_and(|until| until > Timestamp::now())
+        && let Some(credits) = &mut limits.usage_credits
+    {
+        credits.available = false;
+    }
     if limits.observed_at.is_none() {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -398,7 +406,33 @@ fn claude_usage(limits: &Limits, now: Timestamp) -> Value {
             }))
         })
         .collect();
-    json!({ "five_hour": shared("5h"), "seven_day": shared("7d"), "limits": scoped })
+    let mut usage =
+        json!({ "five_hour": shared("5h"), "seven_day": shared("7d"), "limits": scoped });
+    if let Some(credits) = &limits.usage_credits {
+        let percent = credits
+            .used
+            .zip(credits.limit)
+            .filter(|(_, cap)| *cap > 0.0)
+            .map(|(used, cap)| 100.0 * used / cap);
+        usage["extra_usage"] = json!({
+            "is_enabled": credits.available,
+            "monthly_limit": credits.limit.map(cents),
+            "used_credits": credits.used.map(cents),
+            "utilization": percent,
+            "currency": credits.currency,
+            "decimal_places": 2,
+        });
+        if let Some(balance) = credits.balance {
+            usage["spend"] = json!({ "balance": {
+                "amount_minor": cents(balance), "currency": credits.currency, "exponent": 2
+            }});
+        }
+    }
+    usage
+}
+
+fn cents(amount: f64) -> i64 {
+    (amount * 100.0).round() as i64
 }
 
 fn reset(window: &Window, now: Timestamp) -> Option<String> {
@@ -433,15 +467,28 @@ fn codex_usage(account: &Account, limits: &Limits, now: Timestamp) -> Value {
     if let Some(count) = limits.reset_credits {
         usage["rate_limit_reset_credits"] = json!({ "available_count": count });
     }
+    if let Some(credits) = &limits.usage_credits {
+        usage["credits"] = crate::provider::codex::limits::credit_json(credits);
+        usage["rate_limit"]["allowed"] = json!(!limits.is_exhausted(now));
+        usage["rate_limit"]["limit_reached"] = json!(limits.is_exhausted(now));
+        if let Some(limit) = credits.limit {
+            usage["spend_control"] = json!({
+                "individual_limit": { "unit": "credit", "used": credits.used, "limit": limit }
+            });
+        }
+    }
     usage
 }
 
 /// A reading in the shape of xAI's `GET /v1/billing?format=credits`: the
-/// share of the allowance used, and when the period ends. A plan with no
-/// allowance has no window, and reads as an empty config.
+/// share of the allowance used, when the period ends and any top-up.
 fn grok_usage(limits: &Limits, now: Timestamp) -> Value {
+    let mut config = json!({});
+    if let Some(balance) = limits.usage_credits.as_ref().and_then(|c| c.balance) {
+        config["prepaidBalance"] = json!({ "val": cents(balance) });
+    }
     let Some(window) = limits.windows.iter().find(|w| w.model.is_none()) else {
-        return json!({ "config": {} });
+        return json!({ "config": config });
     };
     let kind = match window.span.as_str() {
         "30d" => "USAGE_PERIOD_TYPE_MONTHLY",
@@ -451,10 +498,9 @@ fn grok_usage(limits: &Limits, now: Timestamp) -> Value {
     if let Some(end) = reset(window, now) {
         period["end"] = json!(end);
     }
-    json!({ "config": {
-        "creditUsagePercent": window.used_at(now),
-        "currentPeriod": period,
-    } })
+    config["creditUsagePercent"] = json!(window.used_at(now));
+    config["currentPeriod"] = period;
+    json!({ "config": config })
 }
 
 fn span_seconds(span: &str) -> i64 {
@@ -858,6 +904,40 @@ mod tests {
     }
 
     #[test]
+    fn hub_reports_credit_balances_separately_from_spending_caps_and_resets() {
+        let now = Timestamp::now();
+        let mut limits = Limits {
+            windows: vec![Window::new("7d", 100.0, None)],
+            usage_credits: Some(crate::limits::UsageCredits {
+                available: true,
+                currency: Some("USD".into()),
+                balance: Some(250.0),
+                limit: Some(300.0),
+                used: Some(5.0),
+                ..Default::default()
+            }),
+            observed_at: Some(now),
+            ..Default::default()
+        };
+        let claude = claude_usage(&limits, now);
+        assert_eq!(claude["spend"]["balance"]["amount_minor"], 25000);
+        assert_eq!(claude["extra_usage"]["monthly_limit"], 30000);
+        assert_eq!(claude["extra_usage"]["used_credits"], 500);
+        assert_eq!(
+            grok_usage(&limits, now)["config"]["prepaidBalance"]["val"],
+            25000
+        );
+        limits.usage_credits.as_mut().unwrap().currency = None;
+        limits.reset_credits = Some(1);
+        let account = Account::new(ProviderId::Codex, Tokens::default());
+        let codex = codex_usage(&account, &limits, now);
+        assert_eq!(codex["credits"]["balance"], "250");
+        assert_eq!(codex["rate_limit"]["allowed"], true);
+        assert_eq!(codex["rate_limit_reset_credits"]["available_count"], 1);
+        assert_eq!(codex["spend_control"]["individual_limit"]["limit"], 300.0);
+    }
+
+    #[test]
     fn readings_take_the_providers_shapes() {
         let now = Timestamp::from_second(1_000_000).unwrap();
         let at = |hours| now + SignedDuration::from_hours(hours);
@@ -872,6 +952,7 @@ mod tests {
             ],
             observed_at: Some(now),
             reset_credits: Some(2),
+            ..Default::default()
         };
 
         let claude = claude_usage(&limits, now);
@@ -902,7 +983,7 @@ mod tests {
         let grok = Limits {
             windows: vec![Window::new("7d", 25.0, Some(at(70)))],
             observed_at: Some(now),
-            reset_credits: None,
+            ..Default::default()
         };
         let usage = grok_usage(&grok, now);
         assert_eq!(usage["config"]["creditUsagePercent"], 25.0);

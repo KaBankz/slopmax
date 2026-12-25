@@ -204,6 +204,40 @@ async fn mock(log: Log, request: Request) -> Response {
         ),
         // xAI's CLI chat proxy: one SuperGrok account has spent its month.
         (Method::POST, "/v1/responses", "Bearer grok-ok") => reply(200, sse, CODEX_STREAM),
+        // The first poll after a 402 still reports the old balance. The
+        // following poll sees a top-up while the week is still full.
+        (method, path, "Bearer grok-prepaid") => {
+            let topped_up = log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| s.path == "/v1/billing")
+                .count()
+                >= 3;
+            match (method, path) {
+                (Method::GET, "/v1/billing") => reply(
+                    200,
+                    json,
+                    json!({ "config": {
+                        "creditUsagePercent": 100,
+                        "currentPeriod": {
+                            "type": "USAGE_PERIOD_TYPE_WEEKLY",
+                            "end": Timestamp::now() + SignedDuration::from_hours(24),
+                        },
+                        "prepaidBalance": { "val": if topped_up { 25001 } else { 1 } }
+                    } })
+                    .to_string(),
+                ),
+                (Method::GET, "/v1/settings") => {
+                    reply(200, json, r#"{"subscription_tier_display":"SuperGrok"}"#)
+                }
+                (Method::POST, "/v1/responses") if topped_up => reply(200, sse, CODEX_STREAM),
+                (Method::POST, "/v1/responses") => {
+                    reply(402, json, r#"{"error":"Out of credits"}"#)
+                }
+                _ => reply(404, json, "{}"),
+            }
+        }
         // Refuses reasoning another account sealed, read through any
         // compression, as xAI does.
         (Method::POST, "/v1/responses", "Bearer grok-sealed") => {
@@ -1111,6 +1145,38 @@ async fn reasoning_a_responses_endpoint_cannot_read_is_left_out() {
     assert_eq!(resent["input"][1]["content"], "hi");
     // The request's fault, not the key's.
     assert!(h.app.pool.state(&h.ids[0]).last_error.is_none());
+}
+
+#[tokio::test]
+async fn grok_build_recovers_from_a_credit_refusal_when_the_balance_increases() {
+    let h = harness(
+        |_| vec![oauth(ProviderId::Grok, "paid", "grok-prepaid", "r", 1000)],
+        false,
+    )
+    .await;
+    let id = &h.ids[0];
+    slopmax_daemon::poll_all(&h.app, true).await;
+    let state = h.app.pool.state(id);
+    assert!(state.limits.included_exhausted(Timestamp::now()));
+    assert!(!state.is_blocked(Timestamp::now()));
+
+    // The remaining cent cannot cover the turn. The same balance on
+    // the next poll must not undo the provider's refusal.
+    for _ in 0..2 {
+        let (status, body) = grok_build(&h, Method::POST, "/responses", GROK_BUILD).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(h.seen("/v1/responses").len(), 1);
+        assert!(h.app.pool.state(id).is_blocked(Timestamp::now()));
+        slopmax_daemon::poll_all(&h.app, true).await;
+    }
+
+    let state = h.app.pool.state(id);
+    assert!(state.limits.included_exhausted(Timestamp::now()));
+    assert_eq!(state.limits.usage_credits.unwrap().balance, Some(250.01));
+    let (status, body) = grok_build(&h, Method::POST, "/responses", GROK_BUILD).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("response.completed"));
+    assert_eq!(h.seen("/v1/responses").len(), 2);
 }
 
 #[tokio::test]

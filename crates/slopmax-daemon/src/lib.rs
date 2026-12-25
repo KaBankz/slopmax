@@ -1187,15 +1187,20 @@ async fn redeem_if_expiring(
 /// the account is blocked (quota often frees up before the stated reset).
 fn is_due(app: &App, account: &Account, now: Timestamp, interval: SignedDuration) -> bool {
     let state = app.pool.state(&account.id);
-    let Some(observed) = state.limits.observed_at else {
+    let Some(polled) = state.polled_at else {
         return true;
     };
-    let age = now.duration_since(observed);
+    // A stream of successful requests keeps window headers fresh, but
+    // those headers need not include top-ups or changes to spending caps.
+    let age = now.duration_since(polled);
     let window_reset = state
         .limits
         .windows
         .iter()
         .filter_map(|w| w.resets_at)
-        .any(|at| at > observed && at <= now);
-    age >= interval || window_reset || (state.is_blocked(now) && age >= RECHECK_BLOCKED)
+        .any(|at| at > polled && at <= now);
+    age >= interval
+        || window_reset
+        || ((state.is_blocked(now) || state.limits.included_exhausted(now))
+            && age >= RECHECK_BLOCKED)
 }

@@ -69,11 +69,32 @@ pub struct AccountView {
     pub condition: Condition,
     pub notes: Vec<Note>,
     pub windows: Vec<Window>,
+    /// Paid usage that can cover requests once the plan's windows fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_credits: Option<UsageCredits>,
     /// Limit resets it holds, soonest to expire first.
     pub resets: Vec<LimitReset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<Instant>,
     pub served: Usage,
+}
+
+/// Extra usage as reported by the provider. Amounts are in units of
+/// `currency` when given, otherwise in the provider's credits. A spending
+/// limit is separate from a prepaid balance.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCredits {
+    pub available: bool,
+    pub unlimited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
 }
 
 tagged! {
@@ -247,6 +268,52 @@ fn used_at(used: f64, resets_at: Option<Instant>, now: Instant) -> f64 {
 }
 
 impl AccountView {
+    /// Paid usage beside the condition. Once a shared window resets the
+    /// account can use its plan again, even before the next report.
+    pub fn usage_credit_status(&self, now: Instant) -> Option<String> {
+        let credits = self.usage_credits.as_ref()?;
+        let full = self
+            .windows
+            .iter()
+            .any(|w| w.model.is_none() && w.used_at(now) >= 100.0);
+        // A refusal takes precedence over the last reported balance.
+        let condition = self.condition.at(now);
+        let available = credits.available && !matches!(condition, Condition::Limited { .. });
+        let status = if !available {
+            if !full
+                && credits.used.unwrap_or_default() <= 0.0
+                && credits.balance.unwrap_or_default() <= 0.0
+            {
+                return None;
+            }
+            "usage credits unavailable"
+        } else if full && matches!(condition, Condition::Ready | Condition::Active { .. }) {
+            "on usage credits"
+        } else {
+            "usage credits available"
+        };
+        let amount = |n: f64| match credits.currency.as_deref() {
+            Some("USD") => format!("${n:.2}"),
+            Some(code) => format!("{n} {code}"),
+            None => n.to_string(),
+        };
+        let mut parts = vec![status.to_owned()];
+        if available && credits.unlimited {
+            parts.push("unlimited".into());
+        } else if let Some(balance) = credits.balance {
+            parts.push(format!("balance {}", amount(balance)));
+        }
+        match (credits.used, credits.limit) {
+            (Some(used), Some(limit)) => {
+                parts.push(format!("{} of {} used", amount(used), amount(limit)))
+            }
+            (Some(used), None) => parts.push(format!("{} used", amount(used))),
+            (None, Some(limit)) => parts.push(format!("{} limit", amount(limit))),
+            (None, None) => {}
+        }
+        Some(parts.join(" · "))
+    }
+
     /// Its window of `span` over every request.
     pub fn window(&self, span: Span) -> Option<&Window> {
         self.windows
@@ -347,7 +414,7 @@ impl Usage {
 pub enum NextReason {
     /// Chosen with `slopmax account use`.
     Pinned,
-    /// No other account of the provider can serve.
+    /// The only account ready in the preferred group.
     OnlyOne,
     /// Its week resets within the day with quota to spare (reset-first).
     WeekEnding,

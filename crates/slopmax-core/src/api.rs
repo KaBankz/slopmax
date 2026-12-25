@@ -131,6 +131,7 @@ pub fn account(a: &AccountReport, now: Timestamp) -> AccountView {
         condition,
         notes,
         windows: state.limits.windows.iter().map(window).collect(),
+        usage_credits: state.limits.usage_credits.clone(),
         resets,
         last_used: state.last_used,
         served: usage(&state.usage),
@@ -159,7 +160,7 @@ fn pool(p: &PoolReport) -> PoolView {
             account: n.account.clone(),
             reason: match n.reason {
                 Reason::Pinned => api::report::NextReason::Pinned,
-                Reason::OnlyReady => api::report::NextReason::OnlyOne,
+                Reason::OnlyReady | Reason::OnlyIncluded => api::report::NextReason::OnlyOne,
                 Reason::WeekEndsSoonest => api::report::NextReason::WeekEnding,
                 Reason::ResetsSoonest => api::report::NextReason::ResetsFirst,
                 Reason::FirstInOrder => api::report::NextReason::FillsFirst,

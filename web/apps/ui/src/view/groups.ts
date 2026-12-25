@@ -20,7 +20,18 @@ import {
   usedAt,
   Window,
 } from "@slopmax/client"
-import { ago, clock, compact, conditionText, day, noteText, pace, percent, until } from "@slopmax/client/format"
+import {
+  ago,
+  clock,
+  compact,
+  conditionText,
+  day,
+  noteText,
+  pace,
+  percent,
+  until,
+  usageCreditText,
+} from "@slopmax/client/format"
 import { DateTime, Duration, Option } from "effect"
 import { count, listed, lowercaseFirst, poolBasis, resetCount, titleCase } from "./words.ts"
 
@@ -339,9 +350,12 @@ const notes = (account: AccountView): ReadonlyArray<Label> =>
 
 /** An account's condition in its tone, noting a pin unless it is turned off. */
 export const status = (account: AccountView, now: DateTime.Utc): Label => {
-  const text = conditionText(account.condition, now)
+  const parts = [conditionText(account.condition, now)]
+  if (account.pinned && !account.disabled) parts.push("pinned")
+  const paid = usageCreditText(account, now)
+  if (paid !== undefined) parts.push(paid)
   return {
-    text: account.pinned && !account.disabled ? `${text} · pinned` : text,
+    text: parts.join(" · "),
     tone: conditionTone(account.condition),
   }
 }

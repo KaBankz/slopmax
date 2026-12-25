@@ -55,7 +55,7 @@ Things are nouns with verbs under them, and a noun alone shows its things: `slop
 | `listen`                        | `127.0.0.1:7567` | Proxy address                                                                                                                                     |
 | `api_key`                       | generated        | Key clients present to the proxy                                                                                                                  |
 | `strategy`                      | `fill-first`     | `fill-first`, `reset-first`, `least-used`, or `round-robin` ([Strategies](how-it-works.md#strategies))                                            |
-| `session_affinity`              | `true`           | Keep a session on its account for the prompt cache (a request can say otherwise with `x-slopmax-affinity`)                                        |
+| `session_affinity`              | `true`           | Keep a session on its account within the same billing tier, except with `fill-first`                                        |
 | `session_ttl_mins`              | `60`             | Idle minutes before a session's account is forgotten                                                                                              |
 | `poll_mins`                     | `5`              | Minutes between usage polls per account (`0` turns polling off)                                                                                   |
 | `refresh_tokens`                | `true`           | Refresh OAuth tokens before they expire                                                                                                           |

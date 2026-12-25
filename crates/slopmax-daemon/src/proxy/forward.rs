@@ -614,6 +614,16 @@ pub(super) async fn forward(app: Arc<App>, target: Target, request: Request, who
     let mut unreachable = false;
     for step in &steps {
         let mut rescued = false;
+        // Check before picking so a reset on a different account still
+        // counts as a session move and drops the prior login's state.
+        if app.config().redeem_when_exhausted
+            && app
+                .pool
+                .can_reset_before_paid(step.provider, Timestamp::now())
+        {
+            rescued = true;
+            rescue(&app, step.provider).await;
+        }
         loop {
             // A request with a limit of its own that another account takes
             // over leaves the session on its account.
@@ -1268,17 +1278,20 @@ async fn rescue(app: &App, provider: ProviderId) -> Option<String> {
         .cloned()
         .collect();
     // Another request may have redeemed while this one waited for the lock.
-    if let Some(free) = accounts
-        .iter()
-        .find(|a| !app.pool.state(&a.id).is_blocked(now))
-    {
+    if let Some(free) = accounts.iter().find(|a| {
+        let state = app.pool.state(&a.id);
+        !state.is_blocked(now) && !state.limits.included_exhausted(now)
+    }) {
         return Some(free.id.clone());
     }
     let mut spent: Vec<(Arc<Account>, Timestamp)> = accounts
         .into_iter()
         .filter_map(|a| {
             let state = app.pool.state(&a.id);
-            let until = state.blocked_until.max(state.limits.exhausted_until(now))?;
+            let until = state
+                .blocked_until
+                .max(state.limits.exhausted_until(now))
+                .or_else(|| state.limits.included_exhausted(now).then_some(now))?;
             (state.credits_left(now) > 0).then_some((a, until))
         })
         .collect();

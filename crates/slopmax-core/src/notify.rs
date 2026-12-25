@@ -951,7 +951,7 @@ mod tests {
                     resets_at: Some(resets),
                 }],
                 observed_at: Some(now),
-                reset_credits: None,
+                ..Default::default()
             },
             ..AccountState::default()
         }
@@ -1336,7 +1336,7 @@ mod tests {
                     },
                 ],
                 observed_at: Some(now),
-                reset_credits: None,
+                ..Default::default()
             },
             ..AccountState::default()
         };

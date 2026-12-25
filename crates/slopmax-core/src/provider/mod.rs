@@ -29,7 +29,7 @@ use serde_json::Value;
 
 use crate::account::Account;
 use crate::auth::{Grant, LoginOptions, Prompt, RefreshError};
-use crate::limits::{Limits, PoolWindow, Refusal};
+use crate::limits::{Limits, PoolWindow, Refusal, UsageCredits};
 use crate::net::Client;
 use crate::net::client::Response;
 use crate::time::{SignedDuration, Timestamp};
@@ -406,6 +406,9 @@ pub trait Provider: Send + Sync {
 
     /// The headers [`Provider::show_pool`] sets for the pool's windows.
     fn pool_headers(&self, _windows: &[PoolWindow], _out: &mut Vec<(HeaderName, HeaderValue)>) {}
+
+    /// The pooled availability of subscription usage credits.
+    fn credit_headers(&self, _credits: &UsageCredits, _out: &mut Vec<(HeaderName, HeaderValue)>) {}
 
     /// Removes the serving account's usage windows from response headers,
     /// for the pool's to take their place.

@@ -42,7 +42,9 @@ pub async fn idle_accounts(app: &Arc<App>) {
                 .windows
                 .iter()
                 .find(|w| w.span == "5h" && w.model.is_none());
-            !state.is_blocked(now) && five_hours.is_some_and(|w| w.used_at(now) == 0.0)
+            !state.is_blocked(now)
+                && !state.limits.included_exhausted(now)
+                && five_hours.is_some_and(|w| w.used_at(now) == 0.0)
         })
         .cloned()
         .collect();

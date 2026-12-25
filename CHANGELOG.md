@@ -4,6 +4,14 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Added
+
+- slopmax reads paid usage credits on Claude, ChatGPT, and SuperGrok subscriptions. It uses included quota first and shows credit balances and spending caps when the provider reports them. Run `slopmax status --refresh` to pick up a top-up immediately.
+
+### Changed
+
+- With `fill-first`, active sessions return to an earlier account when its quota resets or it becomes usable again. All strategies leave paid usage as soon as an eligible account has included quota.
+
 ## [0.27.16] - 2026-12-22
 
 ### Fixed

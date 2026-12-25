@@ -13,6 +13,8 @@ use serde_json::Value;
 
 use crate::time::{SignedDuration, Timestamp};
 
+pub use slopmax_api::report::UsageCredits;
+
 /// A usage window, e.g. Claude's 5-hour session or ChatGPT's weekly limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Window {
@@ -65,6 +67,15 @@ impl Window {
     fn same_slot(&self, other: &Window) -> bool {
         self.span == other.span && self.model == other.model
     }
+
+    pub(crate) fn scoped_to(&self, model: &str) -> bool {
+        self.model.as_deref().is_some_and(|scope| {
+            model.eq_ignore_ascii_case(scope)
+                || model
+                    .split('-')
+                    .any(|part| part.eq_ignore_ascii_case(scope))
+        })
+    }
 }
 
 /// Classifies a window by its length so the 5h/weekly/monthly split survives
@@ -88,6 +99,10 @@ pub struct Limits {
     /// Codex: banked credits that reset a rate-limit window when redeemed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_credits: Option<u32>,
+    /// Paid usage on the subscription, independent of its included windows
+    /// and of grants that reset them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_credits: Option<UsageCredits>,
 }
 
 /// A window that ran out its time, and how much of it was used: what was
@@ -117,19 +132,35 @@ const STALE_AFTER: SignedDuration = SignedDuration::from_mins(5);
 pub const LONGEST_RESET: SignedDuration = SignedDuration::from_hours(31 * 24);
 
 impl Limits {
-    /// A reading taken at `now`, or `None` when it carries no windows.
-    pub(crate) fn observed(windows: Vec<Window>, now: Timestamp) -> Option<Self> {
-        (!windows.is_empty()).then_some(Self {
+    /// Headers and socket events can report windows, usage credits or both.
+    pub(crate) fn observed(
+        windows: Vec<Window>,
+        usage_credits: Option<UsageCredits>,
+        now: Timestamp,
+    ) -> Option<Self> {
+        (!windows.is_empty() || usage_credits.is_some()).then_some(Self {
             windows,
+            usage_credits,
             observed_at: Some(now),
-            reset_credits: None,
+            ..Default::default()
         })
     }
 
     /// Merges a newer observation. Windows it carries replace older readings
     /// of the same slot; slots it omits are kept unless their reset passed.
-    pub fn merge(&mut self, newer: Limits) {
+    pub fn merge(&mut self, mut newer: Limits) {
         let now = newer.observed_at.unwrap_or_else(Timestamp::now);
+        // A rejected window can arrive with only a status header. Keep a
+        // known deadline so it still reopens exactly when it should.
+        for window in &mut newer.windows {
+            if window.resets_at.is_none() && window.is_full(now) {
+                window.resets_at = self
+                    .windows
+                    .iter()
+                    .find(|old| old.same_slot(window))
+                    .and_then(|old| old.upcoming_reset(now));
+            }
+        }
         self.windows.retain(|old| {
             !newer.windows.iter().any(|w| w.same_slot(old))
                 && old
@@ -142,6 +173,27 @@ impl Limits {
         self.observed_at = newer.observed_at.or(self.observed_at);
         if newer.reset_credits.is_some() {
             self.reset_credits = newer.reset_credits;
+        }
+        if let Some(mut credits) = newer.usage_credits {
+            // A partial update may carry only a new overage verdict or
+            // Codex balance. A usage poll replaces all fields in Pool::fold.
+            if let Some(old) = self.usage_credits.take() {
+                // A workspace balance alone cannot lift a spending cap.
+                if credits.limit.is_none()
+                    && old.currency.is_none()
+                    && !old.available
+                    && (old.limit.is_some() || old.balance.is_some_and(|n| n > 0.0))
+                {
+                    credits.available = false;
+                }
+                credits.used = credits.used.or(old.used);
+                credits.limit = credits.limit.or(old.limit);
+                if old.currency.is_some() && credits.currency.is_none() {
+                    credits.currency = old.currency;
+                    credits.balance = credits.balance.or(old.balance);
+                }
+            }
+            self.usage_credits = Some(credits);
         }
     }
 
@@ -208,14 +260,54 @@ impl Limits {
         (!far).then_some(at)
     }
 
-    /// If a shared window is full, when the account is usable again: the
-    /// latest reset among full windows, since every one of them must reopen.
+    /// The last full window to reopen. A refusal can cite this deadline
+    /// even if an earlier reading showed credit available.
     pub fn exhausted_until(&self, now: Timestamp) -> Option<Timestamp> {
         self.full(now).filter_map(|w| self.reopens(w, now)).max()
     }
 
-    pub fn is_exhausted(&self, now: Timestamp) -> bool {
+    /// Whether another request would go beyond the included allowance.
+    pub fn included_exhausted(&self, now: Timestamp) -> bool {
         self.full(now).next().is_some()
+    }
+
+    pub fn has_usage_credits(&self) -> bool {
+        self.usage_credits.as_ref().is_some_and(|c| c.available)
+    }
+
+    /// A model can also have its own included allowance (Claude Fable).
+    /// Only demote the account for requests that draw from that allowance.
+    pub fn needs_credits(&self, model: Option<&str>, now: Timestamp) -> bool {
+        if !self.has_usage_credits() {
+            return false;
+        }
+        if self.included_exhausted(now) {
+            return true;
+        }
+        let Some(model) = model else { return false };
+        self.windows
+            .iter()
+            .any(|w| w.is_full(now) && w.scoped_to(model))
+    }
+
+    /// A top-up or a newly enabled allowance can lift a refusal immediately.
+    /// The same positive balance can be refused again due to a spending cap.
+    pub(crate) fn credits_restored(&self, newer: &Limits) -> bool {
+        let Some(new) = newer.usage_credits.as_ref().filter(|c| c.available) else {
+            return false;
+        };
+        let Some(old) = self.usage_credits.as_ref().filter(|c| c.available) else {
+            return true;
+        };
+        new.balance > old.balance
+            || new.limit.zip(old.limit).is_some_and(|(n, o)| n > o)
+            || new.used.zip(old.used).is_some_and(|(n, o)| n < o)
+            || (new.unlimited && !old.unlimited)
+    }
+
+    /// A full plan can still serve on provider-enabled usage credits.
+    pub fn is_exhausted(&self, now: Timestamp) -> bool {
+        !self.has_usage_credits() && self.included_exhausted(now)
     }
 
     /// How soon this account's spare capacity is lost, for spending it
@@ -308,16 +400,43 @@ const SPANS: [&str; 3] = ["5h", "7d", "30d"];
 /// A pool's windows, shortest first: at most one per span, held inline, so
 /// reading the pool on every response allocates nothing. It reads as a
 /// slice of [`PoolWindow`]s.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PoolWindows {
     windows: [PoolWindow; SPANS.len()],
     len: usize,
+    /// Whether any working account has spendable credit. Only native
+    /// credit units (Codex) can be summed across these accounts.
+    pub usage_credits: Option<UsageCredits>,
 }
 
 impl PoolWindows {
     fn push(&mut self, window: PoolWindow) {
         self.windows[self.len] = window;
         self.len += 1;
+    }
+
+    fn add_credits(&mut self, limits: &Limits, blocked: bool) {
+        let Some(credits) = &limits.usage_credits else {
+            return;
+        };
+        let pool = self.usage_credits.get_or_insert_default();
+        if blocked || !credits.available {
+            return;
+        }
+        pool.unlimited |= credits.unlimited;
+        // A hidden balance makes the total unknown. Never add up
+        // spending caps or amounts denominated in different currencies.
+        pool.balance = if pool.unlimited || credits.currency.is_some() {
+            None
+        } else if pool.available {
+            pool.balance
+                .zip(credits.balance)
+                .map(|(a, b)| a + b)
+                .filter(|n| n.is_finite())
+        } else {
+            credits.balance
+        };
+        pool.available = true;
     }
 }
 
@@ -326,12 +445,6 @@ impl std::ops::Deref for PoolWindows {
 
     fn deref(&self) -> &[PoolWindow] {
         &self.windows[..self.len]
-    }
-}
-
-impl PartialEq for PoolWindows {
-    fn eq(&self, other: &Self) -> bool {
-        **self == **other
     }
 }
 
@@ -366,11 +479,14 @@ where
         let mut weighted = -0.0;
         let mut resets_at: Option<Timestamp> = None;
         for (limits, blocked, share) in accounts.clone() {
+            if span == SPANS[0] {
+                windows.add_credits(limits, blocked);
+            }
             let Some(shortest) = limits.shared().map(|w| span_rank(&w.span)).min() else {
                 continue;
             };
             // Blocked, with no full window to say why.
-            let unexplained = blocked && !limits.is_exhausted(now);
+            let unexplained = blocked && !limits.included_exhausted(now);
             let (used, reset) = match limits.shared().find(|w| w.span == span) {
                 Some(window) => {
                     let used = match unexplained {
@@ -542,7 +658,7 @@ mod tests {
         limits.merge(Limits {
             windows: vec![Window::new("7d", 10.0, None)],
             observed_at: Some(ts(600)),
-            reset_credits: None,
+            ..Default::default()
         });
         assert_eq!(limits.windows.len(), 1);
         assert_eq!(limits.windows[0].span, "7d");
@@ -557,7 +673,7 @@ mod tests {
                 Window::new("7d", week, Some(ts(90_000))),
             ],
             observed_at: Some(now),
-            reset_credits: None,
+            ..Default::default()
         };
         let busy = account(90.0, 4000, 60.0);
         let fresh = account(10.0, 2000, 20.0);
@@ -607,7 +723,7 @@ mod tests {
         let weekly_only = |week: f64| Limits {
             windows: vec![Window::new("7d", week, Some(ts(90_000)))],
             observed_at: Some(now),
-            reset_credits: None,
+            ..Default::default()
         };
         let capped = Limits {
             windows: vec![
@@ -615,7 +731,7 @@ mod tests {
                 Window::new("7d", 40.0, Some(ts(90_000))),
             ],
             observed_at: Some(now),
-            reset_credits: None,
+            ..Default::default()
         };
         let ultra = weekly_only(20.0);
         // The capped account's 5 hours are spent, and they are the only 5
@@ -640,7 +756,7 @@ mod tests {
                 Window::new("7d", 20.0, Some(ts(90_000))),
             ],
             observed_at: Some(now),
-            reset_credits: None,
+            ..Default::default()
         };
         let pool = pooled([(&weekly_only(100.0), true), (&fresh, false)], now);
         assert_eq!((pool[0].span, pool[0].used), ("5h", 20.0));
@@ -671,11 +787,15 @@ mod tests {
                 Window::new("7d", 60.0, Some(ts(50_000))),
             ],
             observed_at: Some(ts(1_000)),
-            reset_credits: None,
+            ..Default::default()
         };
         // Before either reset, a reading of the same period lapses nothing.
-        let same =
-            Limits::observed(vec![Window::new("7d", 61.0, Some(ts(50_000)))], ts(2_000)).unwrap();
+        let same = Limits::observed(
+            vec![Window::new("7d", 61.0, Some(ts(50_000)))],
+            None,
+            ts(2_000),
+        )
+        .unwrap();
         assert!(old.lapsed(&same, ts(2_000)).is_empty());
         // The 5-hour window's time passed: it lapsed at 30% used.
         let lapsed = old.lapsed(&same, ts(20_000));
@@ -686,6 +806,7 @@ mod tests {
         // the clock says otherwise.
         let next = Limits::observed(
             vec![Window::new("7d", 2.0, Some(ts(50_000 + week)))],
+            None,
             ts(3_000),
         )
         .unwrap();

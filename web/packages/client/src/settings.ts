@@ -151,7 +151,7 @@ export class Settings extends Schema.Class<Settings>("Settings")({
   }).pipe(withDefault("fill-first")),
   sessionAffinity: Schema.Boolean.annotate({
     description:
-      "Keep a session on the account it started on while that account can serve, so the provider's prompt cache stays warm. Off, every request is placed by the strategy. A client can decide per request with the header `x-slopmax-affinity: on` or `off`.",
+      "Keep a session on its account for the prompt cache. Fill-first always follows account order, and every strategy prefers included quota over paid credits. Off, every request is placed by the strategy. A client can decide per request with the header `x-slopmax-affinity: on` or `off`.",
     default: true,
     live: { summary: "Keep a session on its account, for the prompt cache" },
   }).pipe(withDefault(true)),

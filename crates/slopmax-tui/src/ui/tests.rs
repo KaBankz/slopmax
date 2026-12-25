@@ -200,6 +200,26 @@ fn every_page_at_120_by_36() {
 }
 
 #[test]
+fn paid_usage_is_visible_beside_a_full_window() {
+    let mut app = app(Page::Provider(Provider::Claude));
+    let account = &mut app.data.report.as_mut().unwrap().accounts[0];
+    account.windows[0].used = 100.0;
+    account.usage_credits = Some(slopmax_client::api::report::UsageCredits {
+        available: true,
+        balance: Some(250.0),
+        currency: Some("USD".into()),
+        ..Default::default()
+    });
+    for (width, height) in [(80, 24), (120, 36)] {
+        let text = render(&mut app, width, height);
+        assert!(
+            text.contains("on usage credits · balance $250.00"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn every_page_at_80_by_24() {
     let shots = pages()
         .into_iter()
