@@ -1033,7 +1033,7 @@ pub(super) async fn list(ctx: &super::Ctx, json: bool) -> Result<()> {
             n + 1,
             ui::bold(ui::pad(&account.name, name_width)),
             ui::dim(ui::pad(&kind(account), kind_width)),
-            super::status::status_cell(account, now),
+            super::status::status_cell(account, now, report.next_for(account.provider)),
         );
     }
     Ok(())
@@ -1069,7 +1069,7 @@ pub(super) async fn check(config: &Config, store: &Store, query: &str, json: boo
         Some(view) => println!(
             "{}  {}",
             ui::bold(&view.name),
-            super::status::status_cell(view, now)
+            super::status::status_cell(view, now, report.next_for(view.provider))
         ),
         None => println!("Checked {}.", ui::bold(account.name())),
     }

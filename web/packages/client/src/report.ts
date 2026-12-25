@@ -40,8 +40,11 @@ export type Note = typeof Note.Type
 /** Paid usage, in the provider's credits or units of the currency given. */
 export class UsageCredits extends Schema.Class<UsageCredits>("UsageCredits")({
   available: Schema.Boolean,
+  enabled: Schema.optionalKey(Schema.Boolean),
   unlimited: Schema.Boolean,
   balance: Schema.optionalKey(Schema.Finite),
+  /** Original total of the grants making up this balance. */
+  granted: Schema.optionalKey(Schema.Finite),
   currency: Schema.optionalKey(Schema.String),
   used: Schema.optionalKey(Schema.Finite),
   limit: Schema.optionalKey(Schema.Finite),

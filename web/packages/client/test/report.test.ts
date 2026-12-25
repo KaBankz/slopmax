@@ -87,7 +87,16 @@ const sampleReport = (): Report => {
     condition: Condition.cases.Active.make({ sessions: 1 }),
     notes: [Note.cases.Pinned.make({})],
     windows: [Window.of("5h", 25, ts(5_000)), Window.of("7d", 60, undefined, "opus")],
-    usageCredits: new UsageCredits({ available: true, unlimited: false, currency: "USD", used: 3.25, limit: 250 }),
+    usageCredits: new UsageCredits({
+      available: true,
+      enabled: true,
+      unlimited: false,
+      currency: "USD",
+      balance: 84.5,
+      granted: 100,
+      used: 3.25,
+      limit: 250,
+    }),
     resets: [new LimitReset({ id: "r1", expiresAt: ts(20_000) })],
     served: new Usage({ requests: 2, input: 10, output: 5, cacheRead: 1, cacheWrite: 0 }),
   })
@@ -136,8 +145,11 @@ describe("Report", () => {
     expect(encoded.accounts[0].condition).toEqual({ _tag: "Active", sessions: 1 })
     expect(encoded.accounts[0].usageCredits).toEqual({
       available: true,
+      enabled: true,
       unlimited: false,
       currency: "USD",
+      balance: 84.5,
+      granted: 100,
       used: 3.25,
       limit: 250,
     })

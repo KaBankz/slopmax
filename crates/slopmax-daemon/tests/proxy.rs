@@ -127,6 +127,24 @@ async fn mock(log: Log, mut request: Request) -> Response {
             reply(StatusCode::OK, &[], json!({ "code": "reset" }).to_string())
         }
         (Method::GET, "/api/oauth/usage") => mock_claude_resets(headers),
+        (
+            Method::GET,
+            "/api/oauth/organizations/11111111-2222-4333-8444-555555555555/prepaid/credits",
+        ) => {
+            let prepaid = json!({
+                "currency": "USD",
+                "balance": {"money": null, "credits":{"amount_minor":9375,"exponent":2}},
+                "balance_credits": 93,
+                "tranches": [{"currency":"USD","granted_amount_minor_units":10000,
+                    "remaining_amount_minor_units":9374}],
+                "promo_tranches":[]
+            });
+            keyed(
+                headers,
+                "Bearer tok-personal",
+                reply(StatusCode::OK, &[], prepaid.to_string()),
+            )
+        }
         (Method::POST, path)
             if path.starts_with("/api/organizations/") && path.ends_with("/reset_rate_limits") =>
         {
@@ -631,7 +649,7 @@ fn mock_claude_resets(headers: &HeaderMap) -> Response {
         let paid = json!({
             "seven_day": {"utilization":100, "resets_at":at(24)},
             "extra_usage":{"is_enabled":true,"monthly_limit":30000,"used_credits":500},
-            "spend":{"balance":{"amount_minor":25000,"currency":"USD","exponent":2}}
+            "spend":{"balance":null}
         });
         return reply(StatusCode::OK, &[], paid.to_string());
     }
@@ -989,7 +1007,19 @@ async fn claude_fails_over_and_forwards_the_request_unchanged() {
 
 #[tokio::test]
 async fn personal_top_up_covers_a_full_claude_pool_until_work_recovers() {
-    let h = harness(ProviderId::Claude, &["tok-personal", "tok-ok"]).await;
+    let h = harness_of(
+        |_| {
+            let mut personal = account(ProviderId::Claude, "personal", "tok-personal", 1000);
+            personal.org_id = Some("11111111-2222-4333-8444-555555555555".into());
+            personal.assign_id();
+            vec![
+                personal,
+                account(ProviderId::Claude, "work", "tok-ok", 1001),
+            ]
+        },
+        |_| {},
+    )
+    .await;
     let (personal, work) = (&h.ids[0], &h.ids[1]);
     let now = Timestamp::now();
     observe(&h, personal, "7d", 100.0);
@@ -1028,9 +1058,39 @@ async fn personal_top_up_covers_a_full_claude_pool_until_work_recovers() {
     assert!(account.resets.is_empty());
     let credits = account.usage_credits.as_ref().unwrap();
     assert!(credits.available);
-    assert_eq!(credits.balance, Some(250.0));
+    assert_eq!(credits.balance, Some(93.75));
+    assert_eq!(credits.granted, Some(100.0));
     assert_eq!((credits.used, credits.limit), (Some(5.0), Some(300.0)));
     assert_eq!(h.app.pool.state(personal).blocked_until, None);
+
+    // T3's monthly meter uses Claude's own monthly spend, even when
+    // spending against the current prepaid grants differs from it.
+    let (status, usage) = api_call(
+        &h,
+        personal,
+        "GET",
+        "https://api.anthropic.com/api/oauth/usage",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(usage["spend"]["enabled"], true);
+    assert_eq!(usage["spend"]["used"]["amount_minor"], 500);
+    assert_eq!(usage["spend"]["limit"]["amount_minor"], 30000);
+    assert_eq!(usage["spend"]["balance"]["amount_minor"], 9375);
+    assert_eq!(usage["extra_usage"]["used_credits"], 500);
+    assert_eq!(usage["extra_usage"]["monthly_limit"], 30000);
+
+    // Poll again after paid traffic, even when response headers are
+    // fresh. The next pass without more traffic should make no calls.
+    let earlier = Timestamp::now() - SignedDuration::from_secs(90);
+    let limits = h.app.pool.state(personal).limits;
+    h.app.pool.record_reading(personal, limits, true, earlier);
+    slopmax_daemon::poll_all(&h.app, false).await;
+    let checked = h.app.pool.state(personal).polled_at.unwrap();
+    assert!(checked > earlier);
+    slopmax_daemon::poll_all(&h.app, false).await;
+    assert_eq!(h.app.pool.state(personal).polled_at, Some(checked));
 
     // Work used a reset outside slopmax. Even the live session should
     // leave paid usage as soon as the change is seen.

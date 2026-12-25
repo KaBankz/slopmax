@@ -31,6 +31,17 @@ pub struct Report {
     pub update: Option<UpdateView>,
 }
 
+impl Report {
+    /// The route a new session with this provider would take.
+    pub fn next_for(&self, provider: Provider) -> Option<&NextView> {
+        self.pools
+            .iter()
+            .find(|p| p.provider == provider)?
+            .next
+            .as_ref()
+    }
+}
+
 /// A newer slopmax, and how this install takes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,9 +97,15 @@ pub struct AccountView {
 #[serde(rename_all = "camelCase")]
 pub struct UsageCredits {
     pub available: bool,
+    /// The provider's paid-usage setting can remain on when a cap is reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     pub unlimited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<f64>,
+    /// Original total of the current grants, in the same units as their balance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -267,10 +284,18 @@ fn used_at(used: f64, resets_at: Option<Instant>, now: Instant) -> f64 {
     }
 }
 
+/// Keep the prepaid balance and its original grant together, apart from
+/// the monthly spending cap, which may be much larger.
+pub struct CreditSummary {
+    pub paid: bool,
+    pub text: String,
+    pub monthly: Option<String>,
+}
+
 impl AccountView {
     /// Paid usage beside the condition. Once a shared window resets the
     /// account can use its plan again, even before the next report.
-    pub fn usage_credit_status(&self, now: Instant) -> Option<String> {
+    pub fn credit_summary(&self, now: Instant, next: Option<&NextView>) -> Option<CreditSummary> {
         let credits = self.usage_credits.as_ref()?;
         let full = self
             .windows
@@ -279,15 +304,26 @@ impl AccountView {
         // A refusal takes precedence over the last reported balance.
         let condition = self.condition.at(now);
         let available = credits.available && !matches!(condition, Condition::Limited { .. });
+        let needs_credits = available
+            && full
+            && !self.disabled
+            && matches!(condition, Condition::Ready | Condition::Active { .. });
+        let paid = needs_credits && next.is_none_or(|route| route.account == self.id);
+        let claude = self.provider == Provider::Claude;
         let status = if !available {
             if !full
                 && credits.used.unwrap_or_default() <= 0.0
                 && credits.balance.unwrap_or_default() <= 0.0
+                && credits.granted.unwrap_or_default() <= 0.0
             {
                 return None;
             }
             "usage credits unavailable"
-        } else if full && matches!(condition, Condition::Ready | Condition::Active { .. }) {
+        } else if needs_credits && !paid {
+            "Paid credits on standby"
+        } else if paid && claude {
+            "Using paid credits"
+        } else if paid {
             "on usage credits"
         } else {
             "usage credits available"
@@ -298,20 +334,59 @@ impl AccountView {
             None => n.to_string(),
         };
         let mut parts = vec![status.to_owned()];
-        if available && credits.unlimited {
+        // The amount spent out of the current grants can differ from
+        // this month's spend, which may cover other grants or lag behind.
+        let grant = credits
+            .balance
+            .zip(credits.granted)
+            .filter(|&(left, total)| claude && total > 0.0 && (0.0..=total).contains(&left));
+        if let Some((left, total)) = grant {
+            // Claude reports up to nine decimal places. Discard any
+            // fractional noise introduced by subtraction.
+            let spent = ((total - left) * 1e9).round() / 1e9;
+            parts.push(format!("{} left of {}", amount(left), amount(total)));
+            parts.push(format!("{} spent", amount(spent)));
+        } else if available && credits.unlimited {
             parts.push("unlimited".into());
         } else if let Some(balance) = credits.balance {
             parts.push(format!("balance {}", amount(balance)));
         }
-        match (credits.used, credits.limit) {
-            (Some(used), Some(limit)) => {
-                parts.push(format!("{} of {} used", amount(used), amount(limit)))
+        let mut monthly = Vec::new();
+        if claude {
+            if grant.is_none()
+                && let Some(used) = credits
+                    .used
+                    .filter(|u| *u > 0.0 || credits.limit != Some(0.0))
+            {
+                monthly.push(format!("{} spent this month", amount(used)));
             }
-            (Some(used), None) => parts.push(format!("{} used", amount(used))),
-            (None, Some(limit)) => parts.push(format!("{} limit", amount(limit))),
-            (None, None) => {}
+            if let Some(limit) = credits.limit.filter(|n| *n > 0.0) {
+                monthly.push(format!("{} monthly cap", amount(limit)));
+            }
+        } else {
+            match (credits.used, credits.limit) {
+                (Some(used), Some(limit)) => {
+                    parts.push(format!("{} of {} used", amount(used), amount(limit)))
+                }
+                (Some(used), None) => parts.push(format!("{} used", amount(used))),
+                (None, Some(limit)) => parts.push(format!("{} limit", amount(limit))),
+                (None, None) => {}
+            }
         }
-        Some(parts.join(" · "))
+        Some(CreditSummary {
+            paid,
+            text: parts.join(" · "),
+            monthly: (!monthly.is_empty()).then(|| monthly.join(" · ")),
+        })
+    }
+
+    /// The credit summary on a single line.
+    pub fn usage_credit_status(&self, now: Instant) -> Option<String> {
+        let summary = self.credit_summary(now, None)?;
+        Some(match summary.monthly {
+            Some(monthly) => format!("{} · {monthly}", summary.text),
+            None => summary.text,
+        })
     }
 
     /// Its window of `span` over every request.

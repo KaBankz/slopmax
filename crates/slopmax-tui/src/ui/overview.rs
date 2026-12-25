@@ -262,8 +262,17 @@ pub fn draw(app: &App, flow: &mut Flow<'_>, now: &Now) {
             for line in &lines {
                 pool_row(flow, line, now, 3);
             }
-            let (text, tone) = next_line(report, provider, now);
+            let (text, tone, next) = next_line(report, provider, now);
             flow.wrapped(&text, theme.tone(tone), 3);
+            if let Some(credits) = next.and_then(|a| a.credit_summary(now.at, None))
+                && credits.paid
+            {
+                flow.wrapped(
+                    &credits.text,
+                    theme.strong().patch(theme.tone(Tone::Warn)),
+                    3,
+                );
+            }
             flow.gap();
             let rect = Rect::new(flow.x, top, flow.width, flow.y - top);
             flow.hit(rect, Hit::Row(first + i));

@@ -225,15 +225,36 @@ describe("groups", () => {
     })
     const view = (usageCredits: UsageCredits) => new AccountView({ ...base, usageCredits })
     const paid = view(new UsageCredits({ available: true, unlimited: false, currency: "USD", used: 3.25, limit: 250 }))
-    expect(status(paid, now).text).toBe("ready · on usage credits · $3.25 of $250.00 used")
-    expect(status(paid, at(5)).text).toBe("ready · usage credits available · $3.25 of $250.00 used")
+    expect(status(paid, now).text).toBe("ready · Using paid credits · $3.25 spent this month · $250.00 monthly cap")
+    expect(status(paid, at(5)).text).toBe(
+      "ready · usage credits available · $3.25 spent this month · $250.00 monthly cap",
+    )
     expect(credits(paid, now, zone)).toBeUndefined()
+    const funded = view(
+      new UsageCredits({ available: true, unlimited: false, currency: "USD", balance: 74.85, used: 3.15, limit: 200 }),
+    )
+    expect(status(funded, now).text).toBe(
+      "ready · Using paid credits · balance $74.85 · $3.15 spent this month · $200.00 monthly cap",
+    )
+    const euros = view(
+      new UsageCredits({ available: true, unlimited: false, currency: "EUR", balance: 84.12, granted: 100 }),
+    )
+    expect(status(euros, now).text).toBe("ready · Using paid credits · 84.12 EUR left of 100 EUR · 15.88 EUR spent")
+    const codex = new AccountView({
+      ...base,
+      provider: "codex",
+      usageCredits: new UsageCredits({ available: true, unlimited: false, used: 3.25, limit: 250 }),
+    })
+    expect(status(codex, now).text).toBe("ready · on usage credits · 3.25 of 250 used")
+    expect(status(codex, now, "codex-2").text).toBe("ready · Paid credits on standby · 3.25 of 250 used")
     const prepaid = view(new UsageCredits({ available: true, unlimited: false, balance: 32.5 }))
-    expect(status(prepaid, now).text).toBe("ready · on usage credits · balance 32.5")
+    expect(status(prepaid, now).text).toBe("ready · Using paid credits · balance 32.5")
     const refused = new AccountView({ ...prepaid, condition: Condition.cases.Limited.make({ until: at(5) }) })
     expect(status(refused, now).text).toContain("usage credits unavailable · balance 32.5")
     const unlimited = view(new UsageCredits({ available: true, unlimited: true }))
-    expect(status(unlimited, now).text).toBe("ready · on usage credits · unlimited")
+    expect(status(unlimited, now).text).toBe("ready · Using paid credits · unlimited")
+    const zero = view(new UsageCredits({ available: false, unlimited: false, currency: "USD", used: 0, limit: 0 }))
+    expect(status(zero, now).text).toBe("ready · usage credits unavailable")
     const off = view(new UsageCredits({ available: false, unlimited: false }))
     expect(status(off, at(5)).text).toBe("ready")
   })
@@ -259,6 +280,55 @@ describe("where new sessions go", () => {
       tone: "muted",
     })
     expect(claude?.rows.map((row) => row.next)).toEqual([false, true, false])
+  })
+
+  test("a paid route shows the current grant on the overview and account until the shared quota resets", () => {
+    const personal = account({
+      id: "claude-5e6f7a8b",
+      provider: "claude",
+      name: "personal",
+      windows: [Window.of("7d", 100, at(5)), Window.of("7d", 100, at(10), "Opus")],
+    })
+    const usageCredits = new UsageCredits({
+      available: true,
+      unlimited: false,
+      currency: "USD",
+      balance: 84.5,
+      granted: 100,
+      used: 0,
+      limit: 500,
+    })
+    const paid = new AccountView({ ...personal, usageCredits })
+    const snapshot = new Report({ ...report, accounts: [paid] })
+    const claude = groups(snapshot, now, zone)[0]
+    const detail = "Using paid credits · $84.50 left of $100.00 · $15.50 spent"
+    expect(claude?.next).toEqual({ text: `${detail} · New sessions go to personal`, tone: "warn" })
+    expect(claude?.rows[0]?.status).toEqual({ text: `ready · ${detail}`, tone: "warn" })
+    const reset = groups(snapshot, at(5), zone)[0]
+    expect(reset?.next.tone).toBe("muted")
+    expect(reset?.next.text).not.toContain("paid credits")
+    expect(reset?.rows[0]?.status.text).toBe("ready · usage credits available · $84.50 left of $100.00 · $15.50 spent")
+  })
+
+  test("credits stay on standby while a later account takes new sessions on included quota", () => {
+    const personal = new AccountView({
+      ...account({ id: "claude-1a2b3c4d", provider: "claude", name: "personal" }),
+      windows: [Window.of("7d", 100, at(5))],
+      usageCredits: new UsageCredits({
+        available: true,
+        unlimited: false,
+        currency: "USD",
+        balance: 84.5,
+        granted: 100,
+      }),
+    })
+    const accounts = report.accounts.map((a) => (a.id === personal.id ? personal : a))
+    const claude = groups(new Report({ ...report, accounts }), now, zone)[0]
+    expect(claude?.next).toEqual(byProvider("claude")?.next)
+    expect(claude?.rows[0]?.status).toEqual({
+      text: "ready · Paid credits on standby · $84.50 left of $100.00 · $15.50 spent",
+      tone: "good",
+    })
   })
 
   test("with no account free, it says when one is back", () => {

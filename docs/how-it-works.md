@@ -58,6 +58,8 @@ For example, if a personal Claude account has spent its week and a work account 
 
 An account can show 100% used and still serve on credits. Some providers report only whether paid usage is enabled. A monthly spending cap is separate from a prepaid balance. If the provider refuses a request, slopmax respects that refusal even if the same positive balance still appears. A new balance, renewed allowance, or reset can make the account usable again. To recheck an account after an unreported change, run `slopmax account check <account>`.
 
+For Claude, slopmax reads monthly spend and the spending cap from usage, then checks the account's organization for prepaid credits. If the grants match the current balance, slopmax shows their original total and how much has been spent from them. The monthly counter can include other grants or lag behind purchases. Some organizations restrict billing access. Their usage windows still work when the balance is unavailable.
+
 ## Limit resets
 
 Claude, ChatGPT and SuperGrok accounts can hold limit resets, which reset an account's windows on the spot. Claude's are grants, such as the one Pro and Max accounts got at Claude Opus 5.5's launch, which claude.ai lists under Limit resets; ChatGPT's are its reset credits; Grok's are reset coupons, which grok.com lists in its billing. slopmax lists them with each account and redeems them:
@@ -72,7 +74,7 @@ Grok's coupons have no count in its usage, so slopmax lists them every hour. Spe
 
 ## Reading usage
 
-slopmax reads usage from Claude and Codex response headers and Codex socket events. It also checks each subscription's usage endpoint every `poll_mins` minutes (5 by default), even while requests are flowing. Full and blocked accounts are checked at least every 10 minutes when polling is on. Set `poll_mins = 0` to disable scheduled checks.
+slopmax reads usage from Claude and Codex response headers and Codex socket events. It also checks each subscription's usage endpoint every `poll_mins` minutes (5 by default), even while requests are flowing. Full and blocked accounts are checked at least every 10 minutes when polling is on. After traffic on Claude paid credits, slopmax rechecks the balance on its first scheduled pass at least a minute after the previous poll. Set `poll_mins = 0` to disable scheduled checks.
 
 A known window reset takes effect on the next request. Redeeming a reset through slopmax also takes effect immediately. Purchases and resets made elsewhere are picked up on the next usage check. Run `slopmax status --refresh` to check now.
 

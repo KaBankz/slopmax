@@ -243,30 +243,50 @@ export const conditionText = (condition: Condition, now: DateTime.DateTime): str
   }
 }
 
-/** Paid usage beside the condition. A spending limit and a prepaid balance are separate amounts. */
-export const usageCreditText = (account: AccountView, now: DateTime.Utc): string | undefined => {
+/** Whether requests would use credits, plus the amounts the provider can substantiate. */
+export const usageCreditStatus = (
+  account: AccountView,
+  now: DateTime.Utc,
+  next?: string,
+): { readonly paying: boolean; readonly text: string } | undefined => {
   const credits = account.usageCredits
   if (credits === undefined) return undefined
-  const { balance, currency, unlimited, used, limit } = credits
+  const { balance, granted, currency, unlimited, used, limit } = credits
   const available = credits.available && account.condition._tag !== "Limited"
   const full = account.windows.some((w) => w.model === undefined && usedAt(w, now) >= 100)
-  if (!available && !full && (used ?? 0) <= 0 && (balance ?? 0) <= 0) return undefined
+  if (!available && !full && (used ?? 0) <= 0 && (balance ?? 0) <= 0 && (granted ?? 0) <= 0) return undefined
   const ready = account.condition._tag === "Ready" || account.condition._tag === "Active"
-  const status = !available
-    ? "usage credits unavailable"
-    : full && ready
-      ? "on usage credits"
-      : "usage credits available"
+  const claude = account.provider === "claude"
+  const needsCredits = available && full && ready && !account.disabled
+  const paying = needsCredits && (next === undefined || next === account.id)
+  let status = available ? "usage credits available" : "usage credits unavailable"
+  if (needsCredits && !paying) status = "Paid credits on standby"
+  else if (paying) status = claude ? "Using paid credits" : "on usage credits"
   const amount = (n: number) =>
     currency === undefined ? String(n) : currency === "USD" ? money(n) : `${n} ${currency}`
   const parts = [status]
+  // Claude's monthly spending cap is independent of the prepaid grants, and monthly spend can lag.
+  const grant =
+    claude && balance !== undefined && balance >= 0 && granted !== undefined && granted > 0 && granted >= balance
   if (available && unlimited) parts.push("unlimited")
-  else if (balance !== undefined) parts.push(`balance ${amount(balance)}`)
-  if (used !== undefined && limit !== undefined) parts.push(`${amount(used)} of ${amount(limit)} used`)
+  else if (grant) {
+    // Claude's currency exponent is at most nine. Drop any subtraction noise beyond it.
+    const spent = Number((granted - balance).toFixed(9))
+    parts.push(`${amount(balance)} left of ${amount(granted)}`, `${amount(spent)} spent`)
+    return { paying, text: parts.join(" · ") }
+  } else if (balance !== undefined) parts.push(`balance ${amount(balance)}`)
+  if (claude) {
+    if (used !== undefined && (used > 0 || available)) parts.push(`${amount(used)} spent this month`)
+    if (limit !== undefined && limit > 0) parts.push(`${amount(limit)} monthly cap`)
+  } else if (used !== undefined && limit !== undefined) parts.push(`${amount(used)} of ${amount(limit)} used`)
   else if (used !== undefined) parts.push(`${amount(used)} used`)
   else if (limit !== undefined) parts.push(`${amount(limit)} limit`)
-  return parts.join(" · ")
+  return { paying, text: parts.join(" · ") }
 }
+
+/** Paid usage beside the condition. */
+export const usageCreditText = (account: AccountView, now: DateTime.Utc): string | undefined =>
+  usageCreditStatus(account, now)?.text
 
 /** A note beside an account, as every front end words it. */
 export const noteText = (note: Note): string => {

@@ -11,7 +11,7 @@ use anyhow::Result;
 
 use super::{StatusArgs, print_json};
 use crate::ui;
-use slopmax_client::api::report::{AccountView, Condition, PoolView, Report, Window};
+use slopmax_client::api::report::{AccountView, Condition, NextView, PoolView, Report, Window};
 use slopmax_client::api::{Provider, Span};
 use slopmax_core::account::Store;
 use slopmax_core::config::Config;
@@ -222,6 +222,8 @@ fn render(report: &Report, now: Timestamp) -> String {
             ui::dim(ui::pad("WEEK", CELL)),
             ui::dim("STATUS"),
         );
+        let pool = report.pools.iter().find(|p| p.provider == provider);
+        let next = pool.and_then(|p| p.next.as_ref());
         for &account in &accounts {
             index += 1;
             let name: String = account.name.chars().take(name_width).collect();
@@ -233,13 +235,12 @@ fn render(report: &Report, now: Timestamp) -> String {
                 ui::pad(account.plan.as_deref().unwrap_or("—"), PLAN),
                 window_cell(account.window(Span::FiveHours), now),
                 window_cell(account.long_window(), now),
-                status_cell(account, now),
+                status_cell(account, now, next),
             );
             scoped_rows(&mut out, account.scoped_windows(), name_width, now);
         }
-        let pool = report.pools.iter().find(|p| p.provider == provider);
         pool_row(&mut out, pool, name_width, now);
-        if let Some(next) = pool.and_then(|p| p.next.as_ref()) {
+        if let Some(next) = next {
             let name = accounts
                 .iter()
                 .find(|a| a.id == next.account)
@@ -351,7 +352,7 @@ fn metered(
             ui::pad(&name, name_width + 1),
             ui::pad("per token", PLAN),
             ui::pad(&models, width),
-            status_cell(account, now),
+            status_cell(account, now, None),
         );
     }
     index
@@ -421,7 +422,11 @@ fn window_cell(window: Option<&Window>, now: Timestamp) -> String {
     ui::pad(&cell, CELL)
 }
 
-pub(super) fn status_cell(account: &AccountView, now: Timestamp) -> String {
+pub(super) fn status_cell(
+    account: &AccountView,
+    now: Timestamp,
+    next: Option<&NextView>,
+) -> String {
     let condition = account.condition.at(now);
     // What went wrong stays in `--json` and `slopmax doctor`; here, the fix.
     let text = match &condition {
@@ -434,7 +439,17 @@ pub(super) fn status_cell(account: &AccountView, now: Timestamp) -> String {
         other => other.describe(now),
     };
     let parts: Vec<String> = std::iter::once(ui::toned(condition.tone(), text))
-        .chain(account.usage_credit_status(now).map(ui::dim))
+        .chain(account.credit_summary(now, next).map(|credits| {
+            let text = if credits.paid {
+                ui::bold(ui::yellow(credits.text))
+            } else {
+                ui::dim(credits.text)
+            };
+            match credits.monthly {
+                Some(monthly) => format!("{text} · {}", ui::dim(monthly)),
+                None => text,
+            }
+        }))
         .chain(
             account
                 .notes
@@ -574,7 +589,7 @@ mod tests {
     fn usage_credits_and_limit_resets_are_distinct() {
         let now = ts(1_000);
         let account = Account::new(ProviderId::Claude, Tokens::default());
-        let report = build(
+        let mut report = build(
             vec![account],
             |_| AccountState {
                 limits: Limits {
@@ -599,7 +614,7 @@ mod tests {
         );
         let text = render(&report, now);
         assert!(
-            text.contains("on usage credits · $3.25 of $250.00 used"),
+            text.contains("Using paid credits · $3.25 spent this month · $250.00 monthly cap"),
             "{text}"
         );
         assert!(text.contains("1 limit reset"), "{text}");
@@ -612,6 +627,40 @@ mod tests {
                 "used": 3.25, "limit": 250.0
             })
         );
+        let credits = report.accounts[0].usage_credits.as_mut().unwrap();
+        credits.balance = Some(84.50);
+        credits.granted = Some(100.0);
+        let text = render(&report, now);
+        assert!(
+            text.contains(
+                "Using paid credits · $84.50 left of $100.00 · $15.50 spent · $250.00 monthly cap"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("$3.25"), "{text}");
+
+        let mut included = report.accounts[0].clone();
+        included.id = "included".into();
+        included.name = "Included".into();
+        included.windows[0].used = 10.0;
+        included.usage_credits = None;
+        report.pools[0].next = Some(NextView {
+            account: included.id.clone(),
+            reason: slopmax_client::api::report::NextReason::OnlyOne,
+            why: "the only account with included quota".into(),
+        });
+        report.accounts.push(included);
+        let text = render(&report, now);
+        assert!(text.contains("next session → Included"), "{text}");
+        assert!(
+            text.contains("Paid credits on standby · $84.50 left of $100.00"),
+            "{text}"
+        );
+        assert!(!text.contains("Using paid credits"), "{text}");
+        report.pools[0].next.as_mut().unwrap().account = report.accounts[0].id.clone();
+        let text = render(&report, now);
+        assert!(text.contains("Using paid credits"), "{text}");
+        assert!(!text.contains("on standby"), "{text}");
     }
 
     #[test]

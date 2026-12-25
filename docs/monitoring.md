@@ -21,7 +21,9 @@ strategy reset-first · proxy running
 
 `slopmax status` (or `slopmax`, piped) shows how much of each window is used and when it resets. The pool row is the provider's accounts read as one, which is what the agents are shown (see [One account](how-it-works.md#one-account)). Limits scoped to one model, such as a weekly cap on a Claude model, are listed under their account. `--watch` keeps the display updated, `--refresh` polls the providers first, and `--json` prints the report for scripts.
 
-The CLI, terminal UI, and dashboard show [usage credits](how-it-works.md#usage-credits) beside the account's condition. “On usage credits” means the included window is full and the provider allows paid usage. The optional `usageCredits` object in the JSON report gives availability and any reported balance, spending limit, and amount used. Currency amounts are in major units, such as dollars. Codex reports credits. Limit resets are listed separately.
+The CLI, terminal UI, and dashboard show [usage credits](how-it-works.md#usage-credits) beside the account's condition. “Using paid credits” on the Claude overview means the next route has exhausted its included window and can use paid credits. “Paid credits on standby” means another account is next. These labels describe routing. The provider records the actual charges.
+
+In the JSON report, `usageCredits.available` tells you whether the account can spend credits. Claude's `enabled` setting can stay on even at a zero cap. When available, `balance` is the prepaid amount left and `granted` is the original total of the grants behind it. Their difference is the amount spent from those grants. Claude's `used` and `limit` are monthly spend and the monthly cap. T3 Code uses this pair for its **Monthly spend** bar, so 99% left means 99% of the monthly cap remains. Currency amounts are in major units, such as dollars. Codex reports credits. Limit resets are listed separately.
 
 ## Usage and cost
 

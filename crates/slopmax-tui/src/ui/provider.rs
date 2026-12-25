@@ -143,23 +143,25 @@ pub fn pool_row(flow: &mut Flow<'_>, line: &PoolLine, now: &Now, indent: u16) {
     }
 }
 
-/// Where a new session would go, and why; a warning when none can take
-/// one.
-pub fn next_line(report: &Report, provider: Provider, now: &Now) -> (String, Tone) {
+/// Where a new session would go and why, with the selected account for
+/// its credit details. Warn when no account can take a new session.
+pub fn next_line<'a>(
+    report: &'a Report,
+    provider: Provider,
+    now: &Now,
+) -> (String, Tone, Option<&'a AccountView>) {
     let accounts: Vec<&AccountView> = report
         .accounts
         .iter()
         .filter(|a| a.provider == provider)
         .collect();
-    let pool = report.pools.iter().find(|p| p.provider == provider);
-    if let Some(next) = pool.and_then(|p| p.next.as_ref()) {
-        let name = accounts
-            .iter()
-            .find(|a| a.id == next.account)
-            .map_or(next.account.as_str(), |a| a.name.as_str());
+    if let Some(next) = report.next_for(provider) {
+        let account = accounts.iter().copied().find(|a| a.id == next.account);
+        let name = account.map_or(next.account.as_str(), |a| a.name.as_str());
         return (
             format!("→ New sessions go to {name} · {}", next.why),
             Tone::Muted,
+            account,
         );
     }
     // A limit that has passed holds nothing back.
@@ -178,8 +180,9 @@ pub fn next_line(report: &Report, provider: Provider, now: &Now) -> (String, Ton
                 now.clock(until)
             ),
             Tone::Warn,
+            None,
         ),
-        None => ("No account can take a new session".into(), Tone::Warn),
+        None => ("No account can take a new session".into(), Tone::Warn, None),
     }
 }
 
@@ -197,7 +200,7 @@ pub fn draw(app: &App, provider: Provider, flow: &mut Flow<'_>, now: &Now) {
     if provider.is_subscription() {
         let lines = pool_lines(report, provider, now);
         if !lines.is_empty() {
-            let (next, tone) = next_line(report, provider, now);
+            let (next, tone, _) = next_line(report, provider, now);
             flow.section("Pool", None);
             for line in &lines {
                 pool_row(flow, line, now, 1);
@@ -464,10 +467,8 @@ fn account_rows(
         .data
         .report
         .as_ref()
-        .and_then(|r| r.pools.iter().find(|p| p.provider == account.provider))
-        .and_then(|p| p.next.as_ref())
-        .is_some_and(|n| n.account == account.id);
-    if next {
+        .and_then(|r| r.next_for(account.provider));
+    if next.is_some_and(|n| n.account == account.id) {
         title.push(Span::styled("  next", theme.tone(Tone::Accent)));
     }
     if account.pinned && !account.disabled {
@@ -506,8 +507,16 @@ fn account_rows(
     }
     flow.line(Line::from(status));
     if account.provider.is_subscription() {
-        if let Some(credits) = account.usage_credit_status(now.at) {
-            flow.wrapped(&credits, theme.tone(Tone::Accent), 2);
+        if let Some(credits) = account.credit_summary(now.at, next) {
+            let style = if credits.paid {
+                theme.strong().patch(theme.tone(Tone::Warn))
+            } else {
+                theme.tone(Tone::Accent)
+            };
+            flow.wrapped(&credits.text, style, 2);
+            if let Some(monthly) = credits.monthly {
+                flow.wrapped(&monthly, theme.muted(), 2);
+            }
         }
         for slot in columns {
             let Some(window) = account.windows.iter().find(|w| holds(w, slot)) else {

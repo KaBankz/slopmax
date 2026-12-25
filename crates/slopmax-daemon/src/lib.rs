@@ -1193,6 +1193,13 @@ fn is_due(app: &App, account: &Account, now: Timestamp, interval: SignedDuration
     // A stream of successful requests keeps window headers fresh, but
     // those headers need not include top-ups or changes to spending caps.
     let age = now.duration_since(polled);
+    // Paid Claude responses don't carry the prepaid balance. Recheck
+    // after traffic, at most once a minute, without polling idle wallets.
+    let paid_traffic = account.provider == provider::ProviderId::Claude
+        && age >= SignedDuration::from_mins(1)
+        && state.last_used.is_some_and(|at| at > polled)
+        && !state.is_blocked(now)
+        && state.limits.needs_credits(None, now);
     let window_reset = state
         .limits
         .windows
@@ -1200,6 +1207,7 @@ fn is_due(app: &App, account: &Account, now: Timestamp, interval: SignedDuration
         .filter_map(|w| w.resets_at)
         .any(|at| at > polled && at <= now);
     age >= interval
+        || paid_traffic
         || window_reset
         || ((state.is_blocked(now) || state.limits.included_exhausted(now))
             && age >= RECHECK_BLOCKED)

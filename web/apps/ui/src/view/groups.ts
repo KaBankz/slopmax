@@ -30,7 +30,7 @@ import {
   pace,
   percent,
   until,
-  usageCreditText,
+  usageCreditStatus,
 } from "@slopmax/client/format"
 import { DateTime, Duration, Option } from "effect"
 import { count, listed, lowercaseFirst, poolBasis, resetCount, titleCase } from "./words.ts"
@@ -349,14 +349,14 @@ const notes = (account: AccountView): ReadonlyArray<Label> =>
   })
 
 /** An account's condition in its tone, noting a pin unless it is turned off. */
-export const status = (account: AccountView, now: DateTime.Utc): Label => {
+export const status = (account: AccountView, now: DateTime.Utc, next?: string): Label => {
   const parts = [conditionText(account.condition, now)]
   if (account.pinned && !account.disabled) parts.push("pinned")
-  const paid = usageCreditText(account, now)
-  if (paid !== undefined) parts.push(paid)
+  const paid = usageCreditStatus(account, now, next)
+  if (paid !== undefined) parts.push(paid.text)
   return {
     text: parts.join(" · "),
-    tone: conditionTone(account.condition),
+    tone: paid?.paying && account.provider === "claude" ? "warn" : conditionTone(account.condition),
   }
 }
 
@@ -379,7 +379,7 @@ const row = (
     plan: account.plan !== undefined ? titleCase(account.plan) : keyed ? "Billed per token" : "",
     gauges: windows.map((window) => (window === undefined ? undefined : gauge(window, now, zone))),
     faded: full.map((isFull) => account.disabled || (anyFull && !isFull)),
-    status: status(account, now),
+    status: status(account, now, next),
     notes: notes(account),
     pinned: account.pinned,
     disabled: account.disabled,
@@ -402,7 +402,10 @@ const nextLine = (
 ): Label => {
   const next = pool?.next
   if (next !== undefined) {
-    const name = accounts.find((account) => account.id === next.account)?.name ?? next.account
+    const target = accounts.find((account) => account.id === next.account)
+    const name = target?.name ?? next.account
+    const paid = target?.provider === "claude" ? usageCreditStatus(target, now) : undefined
+    if (paid?.paying) return { text: `${paid.text} · New sessions go to ${name}`, tone: "warn" }
     const reason =
       next.reason === "week-ending"
         ? "a weekly or monthly limit resets within a day with quota left"

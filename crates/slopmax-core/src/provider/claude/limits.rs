@@ -169,24 +169,30 @@ pub fn pool_headers(windows: &[PoolWindow], out: &mut Vec<(HeaderName, HeaderVal
 fn usage_credits(body: &Value) -> Option<UsageCredits> {
     let extra = &body["extra_usage"];
     let spend = &body["spend"];
-    let enabled = extra["is_enabled"].as_bool();
     let active = spend["enabled"].as_bool();
-    let mut available = enabled.or(active)? && active != Some(false);
+    let enabled = extra["is_enabled"].as_bool().or(active)?
+        && active != Some(false)
+        && extra["user_disabled"] != true;
+    let mut available =
+        enabled && extra["spend_limit_reached"] != true && extra["credits_can_pay"] != "no";
     for section in [extra, spend, &extra["daily"], &extra["weekly"]] {
         if section["disabled_reason"]
             .as_str()
             .is_some_and(|s| !s.is_empty())
-            || ["utilization", "percent"]
-                .iter()
-                .any(|key| section[key].as_f64().is_some_and(|p| p >= 100.0))
         {
             available = false;
         }
     }
+    let full = |section: &Value| {
+        ["utilization", "percent"]
+            .iter()
+            .any(|key| section[key].as_f64().is_some_and(|p| p >= 100.0))
+    };
+    available &= !full(&extra["daily"]) && !full(&extra["weekly"]);
     // Older responses give cents in extra_usage. The newer spend fields
     // each give their own currency exponent, including zero for e.g. JPY.
     let mut amount = |name: &str, legacy: &str| {
-        let money = &spend[name];
+        let money = money_object(&spend[name]);
         let (minor, exponent) = if !money.is_null() {
             (&money["amount_minor"], &money["exponent"])
         } else if extra[legacy].is_null() {
@@ -194,25 +200,31 @@ fn usage_credits(body: &Value) -> Option<UsageCredits> {
         } else {
             (&extra[legacy], &extra["decimal_places"])
         };
-        let digits = if exponent.is_null() {
-            Some(2)
-        } else {
-            exponent.as_u64()
-        };
-        let (Some(minor), Some(digits @ 0..=9)) = (minor.as_f64(), digits) else {
+        let Some((minor, scale)) = minor.as_f64().zip(scale(exponent)) else {
             available = false;
             return None;
         };
-        Some(minor / 10f64.powi(digits as i32))
+        Some(minor / scale)
     };
     let limit = amount("limit", "monthly_limit");
     let used = amount("used", "used_credits");
     let balance = amount("balance", "balance");
-    let currency = [extra, &spend["used"], &spend["limit"], &spend["balance"]]
-        .iter()
-        .find_map(|m| m["currency"].as_str())
-        .unwrap_or("USD");
+    // spend.percent is rounded to whole percentages. Do not cut off
+    // paid usage early when the actual amounts still show room.
+    if used.is_none() || limit.is_none() {
+        available &= !full(extra) && !full(spend);
+    }
+    let currency = [
+        extra,
+        money_object(&spend["used"]),
+        money_object(&spend["limit"]),
+        money_object(&spend["balance"]),
+    ]
+    .iter()
+    .find_map(|m| m["currency"].as_str())
+    .unwrap_or("USD");
     Some(UsageCredits {
+        enabled: Some(enabled),
         available: available
             && limit.is_none_or(|cap| cap > used.unwrap_or(0.0).max(0.0))
             && balance.is_none_or(|b| b > 0.0),
@@ -223,6 +235,29 @@ fn usage_credits(body: &Value) -> Option<UsageCredits> {
         balance,
         ..Default::default()
     })
+}
+
+/// An amount can be a money object or a choice between money and credits.
+pub(super) fn money_object(value: &Value) -> &Value {
+    if value["money"].is_object() {
+        &value["money"]
+    } else if value["credits"].is_object() {
+        &value["credits"]
+    } else if value.get("money") == Some(&Value::Null) && value.get("credits") == Some(&Value::Null)
+    {
+        &Value::Null
+    } else {
+        value
+    }
+}
+
+pub(super) fn scale(exponent: &Value) -> Option<f64> {
+    let digits = if exponent.is_null() {
+        2
+    } else {
+        exponent.as_u64()?
+    };
+    (digits <= 9).then(|| 10f64.powi(digits as i32))
 }
 
 /// Claude `GET /api/oauth/usage`: `five_hour`, `seven_day`, and model-scoped
@@ -506,11 +541,25 @@ mod tests {
     }
 
     #[test]
+    fn rounded_spend_percent_does_not_override_exact_monthly_amounts() {
+        let body = json!({"spend":{
+            "enabled":true, "percent":100,
+            "used":{"amount_minor":9998, "currency":"USD","exponent":2},
+            "limit":{"amount_minor":10000,"currency":"USD","exponent":2},
+            "balance":{"money":null,"credits":null}
+        }});
+        assert!(from_usage(&body, ts(0)).has_usage_credits());
+    }
+
+    #[test]
     fn usage_credits_require_enablement_and_room_under_every_reported_cap() {
         for extra in [
             Value::Null,
             json!({"monthly_limit": 25000, "used_credits": 0}),
             json!({"is_enabled": false, "monthly_limit": 25000}),
+            json!({"is_enabled": true, "user_disabled": true}),
+            json!({"is_enabled": true, "spend_limit_reached": true}),
+            json!({"is_enabled": true, "credits_can_pay": "no"}),
             json!({"is_enabled": true, "disabled_reason": "out_of_credits"}),
             json!({"is_enabled": true, "monthly_limit": 0}),
             json!({"is_enabled": true, "balance": "invalid"}),

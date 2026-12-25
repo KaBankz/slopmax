@@ -3,6 +3,7 @@
 mod credits;
 pub mod limits;
 pub mod oauth;
+mod prepaid;
 pub mod wire;
 
 use anyhow::Result;
@@ -153,8 +154,15 @@ async fn usage(http: &Client, account: &Account) -> Result<Reading, UsageError> 
         body.get(*key)
             .is_some_and(|w| w.is_null() || w["utilization"].is_number())
     });
+    let mut limits = limits::from_usage(&body, Timestamp::now());
+    if let Some(credits) = &mut limits.usage_credits
+        && credits.limit != Some(0.0)
+        && credits.enabled == Some(true)
+    {
+        prepaid::read(http, account, credits).await;
+    }
     Ok(Reading {
-        limits: limits::from_usage(&body, Timestamp::now()),
+        limits,
         plan: renamed_plan(http, account).await,
         complete,
     })
@@ -349,6 +357,38 @@ mod tests {
             _ => testkit::reply(401, ""),
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn a_prepaid_lookup_is_optional_and_specific_to_the_organization() {
+        const ORG: &str = "11111111-2222-4333-8444-555555555555";
+        let url = format!("/api/oauth/organizations/{ORG}/prepaid/credits");
+        let mock = Mock::start(|seen| match seen.route() {
+            "/api/oauth/usage" => testkit::json(
+                200,
+                json!({
+                    "seven_day":{"utilization":100},
+                    "extra_usage":{"is_enabled":true,"monthly_limit":50000,"used_credits":130},
+                    "spend":{"balance": null}
+                }),
+            ),
+            _ => testkit::reply(403, ""),
+        })
+        .await;
+        let http = mock.client(&[API]);
+        let mut member = account("member");
+        for org in [None, Some("../wrong"), Some(ORG)] {
+            member.org_id = org.map(str::to_owned);
+            let reading = Claude.usage(&http, &member).await.unwrap();
+            let credits = reading.limits.usage_credits.unwrap();
+            assert_eq!(credits.balance, None);
+            assert_eq!((credits.limit, credits.used), (Some(500.0), Some(1.3)));
+            assert!(credits.available);
+        }
+        let sent = mock.seen_at(&url);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].header("authorization"), Some("Bearer member"));
+        assert_eq!(sent[0].header("anthropic-beta"), Some(oauth::OAUTH_BETA));
     }
 
     #[tokio::test]

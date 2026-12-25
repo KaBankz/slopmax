@@ -409,23 +409,34 @@ fn claude_usage(limits: &Limits, now: Timestamp) -> Value {
     let mut usage =
         json!({ "five_hour": shared("5h"), "seven_day": shared("7d"), "limits": scoped });
     if let Some(credits) = &limits.usage_credits {
+        // T3 Code reads spend.used / spend.limit, falling back to
+        // extra_usage. Keep the meter visible when a balance runs out.
+        let enabled = credits.enabled.unwrap_or(credits.available);
         let percent = credits
             .used
             .zip(credits.limit)
             .filter(|(_, cap)| *cap > 0.0)
             .map(|(used, cap)| 100.0 * used / cap);
         usage["extra_usage"] = json!({
-            "is_enabled": credits.available,
+            "is_enabled": enabled,
             "monthly_limit": credits.limit.map(cents),
             "used_credits": credits.used.map(cents),
             "utilization": percent,
             "currency": credits.currency,
             "decimal_places": 2,
         });
-        if let Some(balance) = credits.balance {
-            usage["spend"] = json!({ "balance": {
-                "amount_minor": cents(balance), "currency": credits.currency, "exponent": 2
-            }});
+        if credits.balance.is_some() || credits.used.is_some() || credits.limit.is_some() {
+            let money = |amount| {
+                json!({
+                    "amount_minor": cents(amount), "currency": credits.currency, "exponent": 2
+                })
+            };
+            usage["spend"] = json!({
+                "enabled": enabled,
+                "used": credits.used.map(money),
+                "limit": credits.limit.map(money),
+                "balance": credits.balance.map(money),
+            });
         }
     }
     usage
@@ -901,6 +912,28 @@ mod tests {
 
         let grok = Account::new(ProviderId::Grok, Tokens::default());
         assert_eq!(id_token(&grok), None);
+    }
+
+    #[test]
+    fn a_zero_or_reached_cap_keeps_the_monthly_meter_enabled() {
+        let now = Timestamp::now();
+        for cap in [0, 5000] {
+            let limits = crate::provider::claude::limits::from_usage(
+                &json!({
+                    "extra_usage": {
+                        "is_enabled":true, "monthly_limit":cap, "used_credits":cap
+                    }
+                }),
+                now,
+            );
+            assert!(!limits.has_usage_credits());
+            let usage = claude_usage(&limits, now);
+            assert_eq!(usage["extra_usage"]["is_enabled"], true);
+            assert_eq!(usage["spend"]["enabled"], true);
+            assert_eq!(usage["spend"]["used"]["amount_minor"], cap);
+            assert_eq!(usage["spend"]["limit"]["amount_minor"], cap);
+            assert!(usage["spend"]["balance"].is_null());
+        }
     }
 
     #[test]

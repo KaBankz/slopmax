@@ -188,9 +188,18 @@ impl Limits {
                 }
                 credits.used = credits.used.or(old.used);
                 credits.limit = credits.limit.or(old.limit);
+                credits.enabled = credits.enabled.or(old.enabled);
                 if old.currency.is_some() && credits.currency.is_none() {
                     credits.currency = old.currency;
                     credits.balance = credits.balance.or(old.balance);
+                    credits.granted = credits.granted.or(old.granted);
+                    // An overage status alone cannot replenish a known
+                    // empty balance or reset an exhausted monthly cap.
+                    credits.available &= credits.enabled != Some(false)
+                        && credits.balance.is_none_or(|b| b > 0.0)
+                        && credits
+                            .limit
+                            .is_none_or(|cap| cap > credits.used.unwrap_or(0.0));
                 }
             }
             self.usage_credits = Some(credits);

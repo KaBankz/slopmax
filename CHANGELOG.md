@@ -4,6 +4,11 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude's Overview and account details now highlight when requests use paid credits. They show the prepaid balance, the total of the current grants, and how much has been spent when the organization supplies these figures. The monthly cap is labeled separately.
+- The monthly spend meter in T3 Code keeps using Claude's monthly spend and cap even when credits run out. slopmax refreshes Claude's paid balance more often during use.
+
 ## [0.28.0] - 2026-12-25
 
 ### Added

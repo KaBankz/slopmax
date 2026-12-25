@@ -200,23 +200,122 @@ fn every_page_at_120_by_36() {
 }
 
 #[test]
-fn paid_usage_is_visible_beside_a_full_window() {
+fn paid_usage_is_visible_on_the_next_route_and_the_account() {
+    for page in [Page::Overview, Page::Provider(Provider::Claude)] {
+        let mut app = app(page);
+        let report = app.data.report.as_mut().unwrap();
+        report.accounts.retain(|a| a.provider == Provider::Claude);
+        report.nudges.clear();
+        let account = &mut report.accounts[0];
+        account.windows[0].used = 100.0;
+        account.usage_credits = Some(slopmax_client::api::report::UsageCredits {
+            available: true,
+            balance: Some(84.50),
+            granted: Some(100.0),
+            used: Some(3.25),
+            limit: Some(300.0),
+            currency: Some("USD".into()),
+            ..Default::default()
+        });
+        for (width, height) in [(80, 24), (120, 36)] {
+            let text = render(&mut app, width, height);
+            assert!(
+                text.contains("Using paid credits · $84.50 left of $100.00 · $15.50 spent"),
+                "{text}"
+            );
+            assert!(!text.contains("$3.25"), "{text}");
+            if page == Page::Overview {
+                assert!(text.contains("New sessions go to Spare"), "{text}");
+            } else {
+                assert!(text.contains("$300.00 monthly cap"), "{text}");
+            }
+        }
+        // An included route puts the full-window account on standby.
+        let report = app.data.report.as_mut().unwrap();
+        report.pools[0].next.as_mut().unwrap().account = report.accounts[1].id.clone();
+        let text = render(&mut app, 80, 24);
+        assert!(!text.contains("Using paid credits"), "{text}");
+        if page == Page::Overview {
+            assert!(!text.contains("Paid credits on standby"), "{text}");
+        } else {
+            assert!(
+                text.contains("Paid credits on standby · $84.50 left of $100.00 · $15.50 spent"),
+                "{text}"
+            );
+            let report = app.data.report.as_mut().unwrap();
+            report.accounts[0].windows[0].resets_at = Some(now().at);
+            let text = render(&mut app, 80, 24);
+            assert!(text.contains("usage credits available"), "{text}");
+            assert!(!text.contains("on standby"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn credit_details_keep_monthly_spending_separate_and_hide_empty_caps() {
     let mut app = app(Page::Provider(Provider::Claude));
     let account = &mut app.data.report.as_mut().unwrap().accounts[0];
     account.windows[0].used = 100.0;
     account.usage_credits = Some(slopmax_client::api::report::UsageCredits {
         available: true,
-        balance: Some(250.0),
+        balance: Some(12.75),
+        used: Some(1.25),
+        limit: Some(50.0),
         currency: Some("USD".into()),
         ..Default::default()
     });
-    for (width, height) in [(80, 24), (120, 36)] {
-        let text = render(&mut app, width, height);
-        assert!(
-            text.contains("on usage credits · balance $250.00"),
-            "{text}"
-        );
-    }
+    let text = render(&mut app, 80, 24);
+    assert!(
+        text.contains("Using paid credits · balance $12.75"),
+        "{text}"
+    );
+    assert!(
+        text.contains("$1.25 spent this month · $50.00 monthly cap"),
+        "{text}"
+    );
+
+    let account = &mut app.data.report.as_mut().unwrap().accounts[0];
+    account.usage_credits = Some(slopmax_client::api::report::UsageCredits {
+        used: Some(0.0),
+        limit: Some(0.0),
+        currency: Some("USD".into()),
+        ..Default::default()
+    });
+    let text = render(&mut app, 80, 24);
+    assert!(text.contains("usage credits unavailable"), "{text}");
+    assert!(!text.contains("$0.00"), "{text}");
+}
+
+#[test]
+fn paid_labels_respect_provider_units_and_disabled_accounts() {
+    let mut report = app(Page::Overview).data.report.unwrap();
+    let account = &mut report.accounts[0];
+    account.windows[0].used = 100.0;
+    account.usage_credits = Some(slopmax_client::api::report::UsageCredits {
+        available: true,
+        balance: Some(9.97),
+        granted: Some(10.0),
+        currency: Some("EUR".into()),
+        ..Default::default()
+    });
+    let at = now().at;
+    assert_eq!(
+        account.usage_credit_status(at).unwrap(),
+        "Using paid credits · 9.97 EUR left of 10 EUR · 0.03 EUR spent"
+    );
+    account.disabled = true;
+    assert!(!account.credit_summary(at, None).unwrap().paid);
+    account.disabled = false;
+    account.provider = Provider::Codex;
+    account.usage_credits = Some(slopmax_client::api::report::UsageCredits {
+        available: true,
+        balance: Some(40.0),
+        ..Default::default()
+    });
+    assert_eq!(
+        account.usage_credit_status(at).unwrap(),
+        "on usage credits · balance 40"
+    );
 }
 
 #[test]
@@ -492,9 +591,9 @@ fn a_limit_that_has_passed_is_not_read_as_limited() {
     for pool in &mut report.pools {
         pool.next = None;
     }
-    let (text, _) = super::provider::next_line(&report, Provider::Codex, &before);
+    let (text, _, _) = super::provider::next_line(&report, Provider::Codex, &before);
     assert!(text.contains("until 12:00"), "{text}");
-    let (text, _) = super::provider::next_line(&report, Provider::Codex, &after);
+    let (text, _, _) = super::provider::next_line(&report, Provider::Codex, &after);
     assert!(!text.contains("until"), "{text}");
 }
 
