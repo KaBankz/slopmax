@@ -99,7 +99,7 @@ fn limits_of(windows: &[(&str, f64, Option<i64>)], observed: i64) -> Limits {
             .map(|(span, used, reset)| window(span, *used, reset.map(|r| NOW + r)))
             .collect(),
         observed_at: Some(ts(observed)),
-        reset_credits: None,
+        ..Default::default()
     }
 }
 

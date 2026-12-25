@@ -92,6 +92,9 @@ pub(super) async fn accept(
     let session = agent::session(agent, &headers, b"");
     let model = routing_model(&headers).or_else(|| lacked(&app, session.as_deref()?, now));
     let (accounts, config) = (app.pool.accounts(), app.config());
+    if config.redeem_when_exhausted && app.pool.can_reset_before_paid(ProviderId::Codex, now) {
+        return refuse("a limit reset can be redeemed on the HTTP request");
+    }
     let candidates: route::Ids = match &model {
         Some(model) => {
             let table = route::Table {
@@ -134,6 +137,7 @@ pub(super) async fn accept(
     let Ok(choice) = app.pool.pick(&pick, now) else {
         return refuse("no ChatGPT account can serve now");
     };
+    drop(candidates);
     // Its refusal reaches Codex over HTTP, where a socket would only close
     // and open on the same account again.
     if app
@@ -168,6 +172,7 @@ pub(super) async fn accept(
     let origin = Origin {
         agent: agent.map(|a| a.id()),
         session,
+        model,
         machine: who.label.clone(),
         headers,
         seen: seen.clone(),
@@ -303,6 +308,7 @@ struct Turn {
 struct Origin {
     agent: Option<&'static str>,
     session: Option<String>,
+    model: Option<String>,
     /// What the ledger records as the machine it came from.
     machine: Option<String>,
     /// The handshake's headers, and what it said about where it came from.
@@ -411,6 +417,27 @@ async fn relay(
                         .await;
                     break End::Cut;
                 }
+                // Reconnect before forwarding a new turn when an earlier
+                // account or included quota is available again.
+                if turn.started.is_none()
+                    && matches!(&read, Ok(Some(Message::Text(text))) if creates_turn(text.as_bytes()))
+                    && (app.pool.should_reconnect(
+                        ProviderId::Codex,
+                        &account.id,
+                        origin.model.as_deref(),
+                        Timestamp::now(),
+                    ) || (app.config().redeem_when_exhausted
+                        && app
+                            .pool
+                            .can_reset_before_paid(ProviderId::Codex, Timestamp::now())))
+                {
+                    let _ = ends.upstream.send(&Message::Close(None)).await;
+                    let _ = ends
+                        .client
+                        .send(&Message::close(1012, "account changed, reconnect"))
+                        .await;
+                    break End::Complete;
+                }
                 match from_codex(read, &mut ends, &mut turn, moved).await {
                     // The client began closing: the upstream has a moment
                     // to answer, for the client to hear it.
@@ -501,17 +528,20 @@ async fn from_codex(
     }
 }
 
+fn creates_turn(bytes: &[u8]) -> bool {
+    sse::kind(bytes).map_or_else(
+        || rawjson::find_str(bytes, &[Seg::Key("type")]).as_deref() == Some("response.create"),
+        |kind| kind == b"response.create",
+    )
+}
+
 /// A client message on its way up: a new turn starts the clock, and on a
 /// socket that moved accounts, state bound to the old account is dropped.
 /// Only the type and model are read, in place; a conversation of
 /// megabytes is parsed only when it must be edited.
 fn outgoing(text: String, turn: &mut Turn, moved: bool) -> String {
     let bytes = text.as_bytes();
-    let creates = sse::kind(bytes).map_or_else(
-        || rawjson::find_str(bytes, &[Seg::Key("type")]).as_deref() == Some("response.create"),
-        |kind| kind == b"response.create",
-    );
-    if !creates {
+    if !creates_turn(bytes) {
         return text;
     }
     *turn = Turn {
@@ -623,9 +653,14 @@ async fn from_chatgpt(
             }
             // Codex sees the pool, not this account.
             let windows = app.pool.pooled(ProviderId::Codex, now);
-            if !windows.is_empty() {
+            if !windows.is_empty() || windows.usage_credits.is_some() {
                 let mut pooled = event;
-                limits::pool_event(&windows, &mut pooled);
+                if !windows.is_empty() {
+                    limits::pool_event(&windows, &mut pooled);
+                }
+                if let Some(credits) = &windows.usage_credits {
+                    limits::credit_event(credits, &mut pooled);
+                }
                 return forward(ends, &Message::Text(pooled.to_string())).await;
             }
         }

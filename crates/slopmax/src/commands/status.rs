@@ -434,6 +434,7 @@ pub(super) fn status_cell(account: &AccountView, now: Timestamp) -> String {
         other => other.describe(now),
     };
     let parts: Vec<String> = std::iter::once(ui::toned(condition.tone(), text))
+        .chain(account.usage_credit_status(now).map(ui::dim))
         .chain(
             account
                 .notes
@@ -490,7 +491,7 @@ mod tests {
                         resets_at: Some(ts(4_600)),
                     }],
                     observed_at: Some(now),
-                    reset_credits: None,
+                    ..Default::default()
                 },
                 ..AccountState::default()
             };
@@ -546,7 +547,7 @@ mod tests {
                     },
                 ],
                 observed_at: Some(ts(1000)),
-                reset_credits: None,
+                ..Default::default()
             },
             ..AccountState::default()
         };
@@ -567,6 +568,50 @@ mod tests {
         assert!(text.contains(" 47%"));
         assert!(text.contains("└ 7d Fable"));
         assert!(text.contains("limited · back in 1h00m"), "{text}");
+    }
+
+    #[test]
+    fn usage_credits_and_limit_resets_are_distinct() {
+        let now = ts(1_000);
+        let account = Account::new(ProviderId::Claude, Tokens::default());
+        let report = build(
+            vec![account],
+            |_| AccountState {
+                limits: Limits {
+                    windows: vec![Window::new("7d", 100.0, Some(ts(4_600)))],
+                    observed_at: Some(now),
+                    reset_credits: Some(1),
+                    usage_credits: Some(slopmax_core::limits::UsageCredits {
+                        available: true,
+                        currency: Some("USD".into()),
+                        used: Some(3.25),
+                        limit: Some(250.0),
+                        ..Default::default()
+                    }),
+                },
+                ..Default::default()
+            },
+            &Pins::new(),
+            &HashMap::new(),
+            Strategy::FillFirst,
+            true,
+            now,
+        );
+        let text = render(&report, now);
+        assert!(
+            text.contains("on usage credits · $3.25 of $250.00 used"),
+            "{text}"
+        );
+        assert!(text.contains("1 limit reset"), "{text}");
+        assert!(render(&report, ts(4_600)).contains("usage credits available"));
+        let json = serde_json::to_value(&report.accounts[0]).unwrap();
+        assert_eq!(
+            json["usageCredits"],
+            serde_json::json!({
+                "available": true, "unlimited": false, "currency": "USD",
+                "used": 3.25, "limit": 250.0
+            })
+        );
     }
 
     #[test]

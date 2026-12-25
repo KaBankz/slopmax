@@ -7,10 +7,9 @@
 //! Two decisions are kept separate, because conflating them is expensive:
 //!
 //! - **Placement** picks an account for a new session using the strategy.
-//! - **Eviction** moves an existing session only when its account can no
-//!   longer serve (refused, exhausted, disabled, or signed out). Moving a
-//!   session merely because another account looks cooler throws away the
-//!   provider-side prompt cache, which costs far more than it saves.
+//! - **Affinity** preserves a session's prompt cache within the chosen
+//!   tier. Included quota takes precedence over paid credits, and
+//!   fill-first returns to the first available account on recovery.
 //!
 //! Session affinity can be turned off, for the whole proxy or one request.
 //! Every request is then placed afresh, which spreads load at the cost of
@@ -74,6 +73,10 @@ pub struct ModelBlock {
 pub struct AccountState {
     #[serde(default)]
     pub limits: Limits,
+    /// Last usage endpoint reading. Busy accounts keep getting headers
+    /// that say nothing about their balance or spending cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polled_at: Option<Timestamp>,
     /// Quota refused: skip the account until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_until: Option<Timestamp>,
@@ -137,14 +140,8 @@ impl AccountState {
             .iter()
             .filter(|b| !b.unoffered && model.is_some_and(|m| m.eq_ignore_ascii_case(&b.model)))
             .map(|b| b.until);
-        let quota = self.limits.is_exhausted(now).then(|| {
-            self.limits
-                .exhausted_until(now)
-                .unwrap_or(now + DEFAULT_BLOCK)
-        });
-        [self.blocked_until, quota]
+        self.limited_until(now)
             .into_iter()
-            .flatten()
             .chain(model_block)
             .filter(|at| *at > now)
             .max()
@@ -299,6 +296,8 @@ pub enum Reason {
     Pinned,
     /// No other account of the provider can serve.
     OnlyReady,
+    /// Other accounts could serve only by spending usage credits.
+    OnlyIncluded,
     /// Its week resets within the day with quota to spare (reset-first).
     WeekEndsSoonest,
     /// Its used quota resets soonest (reset-first).
@@ -317,6 +316,7 @@ impl Reason {
         match self {
             Self::Pinned => "pinned for new sessions",
             Self::OnlyReady => "the only account ready",
+            Self::OnlyIncluded => "the only account with included quota",
             Self::WeekEndsSoonest => "its week resets within the day with quota to spare",
             Self::ResetsSoonest => "its quota resets soonest",
             Self::FirstInOrder => "first in priority order",
@@ -423,6 +423,44 @@ const MOVES_KEPT: usize = 256;
 pub type PoolHeaders = Arc<[(HeaderName, HeaderValue)]>;
 
 impl Inner {
+    /// A pin, a session binding and the strategy all operate within the
+    /// same tier. Only spend credits if no eligible plan has room.
+    fn prefer_included(&self, ready: &mut Candidates<'_>, model: Option<&str>, now: Timestamp) {
+        let included = |a: &&Arc<Account>| {
+            self.states
+                .get(&a.id)
+                .is_none_or(|s| !s.limits.needs_credits(model, now))
+        };
+        if ready.len() > 1 && ready.iter().any(included) {
+            ready.retain(|a| included(a));
+        }
+    }
+
+    /// Accounts for a fresh request with no exclusions. Both the status
+    /// preview and a socket between turns use the same snapshot. The
+    /// second result says whether paid accounts were set aside.
+    fn ready(
+        &self,
+        provider: ProviderId,
+        model: Option<&str>,
+        now: Timestamp,
+    ) -> (Candidates<'_>, bool) {
+        let mut ready: Candidates<'_> = self
+            .accounts
+            .iter()
+            .filter(|a| a.provider == provider && !a.disabled && a.auth_error.is_none())
+            .filter(|a| {
+                self.states
+                    .get(&a.id)
+                    .is_none_or(|s| s.blocked(model, now).is_ok() && !s.lacks(model, now))
+            })
+            .collect();
+        let count = ready.len();
+        self.prefer_included(&mut ready, model, now);
+        let skipped_paid = ready.len() < count;
+        (ready, skipped_paid)
+    }
+
     /// See [`Pool::pooled`]. Each account counts by its share of the pool,
     /// as [`pricing::shares`](crate::pricing::shares) gives it, worked out
     /// here in two passes over the accounts.
@@ -472,6 +510,11 @@ impl Inner {
 pub struct Pool {
     routing: Mutex<Routing>,
     inner: Mutex<Inner>,
+}
+
+enum ReadingSource {
+    Poll { complete: bool },
+    Response,
 }
 
 impl Pool {
@@ -687,7 +730,8 @@ impl Pool {
             .and_then(|s| inner.sessions.get(&req.provider)?.get(s))
             .filter(|b| now.duration_since(b.last_used) < routing.session_ttl)
             .map(|b| b.account.as_str());
-        let sticky = req.affinity.unwrap_or(routing.affinity);
+        let sticky =
+            req.affinity.unwrap_or(routing.affinity) && routing.strategy != Strategy::FillFirst;
         let pinned = inner.pins.get(&req.provider).map(String::as_str);
 
         // One pass over the accounts. Those already tried for this request
@@ -700,12 +744,11 @@ impl Pool {
         // Why it couldn't, when it couldn't; none found means it isn't
         // among the accounts the request may use.
         let mut bound_why = None;
-        let mut ready: SmallVec<[&Arc<Account>; 8]> = SmallVec::new();
+        let mut ready = Candidates::new();
         // Accounts whose plans were found not to offer the model.
-        let mut lacking: SmallVec<[&Arc<Account>; 8]> = SmallVec::new();
+        let mut lacking = Candidates::new();
         let mut soonest: Option<Timestamp> = None;
         let mut busy = false;
-        let (mut kept, mut pin) = (None, None);
         let accounts = inner.accounts.iter().filter(|a| {
             a.provider == req.provider
                 && !a.disabled
@@ -738,12 +781,6 @@ impl Pool {
                 }
                 Ok(()) if !tried => {
                     bound_ready |= bound == Some(account.id.as_str());
-                    if sticky && kept.is_none() && bound == Some(account.id.as_str()) {
-                        kept = Some(account);
-                    }
-                    if pin.is_none() && pinned == Some(account.id.as_str()) {
-                        pin = Some(account);
-                    }
                     ready.push(account);
                 }
                 Ok(()) => {}
@@ -768,9 +805,12 @@ impl Pool {
             ready = lacking;
         }
 
-        // Keep the session where it is whenever its account can still serve.
-        let chosen = kept
-            .or(pin)
+        inner.prefer_included(&mut ready, req.model, now);
+        let find = |id: &str| ready.iter().copied().find(|a| a.id == id);
+        let chosen = bound
+            .filter(|_| sticky)
+            .and_then(find)
+            .or_else(|| pinned.and_then(find))
             .or_else(|| place(routing.strategy, &ready, inner, now));
         let Some(account) = chosen.map(Arc::clone) else {
             let title = req.provider.spec().title;
@@ -853,17 +893,7 @@ impl Pool {
     pub fn next(&self, provider: ProviderId, now: Timestamp) -> Option<Next> {
         let strategy = self.routing().strategy;
         let inner = self.lock();
-        let ready: Vec<&Arc<Account>> = inner
-            .accounts
-            .iter()
-            .filter(|a| a.provider == provider && !a.disabled && a.auth_error.is_none())
-            .filter(|a| {
-                inner
-                    .states
-                    .get(&a.id)
-                    .is_none_or(|s| s.blocked(None, now).is_ok())
-            })
-            .collect();
+        let (ready, skipped_paid) = inner.ready(provider, None, now);
         let next = |account: &Account, reason| {
             Some(Next {
                 account: account.id.clone(),
@@ -881,6 +911,7 @@ impl Pool {
             .filter(|a| a.priority == chosen.priority)
             .count();
         let reason = match strategy {
+            _ if skipped_paid && ready.len() == 1 => Reason::OnlyIncluded,
             _ if top == 1 => Reason::OnlyReady,
             Strategy::ResetFirst => {
                 let urgency = inner.states.get(&chosen.id).map(|s| s.limits.urgency(now));
@@ -895,6 +926,56 @@ impl Pool {
             Strategy::RoundRobin => Reason::NextInTurn,
         };
         next(chosen, reason)
+    }
+
+    /// Preserve opt-in automatic redemption when a full plan could
+    /// otherwise keep serving requests on paid usage credits.
+    pub fn can_reset_before_paid(&self, provider: ProviderId, now: Timestamp) -> bool {
+        let inner = self.lock();
+        let mut paid = false;
+        let mut reset = false;
+        for account in inner
+            .accounts
+            .iter()
+            .filter(|a| a.provider == provider && !a.disabled && a.auth_error.is_none())
+        {
+            let Some(state) = inner.states.get(&account.id) else {
+                return false;
+            };
+            if !state.is_blocked(now) {
+                if !state.limits.included_exhausted(now) {
+                    return false;
+                }
+                paid = true;
+            }
+            reset |= state.credits_left(now) > 0;
+        }
+        paid && reset
+    }
+
+    /// Whether a long-lived connection should reopen on another account.
+    /// Preview only, so the actual pick still sees the move and drops any
+    /// state tied to the previous login.
+    pub fn should_reconnect(
+        &self,
+        provider: ProviderId,
+        id: &str,
+        model: Option<&str>,
+        now: Timestamp,
+    ) -> bool {
+        let strategy = self.routing().strategy;
+        let inner = self.lock();
+        let (ready, _) = inner.ready(provider, model, now);
+        if strategy != Strategy::FillFirst {
+            return !ready.is_empty() && !ready.iter().any(|a| a.id == id);
+        }
+        let pinned = inner.pins.get(&provider);
+        ready
+            .iter()
+            .copied()
+            .find(|a| pinned == Some(&a.id))
+            .or_else(|| place(strategy, &ready, &inner, now))
+            .is_some_and(|a| a.id != id)
     }
 
     /// Records a successful request: binds the session and clears throttling.
@@ -917,28 +998,49 @@ impl Pool {
     /// the account last showed (a failed poll, a refused sign-in) is past.
     /// A `complete` reading also drops the windows it leaves out.
     pub fn record_reading(&self, id: &str, limits: Limits, complete: bool, now: Timestamp) {
-        self.fold(id, limits, complete, now);
-        self.lock().clear_error(id);
+        self.fold(id, limits, ReadingSource::Poll { complete }, now);
     }
 
     /// Folds a usage reading into the account's limits.
     pub fn observe(&self, id: &str, limits: Limits, now: Timestamp) {
-        self.fold(id, limits, false, now);
+        self.fold(id, limits, ReadingSource::Response, now);
     }
 
     /// Folds a reading in under one lock, so no reader sees the windows a
     /// `complete` reading drops before it adds its own.
-    fn fold(&self, id: &str, limits: Limits, complete: bool, now: Timestamp) {
+    fn fold(&self, id: &str, limits: Limits, source: ReadingSource, now: Timestamp) {
         let mut inner = self.lock();
         let state = inner.state_mut(id);
-        if complete {
-            state.limits.keep_slots(&limits);
+        let restored = state.limits.credits_restored(&limits);
+        // An externally reset model window lifts its own quota refusal.
+        // Never infer that an account gained access to an unoffered model.
+        state.model_blocks.retain(|b| {
+            b.unoffered
+                || !limits
+                    .windows
+                    .iter()
+                    .any(|w| w.scoped_to(&b.model) && !w.is_full(now))
+        });
+        let shared = limits.windows.iter().any(|w| w.model.is_none())
+            || matches!(source, ReadingSource::Poll { complete: true });
+        if let ReadingSource::Poll { complete } = source {
+            if complete {
+                state.limits.keep_slots(&limits);
+            }
+            // Polls replace the credit reading, even when a provider
+            // stops reporting it. Response headers are partial.
+            state.limits.usage_credits = None;
+            state.polled_at = Some(now);
+            state.last_error = None;
         }
         let lapsed = state.limits.lapsed(&limits, now);
         state.limits.merge(limits);
         // A fresh reading below the limit proves an earlier block has lifted,
         // often well before the advertised reset.
-        if state.blocked_until.is_some() && !state.limits.is_exhausted(now) {
+        if restored && state.limits.has_usage_credits() {
+            state.model_blocks.retain(|b| b.unoffered);
+            state.blocked_until = None;
+        } else if shared && !state.limits.included_exhausted(now) {
             state.blocked_until = None;
         }
         inner
@@ -1129,7 +1231,7 @@ impl Pool {
     pub fn pooled_headers(&self, provider: ProviderId, now: Timestamp) -> Option<PoolHeaders> {
         let mut inner = self.lock();
         let windows = inner.pooled(provider, now);
-        if windows.is_empty() {
+        if windows.is_empty() && windows.usage_credits.is_none() {
             return None;
         }
         let shown = &mut inner.shown;
@@ -1141,6 +1243,9 @@ impl Pool {
         }
         let mut rendered = Vec::new();
         provider.get().pool_headers(&windows, &mut rendered);
+        if let Some(credits) = &windows.usage_credits {
+            provider.get().credit_headers(credits, &mut rendered);
+        }
         let rendered = PoolHeaders::from(rendered);
         let entry = (provider, windows, Arc::clone(&rendered));
         match at {
@@ -1220,6 +1325,8 @@ impl Pool {
         counts
     }
 }
+
+type Candidates<'a> = SmallVec<[&'a Arc<Account>; 8]>;
 
 /// Placement for a session without a usable binding.
 fn place<'a>(
@@ -1311,7 +1418,7 @@ mod tests {
         Limits {
             windows,
             observed_at: Some(ts(1000)),
-            reset_credits: None,
+            ..Default::default()
         }
     }
 
@@ -1771,13 +1878,191 @@ mod tests {
     fn sessions_expire_after_ttl() {
         let a = account(ProviderId::Claude, "a", 1);
         let b = account(ProviderId::Claude, "b", 2);
-        let pool = pool(Strategy::FillFirst, &[&a, &b]);
+        let pool = pool(Strategy::RoundRobin, &[&a, &b]);
         pool.block(&a.id, ts(1500), None, "limit");
         assert_eq!(pick(&pool, Some("s"), 1000).unwrap(), b.id);
         // Within the TTL the session stays on b even though a is back.
         assert_eq!(pick(&pool, Some("s"), 2000).unwrap(), b.id);
         // After an idle hour it is placed afresh.
         assert_eq!(pick(&pool, Some("s"), 2000 + 3601).unwrap(), a.id);
+    }
+
+    #[test]
+    fn fill_first_returns_a_live_session_to_a_recovered_account() {
+        let a = account(ProviderId::Claude, "a", 1);
+        let b = account(ProviderId::Claude, "b", 2);
+        let pool = pool_of(&[&a, &b]);
+        let session = Some("s");
+        let full = || limits(vec![window("7d", 100.0, Some(2000))]);
+        pool.observe(&a.id, full(), ts(1000));
+        assert_eq!(pick(&pool, session, 1000).unwrap(), b.id);
+        // Redeemed externally, ahead of the advertised reset.
+        pool.record_reading(
+            &a.id,
+            limits(vec![window("7d", 0.0, None)]),
+            false,
+            ts(1001),
+        );
+        assert_eq!(pick(&pool, session, 1002).unwrap(), a.id);
+        pool.observe(&a.id, full(), ts(1003));
+        assert_eq!(pick(&pool, session, 1004).unwrap(), b.id);
+        // Redeemed through slopmax.
+        pool.record_reset(&a.id, ts(1005), None);
+        assert_eq!(pick(&pool, session, 1006).unwrap(), a.id);
+        pool.observe(&a.id, full(), ts(1007));
+        assert_eq!(pick(&pool, session, 1008).unwrap(), b.id);
+        // Natural reset, without waiting for another poll.
+        assert_eq!(pick(&pool, session, 2000).unwrap(), a.id);
+        // A complete usage reply can show null for each reset window.
+        pool.block(&a.id, ts(9000), None, "spent");
+        pool.record_reading(&a.id, limits(vec![]), false, ts(2001));
+        assert_eq!(pick(&pool, session, 2001).unwrap(), b.id);
+        pool.record_reading(&a.id, limits(vec![]), true, ts(2002));
+        assert_eq!(pick(&pool, session, 2002).unwrap(), a.id);
+    }
+
+    fn funded(balance: f64) -> Limits {
+        Limits {
+            usage_credits: Some(crate::limits::UsageCredits {
+                available: balance > 0.0,
+                balance: Some(balance),
+                ..Default::default()
+            }),
+            ..limits(vec![window("7d", 100.0, Some(9000))])
+        }
+    }
+
+    #[test]
+    fn included_quota_comes_before_paid_priority_pins_and_affinity() {
+        for strategy in Strategy::ALL {
+            let mut a = account(ProviderId::Claude, "a", 1);
+            a.priority = 10;
+            let b = account(ProviderId::Claude, "b", 2);
+            let pool = pool(strategy, &[&a, &b]);
+            pool.pin(ProviderId::Claude, &a.id);
+            pool.observe(&a.id, funded(250.0), ts(1000));
+            pool.observe(
+                &b.id,
+                limits(vec![window("5h", 100.0, Some(2000))]),
+                ts(1000),
+            );
+            assert_eq!(pick(&pool, Some("s"), 1000).unwrap(), a.id);
+            assert!(!pool.state(&a.id).is_blocked(ts(1000)));
+            assert_eq!(pool.state(&a.id).limited_until(ts(1000)), None);
+            let next = pool.next(ProviderId::Claude, ts(2000)).unwrap();
+            assert_eq!(next.account, b.id);
+            assert_eq!(next.reason, Reason::OnlyIncluded);
+            assert_eq!(pick(&pool, Some("s"), 2000).unwrap(), b.id);
+        }
+    }
+
+    #[test]
+    fn a_refusal_wins_over_an_unchanged_balance_until_a_top_up() {
+        let a = account(ProviderId::Claude, "a", 1);
+        let b = account(ProviderId::Claude, "b", 2);
+        let pool = pool_of(&[&a, &b]);
+        for id in [&a.id, &b.id] {
+            pool.record_reading(id, funded(3.0), true, ts(1000));
+        }
+        pool.block(&a.id, ts(9000), None, "usage limit reached");
+        pool.record_reading(&a.id, funded(3.0), true, ts(1001));
+        assert_eq!(pick(&pool, Some("s"), 1001).unwrap(), b.id);
+        pool.record_reading(&a.id, funded(253.0), true, ts(1002));
+        assert_eq!(pick(&pool, Some("s"), 1002).unwrap(), a.id);
+        let windows = limits(vec![window("7d", 100.0, Some(9000))]);
+        pool.observe(&a.id, windows.clone(), ts(1003));
+        assert_eq!(pick(&pool, Some("s"), 1003).unwrap(), a.id);
+        // A new poll that no longer reports credits drops the old balance.
+        pool.record_reading(&a.id, windows, true, ts(1004));
+        pool.record_reading(&b.id, funded(0.0), true, ts(1004));
+        assert_eq!(
+            pick(&pool, Some("s"), 1004).unwrap_err().until,
+            Some(ts(9000))
+        );
+    }
+
+    #[test]
+    fn pooled_credits_follow_balance_changes_and_refusals() {
+        let provider = ProviderId::Codex;
+        let a = account(provider, "a", 1);
+        let b = account(provider, "b", 2);
+        let pool = pool_of(&[&a, &b]);
+        let now = ts(1000);
+        let balance = || {
+            pool.pooled_headers(provider, now)
+                .unwrap()
+                .iter()
+                .find(|(name, _)| name == "x-codex-credits-balance")
+                .map(|(_, value)| value.to_str().unwrap().parse::<f64>().unwrap())
+        };
+        pool.observe(&a.id, funded(2.0), now);
+        pool.observe(&b.id, funded(3.0), now);
+        assert_eq!(balance(), Some(5.0));
+        let mut update = funded(4.0);
+        update.windows.clear();
+        pool.observe(&a.id, update.clone(), now);
+        assert_eq!(balance(), Some(7.0));
+        pool.block(&a.id, ts(3000), None, "refused");
+        assert_eq!(balance(), Some(3.0));
+        update.usage_credits.as_mut().unwrap().balance = None;
+        pool.observe(&b.id, update, now);
+        assert_eq!(balance(), None);
+        assert!(pool.pooled(provider, now).usage_credits.unwrap().available);
+    }
+
+    #[test]
+    fn a_partial_header_keeps_the_deadline_and_the_workspace_cap() {
+        let a = account(ProviderId::Codex, "a", 1);
+        let pool = pool_of(&[&a]);
+        let mut capped = funded(20.0);
+        let credits = capped.usage_credits.as_mut().unwrap();
+        credits.available = false;
+        credits.limit = Some(10.0);
+        credits.used = Some(10.0);
+        pool.record_reading(&a.id, capped, true, ts(1000));
+        let mut partial = funded(20.0);
+        partial.windows[0].resets_at = None;
+        pool.observe(&a.id, partial, ts(1010));
+        let state = pool.state(&a.id);
+        assert!(!state.limits.has_usage_credits());
+        assert_eq!(state.limited_until(ts(1010)), Some(ts(9000)));
+        assert!(!state.is_blocked(ts(9000)));
+        pool.record_reading(&a.id, funded(20.0), true, ts(1020));
+        assert!(!pool.state(&a.id).is_blocked(ts(1020)));
+    }
+
+    #[test]
+    fn only_the_requested_models_window_can_move_a_session_to_avoid_paid_usage() {
+        let a = account(ProviderId::Claude, "a", 1);
+        let b = account(ProviderId::Claude, "b", 2);
+        let pool = pool_of(&[&a, &b]);
+        let mut scoped = funded(250.0);
+        scoped.windows[0].model = Some("Fable".into());
+        pool.record_reading(&a.id, scoped.clone(), true, ts(1000));
+        let next = |model| {
+            pool.pick(
+                &Pick {
+                    provider: ProviderId::Claude,
+                    affinity: None,
+                    housekeeping: false,
+                    session: Some("s"),
+                    model: Some(model),
+                    candidates: None,
+                    exclude: &[],
+                },
+                ts(1010),
+            )
+            .unwrap()
+            .account
+            .id
+            .clone()
+        };
+        assert_eq!(next("claude-fable-5-2"), b.id);
+        assert_eq!(next("claude-sonnet"), a.id);
+        pool.block(&a.id, ts(9000), Some("claude-fable-5-2"), "overage cap");
+        scoped.windows[0].used = 0.0;
+        pool.record_reading(&a.id, scoped, true, ts(1001));
+        assert_eq!(next("claude-fable-5-2"), a.id);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use super::{
 };
 use crate::account::Account;
 use crate::auth::{Grant, LoginOptions, Prompt, RefreshError};
-use crate::limits::{self, Limits, Window};
+use crate::limits::{self, Limits, UsageCredits, Window};
 use crate::net::Client;
 use crate::provider::codex::wire as responses;
 use crate::time::{SignedDuration, Timestamp};
@@ -121,11 +121,9 @@ impl Provider for Grok {
         now: Timestamp,
     ) -> Verdict {
         match status {
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::PAYMENT_REQUIRED => {
-                refusal(status, headers, body, now)
-            }
-            // A token xAI invalidated early comes back as a 403.
-            StatusCode::FORBIDDEN if bad_credentials(body) => Verdict::Unauthorized,
+            StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::PAYMENT_REQUIRED
+            | StatusCode::FORBIDDEN => refusal(status, headers, body, now),
             StatusCode::BAD_REQUEST if responses::rejects_account_state(body) => {
                 Verdict::StaleState
             }
@@ -134,15 +132,26 @@ impl Provider for Grok {
     }
 }
 
-/// Classifies a 429 or 402. A spent allowance keeps the account out until
-/// xAI says, else until the pool's default; anything else is throttling.
+/// A spent allowance keeps the account out until xAI says, else until
+/// the pool's default. Other 429s indicate temporary throttling.
 fn refusal(status: StatusCode, headers: &HeaderMap, body: &[u8], now: Timestamp) -> Verdict {
     let until = limits::retry_after(headers, now);
     let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    if status == StatusCode::FORBIDDEN {
+        // xAI returns 403 for invalidated tokens and legacy credit denials.
+        if bad_credentials(&text) {
+            return Verdict::Unauthorized;
+        }
+        if text.contains("run out of credits") {
+            return Verdict::Exhausted { until, model: None };
+        }
+        return Verdict::of_status(status, body);
+    }
     let spent = status == StatusCode::PAYMENT_REQUIRED
         || [
             "usage_limit_reached",
             "usage_pool_exhausted",
+            "credit_balance_exhausted",
             "usage-exhausted",
             "usage limit",
             "included free usage",
@@ -159,15 +168,14 @@ fn refusal(status: StatusCode, headers: &HeaderMap, body: &[u8], now: Timestamp)
 }
 
 /// Whether a 403 says the access token is no longer valid.
-fn bad_credentials(body: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+fn bad_credentials(text: &str) -> bool {
     text.contains("bad-credentials")
         || text.contains("could not be validated")
         || text.contains("invalid or expired credentials")
 }
 
 /// `GET /billing?format=credits`: the share of the plan's allowance used,
-/// and when its period ends.
+/// when its period ends, and the remaining prepaid balance.
 async fn usage(http: &Client, account: &Account) -> Result<Reading, UsageError> {
     let response = http
         .get(format!("{API}/billing?format=credits"))
@@ -183,11 +191,14 @@ async fn usage(http: &Client, account: &Account) -> Result<Reading, UsageError> 
         Some(_) => None,
         None => plan(http, account).await,
     };
-    // One window, whose span can change: a reading replaces the last.
+    // The single window can change span. A balance-only update, though,
+    // is no evidence that a previously full window has reset.
+    let complete = !limits.windows.is_empty()
+        || body.get("config").unwrap_or(&body)["monthlyLimit"]["val"] == 0;
     Ok(Reading {
         limits,
         plan,
-        complete: true,
+        complete,
     })
 }
 
@@ -202,7 +213,26 @@ fn from_billing(body: &Value, now: Timestamp) -> Limits {
         windows: window.into_iter().collect(),
         observed_at: Some(now),
         reset_credits: None,
+        usage_credits: prepaid(config),
     }
+}
+
+/// Grok Build reads purchased credit as signed USD cents. Credits can
+/// carry an accounting minus sign, and protobuf encodes zero as `{}`.
+/// The legacy on-demand cap is a postpaid spending limit, not a balance.
+fn prepaid(config: &Value) -> Option<UsageCredits> {
+    let amount = config.get("prepaidBalance")?.as_object()?;
+    let cents = if amount.is_empty() {
+        0
+    } else {
+        amount.get("val")?.as_i64()?.checked_abs()?
+    };
+    Some(UsageCredits {
+        available: cents > 0,
+        balance: Some(cents as f64 / 100.0),
+        currency: Some("USD".into()),
+        ..UsageCredits::default()
+    })
 }
 
 fn credits(config: &Value) -> Option<Window> {
@@ -369,6 +399,18 @@ mod tests {
             Verdict::Unauthorized
         );
         assert_eq!(verdict(403, &none, "team blocked"), Verdict::Forbidden);
+        for (status, body) in [
+            (403, "You have run out of credits"),
+            (429, r#"{"code":"credit_balance_exhausted"}"#),
+        ] {
+            assert_eq!(
+                verdict(status, &later, body),
+                Verdict::Exhausted {
+                    until: Some(now + SignedDuration::from_secs(30)),
+                    model: None
+                }
+            );
+        }
         assert_eq!(
             verdict(
                 400,
@@ -423,6 +465,15 @@ mod tests {
             "2026-11-22T02:04:46.180Z".parse::<Timestamp>().ok()
         );
         assert_eq!(limits.observed_at, Some(now));
+        assert_eq!(
+            limits.usage_credits,
+            Some(UsageCredits {
+                available: true,
+                balance: Some(87.88),
+                currency: Some("USD".into()),
+                ..UsageCredits::default()
+            })
+        );
 
         let monthly = json!({ "config": {
             "currentPeriod": { "type": "USAGE_PERIOD_TYPE_MONTHLY" },
@@ -440,6 +491,44 @@ mod tests {
         } });
         assert_eq!(from_billing(&measured, now).windows[0].span, "30d");
         assert!(from_billing(&json!({}), now).windows.is_empty());
+    }
+
+    #[test]
+    fn purchased_credits_are_separate_from_the_plan_and_legacy_on_demand() {
+        let now = Timestamp::from_second(1_000).unwrap();
+        let reading = |balance: Value| {
+            from_billing(
+                &json!({
+                    "creditUsagePercent": 100,
+                    "prepaidBalance": balance,
+                    "onDemandCap": { "val": 5000 },
+                }),
+                now,
+            )
+        };
+        let limits = reading(json!({ "val": -25000 }));
+        assert!(limits.included_exhausted(now));
+        assert!(!limits.is_exhausted(now));
+        assert_eq!(limits.reset_credits, None);
+        let credits = limits.usage_credits.unwrap();
+        assert!(credits.available);
+        assert_eq!(credits.balance, Some(250.0));
+        for empty in [json!({}), json!({ "val": 0 })] {
+            let limits = reading(empty);
+            assert!(limits.is_exhausted(now));
+            let credits = limits.usage_credits.unwrap();
+            assert!(!credits.available);
+            assert_eq!(credits.balance, Some(0.0));
+        }
+        for invalid in [
+            Value::Null,
+            json!({ "val": "bad" }),
+            json!({ "val": i64::MIN }),
+        ] {
+            assert!(reading(invalid).usage_credits.is_none());
+        }
+        let legacy = json!({ "onDemandCap": { "val": 5000 }, "onDemandUsed": {} });
+        assert!(from_billing(&legacy, now).usage_credits.is_none());
     }
 
     #[test]

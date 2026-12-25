@@ -506,6 +506,9 @@ fn account_rows(
     }
     flow.line(Line::from(status));
     if account.provider.is_subscription() {
+        if let Some(credits) = account.usage_credit_status(now.at) {
+            flow.wrapped(&credits, theme.tone(Tone::Accent), 2);
+        }
         for slot in columns {
             let Some(window) = account.windows.iter().find(|w| holds(w, slot)) else {
                 continue;

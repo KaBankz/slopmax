@@ -5,7 +5,8 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 
 use crate::limits::{
-    Limits, PoolWindow, Refusal, Window, header_f64, header_time, parse_time, retry_after, span_for,
+    Limits, PoolWindow, Refusal, UsageCredits, Window, header, header_f64, header_time, parse_time,
+    retry_after, span_for,
 };
 use crate::time::{SignedDuration, Timestamp};
 
@@ -41,6 +42,10 @@ static SLOTS: [Slot; 2] = [
     },
 ];
 
+const HAS_CREDITS: &str = "x-codex-credits-has-credits";
+const UNLIMITED: &str = "x-codex-credits-unlimited";
+const BALANCE: &str = "x-codex-credits-balance";
+
 /// Codex: `x-codex-{primary,secondary}-{used-percent,window-minutes,reset-at}`.
 pub fn from_headers(headers: &HeaderMap, now: Timestamp) -> Option<Limits> {
     let windows: Vec<Window> = SLOTS
@@ -52,7 +57,87 @@ pub fn from_headers(headers: &HeaderMap, now: Timestamp) -> Option<Limits> {
             window(used, minutes.map(|m| (m * 60.0) as i64), reset)
         })
         .collect();
-    Limits::observed(windows, now)
+    let flag = |name: &'static str| match header(headers, name)? {
+        v if v == "1" || v.eq_ignore_ascii_case("true") => Some(true),
+        v if v == "0" || v.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
+    };
+    let raw = header(headers, BALANCE).filter(|v| !v.is_empty());
+    let balance = raw.and_then(decimal);
+    let usage_credits = credits(
+        flag(HAS_CREDITS),
+        flag(UNLIMITED),
+        balance,
+        (raw.is_some() && balance.is_none())
+            || workspace_limit(header(headers, "x-codex-rate-limit-reached-type")),
+    );
+    Limits::observed(windows, usage_credits, now)
+}
+
+fn decimal(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Workspace spending controls can deny use of a positive shared balance.
+/// An ordinary `rate_limit_reached` only describes the included allowance.
+fn workspace_limit(kind: Option<&str>) -> bool {
+    matches!(
+        kind,
+        Some(
+            "workspace_member_credits_depleted"
+                | "workspace_owner_credits_depleted"
+                | "workspace_member_usage_limit_reached"
+                | "workspace_owner_usage_limit_reached"
+        )
+    )
+}
+
+/// ChatGPT can hide the amount of a workspace's credits. An affirmative
+/// flag then suffices, but a visible zero or negative balance is spent.
+fn credits(
+    has_credits: Option<bool>,
+    unlimited: Option<bool>,
+    balance: Option<f64>,
+    blocked: bool,
+) -> Option<UsageCredits> {
+    if has_credits.is_none() && unlimited.is_none() && balance.is_none() && !blocked {
+        return None;
+    }
+    let unlimited = unlimited.unwrap_or(false);
+    let funded = has_credits == Some(true) && balance.is_none_or(|v| v > 0.0);
+    Some(UsageCredits {
+        available: !blocked && (unlimited || funded),
+        unlimited,
+        balance,
+        ..UsageCredits::default()
+    })
+}
+
+/// Both /wham/usage and socket events carry a top-level `credits` object.
+fn credits_from_json(body: &Value) -> Option<UsageCredits> {
+    let amount = |v: &Value| v.as_f64().or_else(|| decimal(v.as_str()?));
+    let status = &body["credits"];
+    let balance = amount(&status["balance"]);
+    let control = &body["spend_control"];
+    let mut reading = credits(
+        status["has_credits"].as_bool(),
+        status["unlimited"].as_bool(),
+        balance,
+        (!status["balance"].is_null() && balance.is_none())
+            || control["reached"] == true
+            || workspace_limit(body["rate_limit_reached_type"]["type"].as_str()),
+    )?;
+    // The account's monthly cap and the workspace's balance are separate.
+    // Only show the cap when it uses the same credit units as the balance.
+    let cap = &control["individual_limit"];
+    if cap["unit"].is_null() || cap["unit"] == "credit" {
+        reading.used = amount(&cap["used"]);
+        reading.limit = amount(&cap["limit"]);
+        if let Some(limit) = reading.limit {
+            reading.available &= limit > reading.used.unwrap_or(0.0).max(0.0);
+        }
+    }
+    Some(reading)
 }
 
 /// A window slot's reading, or `None` when the slot is empty. ChatGPT fills
@@ -70,6 +155,14 @@ fn window(used: f64, seconds: Option<i64>, reset: Option<Timestamp>) -> Option<W
 /// Removes the serving account's standing from `x-codex-{primary,secondary}-*`,
 /// for the pool's to take its place.
 pub fn strip_standing(headers: &mut HeaderMap) {
+    for name in [
+        HAS_CREDITS,
+        UNLIMITED,
+        BALANCE,
+        "x-codex-rate-limit-reached-type",
+    ] {
+        headers.remove(name);
+    }
     for slot in &SLOTS {
         for name in [
             &slot.used_percent,
@@ -101,6 +194,51 @@ pub fn pool_headers(windows: &[PoolWindow], out: &mut Vec<(HeaderName, HeaderVal
     }
 }
 
+/// The pool's spendable credits, in the same units as ChatGPT reported.
+pub fn credit_headers(credits: &UsageCredits, out: &mut Vec<(HeaderName, HeaderValue)>) {
+    let flag = |v| HeaderValue::from_static(if v { "true" } else { "false" });
+    out.push((
+        HeaderName::from_static(HAS_CREDITS),
+        flag(credits.available),
+    ));
+    out.push((
+        HeaderName::from_static(UNLIMITED),
+        flag(credits.available && credits.unlimited),
+    ));
+    if let Some(balance) = credits.balance
+        && let Ok(value) = HeaderValue::try_from(balance.to_string())
+    {
+        out.push((HeaderName::from_static(BALANCE), value));
+    }
+}
+
+/// The `credits` object shared by /wham/usage and codex.rate_limits.
+pub fn credit_json(credits: &UsageCredits) -> Value {
+    json!({
+        "has_credits": credits.available,
+        "unlimited": credits.available && credits.unlimited,
+        "balance": credits.balance.map(|n| n.to_string()),
+    })
+}
+
+/// Replace the serving account's entire balance, including when the pool's
+/// amount is hidden. Full windows can still serve on credits.
+pub fn credit_event(credits: &UsageCredits, event: &mut Value) {
+    let Some(event) = event.as_object_mut() else {
+        return;
+    };
+    event.insert("credits".into(), credit_json(credits));
+    // These describe only the serving workspace and may contradict the pool.
+    event.remove("spend_control");
+    event.remove("rate_limit_reached_type");
+    if credits.available
+        && let Some(limits) = event.get_mut("rate_limits").and_then(Value::as_object_mut)
+    {
+        limits.insert("limit_reached".into(), Value::Bool(false));
+        limits.insert("allowed".into(), Value::Bool(true));
+    }
+}
+
 /// The same for a `codex.rate_limits` socket event.
 pub fn pool_event(windows: &[PoolWindow], event: &mut Value) {
     let Some(limits) = event.get_mut("rate_limits").and_then(Value::as_object_mut) else {
@@ -125,18 +263,18 @@ pub fn pool_event(windows: &[PoolWindow], event: &mut Value) {
 /// A `codex.rate_limits` event, which ChatGPT sends over WebSockets in
 /// place of the rate-limit headers.
 pub fn from_event(event: &Value, now: Timestamp) -> Option<Limits> {
-    let limits = event.get("rate_limits")?;
+    let limits = event.get("rate_limits");
     let windows = ["primary", "secondary"]
         .into_iter()
         .filter_map(|slot| {
-            let w = limits.get(slot).filter(|w| w.is_object())?;
+            let w = limits?.get(slot).filter(|w| w.is_object())?;
             let used = w.get("used_percent")?.as_f64()?;
             let minutes = w.get("window_minutes").and_then(Value::as_f64);
             let reset = w.get("reset_at").and_then(parse_time);
             window(used, minutes.map(|m| (m * 60.0) as i64), reset)
         })
         .collect();
-    Limits::observed(windows, now)
+    Limits::observed(windows, credits_from_json(event), now)
 }
 
 /// Codex `GET /backend-api/wham/usage`. Returns the limits and the plan.
@@ -167,6 +305,7 @@ pub fn from_usage(body: &Value, now: Timestamp) -> (Limits, Option<String>) {
         windows,
         observed_at: Some(now),
         reset_credits,
+        usage_credits: credits_from_json(body),
     };
     (limits, plan)
 }
@@ -264,7 +403,7 @@ mod tests {
         assert_eq!(get("x-codex-secondary-used-percent"), Some("35.0"));
         assert_eq!(get("x-codex-secondary-window-minutes"), Some("10080"));
         assert_eq!(get("x-codex-secondary-reset-at"), None);
-        assert_eq!(get("x-codex-credits-has-credits"), Some("true"));
+        assert_eq!(get("x-codex-credits-has-credits"), None);
 
         let mut event = json!({"type": "codex.rate_limits", "plan_type": "pro",
             "rate_limits": {"allowed": true, "limit_reached": true,
@@ -274,6 +413,49 @@ mod tests {
         assert_eq!(event["rate_limits"]["secondary"]["window_minutes"], 10080);
         assert_eq!(event["rate_limits"]["limit_reached"], false);
         assert_eq!(event["plan_type"], "pro");
+    }
+
+    #[test]
+    fn pooled_credits_allow_a_full_window_and_replace_private_amounts() {
+        let pool = [PoolWindow {
+            span: "7d",
+            used: 100.0,
+            resets_at: None,
+        }];
+        for balance in [Some(47.5), None] {
+            let credits = UsageCredits {
+                available: true,
+                balance,
+                ..UsageCredits::default()
+            };
+            let mut out = Vec::new();
+            credit_headers(&credits, &mut out);
+            let h = HeaderMap::from_iter(out);
+            assert_eq!(h.contains_key(BALANCE), balance.is_some());
+            assert_eq!(
+                from_headers(&h, ts(1)).unwrap().usage_credits.as_ref(),
+                Some(&credits)
+            );
+
+            let mut event = json!({"type":"codex.rate_limits", "rate_limits":{},
+                "spend_control":{"reached":true},
+                "rate_limit_reached_type":{"type":"workspace_owner_usage_limit_reached"},
+                "credits":{"balance":"4.5","approx_local_messages":[1, 5]}});
+            pool_event(&pool, &mut event);
+            credit_event(&credits, &mut event);
+            assert_eq!(event["rate_limits"]["primary"]["used_percent"], 100.0);
+            assert_eq!(event["rate_limits"]["allowed"], true);
+            assert_eq!(event["rate_limits"]["limit_reached"], false);
+            assert!(event["credits"].get("approx_local_messages").is_none());
+            assert_eq!(
+                event["credits"]["balance"].as_str(),
+                balance.map(|_| "47.5")
+            );
+            assert_eq!(
+                from_event(&event, ts(1)).unwrap().usage_credits.as_ref(),
+                Some(&credits)
+            );
+        }
     }
 
     #[test]
@@ -375,6 +557,86 @@ mod tests {
         assert_eq!(limits.windows[0].span, "7d");
         assert_eq!(limits.windows[0].resets_at, Some(ts(1791580389)));
         assert_eq!(limits.reset_credits, Some(3));
+        assert_eq!(limits.usage_credits, None);
+    }
+
+    #[test]
+    fn credits_survive_a_full_plan_and_are_separate_from_resets() {
+        let body = json!({
+            "rate_limit": {"allowed": false, "limit_reached": true,
+                "primary_window": {"used_percent": 100, "limit_window_seconds": 18000}},
+            "rate_limit_reset_credits": {"available_count": 2},
+            "credits": {"has_credits": true, "unlimited": false, "balance": "19.125"}
+        });
+        let (limits, _) = from_usage(&body, ts(1));
+        assert_eq!(limits.reset_credits, Some(2));
+        assert_eq!(limits.windows[0].used, 100.0);
+        let expected = UsageCredits {
+            available: true,
+            balance: Some(19.125),
+            ..UsageCredits::default()
+        };
+        assert_eq!(limits.usage_credits.as_ref(), Some(&expected));
+
+        // A reply can update just the balance, without any window slots.
+        let h = headers(&[
+            ("x-codex-credits-has-credits", "TRUE"),
+            ("x-codex-credits-unlimited", "0"),
+            ("x-codex-credits-balance", "19.125"),
+        ]);
+        let event = json!({"type":"codex.rate_limits",
+            "credits":{"has_credits":true,"unlimited":false,"balance":19.125}});
+        for reading in [from_headers(&h, ts(2)), from_event(&event, ts(2))] {
+            let reading = reading.unwrap();
+            assert!(reading.windows.is_empty());
+            assert_eq!(reading.usage_credits.as_ref(), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn credit_availability_respects_balance_and_workspace_controls() {
+        let event = json!({"type":"codex.rate_limits",
+            "credits":{"has_credits":true,"unlimited":false,"balance":null}});
+        let hidden = from_event(&event, ts(0)).unwrap().usage_credits.unwrap();
+        assert!(hidden.available);
+        assert_eq!(hidden.balance, None);
+        let h = headers(&[
+            ("x-codex-credits-has-credits", "false"),
+            ("x-codex-credits-unlimited", "1"),
+        ]);
+        let unlimited = from_headers(&h, ts(0)).unwrap().usage_credits.unwrap();
+        assert!(unlimited.available && unlimited.unlimited);
+
+        for status in [
+            json!({"has_credits":true,"balance":"0"}),
+            json!({"has_credits":true,"balance":-0.1}),
+            json!({"has_credits":true,"balance":"NaN"}),
+            json!({"has_credits":false,"balance":"12"}),
+            json!({"balance":"12"}),
+        ] {
+            let (limits, _) = from_usage(&json!({"credits":status}), ts(1));
+            assert!(!limits.usage_credits.unwrap().available);
+        }
+        let capped = json!({"credits":{"has_credits":true,"unlimited":false,"balance":"12"},
+            "spend_control":{"reached":true,"individual_limit":{"unit":"credit","used":"10","limit":"10"}}});
+        let reading = from_usage(&capped, ts(1)).0.usage_credits.unwrap();
+        assert!(!reading.available);
+        assert_eq!((reading.used, reading.limit), (Some(10.0), Some(10.0)));
+        let mut capped = capped;
+        capped["spend_control"]["reached"] = Value::Null;
+        assert!(!from_usage(&capped, ts(1)).0.has_usage_credits());
+        let mut h = h;
+        h.insert(
+            "x-codex-rate-limit-reached-type",
+            HeaderValue::from_static("workspace_member_usage_limit_reached"),
+        );
+        assert!(
+            !from_headers(&h, ts(1))
+                .unwrap()
+                .usage_credits
+                .unwrap()
+                .available
+        );
     }
 
     #[test]

@@ -21,6 +21,8 @@ strategy reset-first · proxy running
 
 `slopmax status` (or `slopmax`, piped) shows how much of each window is used and when it resets. The pool row is the provider's accounts read as one, which is what the agents are shown (see [One account](how-it-works.md#one-account)). Limits scoped to one model, such as a weekly cap on a Claude model, are listed under their account. `--watch` keeps the display updated, `--refresh` polls the providers first, and `--json` prints the report for scripts.
 
+The CLI, terminal UI, and dashboard show [usage credits](how-it-works.md#usage-credits) beside the account's condition. “On usage credits” means the included window is full and the provider allows paid usage. The optional `usageCredits` object in the JSON report gives availability and any reported balance, spending limit, and amount used. Currency amounts are in major units, such as dollars. Codex reports credits. Limit resets are listed separately.
+
 ## Usage and cost
 
 Every request that reached an account, answered or failed, is recorded in `~/.slopmax/usage/`, one JSON line each in monthly files: the account, model, status, tokens, latency, and time to first token.
@@ -88,7 +90,7 @@ The dashboard's data is available as JSON under `/slopmax/api`, with the slopmax
 
 | Endpoint                                       | Gives                                                                                                                                  |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET status`, `POST refresh`                   | every account's condition, windows, limit resets and notes, and each provider's pool (the usage the agents see)                        |
+| `GET status`, `POST refresh`                   | every account's condition, windows, usage credits, limit resets and notes, and each provider's pool (the usage the agents see)                        |
 | `GET events`                                   | server-sent events: the report whenever it changes, each request as it is answered, notices, and sign-in progress                      |
 | `GET history?range=today\|7d\|30d`             | tokens, cost, failovers, caching, and speed over time, by account, model, and agent                                                    |
 | `GET usage?range=…&by=…`                       | totals by day, model, account, or machine                                                                                              |

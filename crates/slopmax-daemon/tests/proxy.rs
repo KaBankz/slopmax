@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use slopmax_core::account::{Account, Endpoint, Store, Tokens};
 use slopmax_core::config::{Config, Strategy};
 use slopmax_core::ledger;
-use slopmax_core::limits::{Limits, Window};
+use slopmax_core::limits::{Limits, UsageCredits, Window};
 use slopmax_core::net::body;
 use slopmax_core::net::client::RequestBuilder;
 use slopmax_core::net::server::{self, Request, Response};
@@ -405,6 +405,21 @@ fn chat_answer() -> Response {
 
 fn mock_claude(headers: &HeaderMap) -> Response {
     match headers["authorization"].to_str().unwrap() {
+        "Bearer tok-personal" => reply(
+            StatusCode::OK,
+            &[
+                ("anthropic-ratelimit-unified-7d-status", "rejected".into()),
+                (
+                    "anthropic-ratelimit-unified-7d-reset",
+                    reset_in(86400).to_string(),
+                ),
+                (
+                    "anthropic-ratelimit-unified-overage-status",
+                    "allowed".into(),
+                ),
+            ],
+            r#"{"type":"message","content":[]}"#,
+        ),
         "Bearer tok-limited" => reply(
             StatusCode::TOO_MANY_REQUESTS,
             &[
@@ -612,6 +627,14 @@ fn count(log: &Log, token: &str) -> usize {
 /// expiring later named next, listed only to Claude Code, as Claude does.
 fn mock_claude_resets(headers: &HeaderMap) -> Response {
     let at = |hours| (Timestamp::now() + SignedDuration::from_hours(hours)).to_string();
+    if headers["authorization"] == "Bearer tok-personal" {
+        let paid = json!({
+            "seven_day": {"utilization":100, "resets_at":at(24)},
+            "extra_usage":{"is_enabled":true,"monthly_limit":30000,"used_credits":500},
+            "spend":{"balance":{"amount_minor":25000,"currency":"USD","exponent":2}}
+        });
+        return reply(StatusCode::OK, &[], paid.to_string());
+    }
     let claude_code = headers
         .get("user-agent")
         .is_some_and(|agent| agent.to_str().unwrap().starts_with("claude-cli/"));
@@ -858,6 +881,7 @@ fn observe_usage(h: &Harness, id: &str, used: f64) {
         windows: vec![window],
         observed_at: Some(now),
         reset_credits: Some(2),
+        ..Default::default()
     };
     h.app.pool.observe(id, limits, now);
 }
@@ -961,6 +985,61 @@ async fn claude_fails_over_and_forwards_the_request_unchanged() {
     let seen = h.log.lock().unwrap();
     assert_eq!(seen.len(), 3);
     assert_eq!(seen[2].headers["authorization"], "Bearer tok-ok");
+}
+
+#[tokio::test]
+async fn personal_top_up_covers_a_full_claude_pool_until_work_recovers() {
+    let h = harness(ProviderId::Claude, &["tok-personal", "tok-ok"]).await;
+    let (personal, work) = (&h.ids[0], &h.ids[1]);
+    let now = Timestamp::now();
+    observe(&h, personal, "7d", 100.0);
+    h.app.pool.block(
+        personal,
+        now + SignedDuration::from_hours(24),
+        None,
+        "spent",
+    );
+    observe(&h, work, "5h", 100.0);
+    h.app
+        .pool
+        .record_reading(work, h.app.pool.state(work).limits, true, now);
+    assert_eq!(claude_request(&h).send().await.unwrap().status(), 429);
+    assert!(paths(&h).is_empty());
+
+    // The next scheduled usage check sees the purchase. A spent window
+    // from before usage credits were supported is still at 100%.
+    slopmax_daemon::poll_all(&h.app, false).await;
+    for _ in 0..2 {
+        let response = claude_request(&h).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers()["anthropic-ratelimit-unified-overage-status"],
+            "allowed"
+        );
+        assert_eq!(
+            h.log.lock().unwrap().last().unwrap().headers["authorization"],
+            "Bearer tok-personal"
+        );
+    }
+    let api = slopmax_client::Client::new(h.proxy.clone(), KEY);
+    let report = api.status().await.unwrap();
+    let account = report.accounts.iter().find(|a| a.id == *personal).unwrap();
+    assert_eq!(account.windows[0].used, 100.0);
+    assert!(account.resets.is_empty());
+    let credits = account.usage_credits.as_ref().unwrap();
+    assert!(credits.available);
+    assert_eq!(credits.balance, Some(250.0));
+    assert_eq!((credits.used, credits.limit), (Some(5.0), Some(300.0)));
+    assert_eq!(h.app.pool.state(personal).blocked_until, None);
+
+    // Work used a reset outside slopmax. Even the live session should
+    // leave paid usage as soon as the change is seen.
+    api.refresh().await.unwrap();
+    assert_eq!(claude_request(&h).send().await.unwrap().status(), 200);
+    assert_eq!(
+        h.log.lock().unwrap().last().unwrap().headers["authorization"],
+        "Bearer tok-ok"
+    );
 }
 
 #[tokio::test]
@@ -1172,6 +1251,31 @@ async fn spent_codex_pool_redeems_a_credit_when_allowed() {
     let state = h.app.pool.state(&h.ids[0]);
     assert_eq!(state.blocked_until, None);
     assert_eq!(state.limits.reset_credits, Some(1));
+}
+
+#[tokio::test]
+async fn an_opted_in_reset_precedes_paid_usage() {
+    let h = harness_with(ProviderId::Codex, &["tok-credit"], |config| {
+        config.redeem_when_exhausted = true;
+    })
+    .await;
+    let id = &h.ids[0];
+    observe_usage(&h, id, 100.0);
+    let mut limits = h.app.pool.state(id).limits;
+    limits.usage_credits = Some(UsageCredits {
+        available: true,
+        balance: Some(100.0),
+        ..Default::default()
+    });
+    h.app
+        .pool
+        .record_reading(id, limits, true, Timestamp::now());
+    assert_eq!(codex_request(&h).send().await.unwrap().status(), 200);
+    assert_eq!(
+        paths(&h),
+        ["/wham/rate-limit-reset-credits/consume", "/codex/responses"]
+    );
+    assert_eq!(h.app.pool.state(id).limits.reset_credits, Some(1));
 }
 
 #[tokio::test]
@@ -1582,6 +1686,40 @@ async fn a_stop_that_hands_off_lets_the_turn_under_way_finish_first() {
     let entries = ledger::read(&usage, Timestamp::UNIX_EPOCH);
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].failed(), "{:?}", entries[0]);
+}
+
+#[tokio::test]
+async fn codex_returns_to_the_first_account_between_socket_turns() {
+    let h = harness(ProviderId::Codex, &["tok-ok", "tok-ok"]).await;
+    observe(&h, &h.ids[0], "7d", 100.0);
+    let (_, socket) = open_socket(&h, "gpt-6-sol").await;
+    let (mut reader, mut writer) = socket.unwrap();
+    let create = json!({"type":"response.create", "model":"gpt-6-sol","input":[]}).to_string();
+    writer
+        .send(&ws::Message::Text(create.clone()))
+        .await
+        .unwrap();
+    while let Some(ws::Message::Text(text)) = reader.message().await.unwrap() {
+        if text.contains("response.completed") {
+            break;
+        }
+    }
+    h.app.pool.record_reset(&h.ids[0], Timestamp::now(), None);
+    writer.send(&ws::Message::Text(create)).await.unwrap();
+    assert!(matches!(
+        reader.message().await.unwrap(),
+        Some(ws::Message::Close(Some((1012, _))))
+    ));
+    let (status, _socket) = open_socket(&h, "gpt-6-sol").await;
+    assert_eq!(status, 101);
+    let log = h.log.lock().unwrap();
+    assert_eq!(log.iter().filter(|s| s.path == "ws message").count(), 1);
+    let logins: Vec<_> = log
+        .iter()
+        .filter(|s| s.path.starts_with("ws /"))
+        .map(|s| s.headers["chatgpt-account-id"].to_str().unwrap())
+        .collect();
+    assert_eq!(logins, ["acct-codex1", "acct-codex0"]);
 }
 
 #[tokio::test]
@@ -2731,6 +2869,29 @@ async fn client_keys_are_held_to_their_models() {
 }
 
 #[tokio::test]
+async fn codex_warmups_never_spend_a_paid_balance() {
+    let h = harness(ProviderId::Codex, &["tok-ok"]).await;
+    h.app.pool.saw_codex_model("gpt-6-sol");
+    observe(&h, &h.ids[0], "5h", 0.0);
+    observe(&h, &h.ids[0], "7d", 100.0);
+    h.app.pool.observe(
+        &h.ids[0],
+        Limits {
+            usage_credits: Some(UsageCredits {
+                available: true,
+                balance: Some(30.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Timestamp::now(),
+    );
+    assert!(!h.app.pool.state(&h.ids[0]).is_blocked(Timestamp::now()));
+    slopmax_daemon::proxy::warm::idle_accounts(&h.app).await;
+    assert!(paths(&h).is_empty());
+}
+
+#[tokio::test]
 async fn idle_chatgpt_windows_are_warmed_once() {
     let h = harness(ProviderId::Codex, &["tok-ok"]).await;
     // Warmups use the model Codex last asked for; there is none yet.
@@ -2749,7 +2910,7 @@ async fn idle_chatgpt_windows_are_warmed_once() {
     let limits = Limits {
         windows: vec![reset],
         observed_at: Some(now),
-        reset_credits: None,
+        ..Default::default()
     };
     h.app.pool.observe(&h.ids[0], limits, now);
 
@@ -2781,7 +2942,7 @@ fn observe(h: &Harness, id: &str, span: &str, used: f64) {
             resets_at: Some(now + SignedDuration::from_hours(2)),
         }],
         observed_at: Some(now),
-        reset_credits: None,
+        ..Default::default()
     };
     h.app.pool.observe(id, limits, now);
 }
@@ -2961,7 +3122,7 @@ async fn hub_clients_read_usage_and_redeem_credits_without_a_relay() {
     let limits = Limits {
         windows: vec![window("5h", None, 30.0), window("7d", Some("Fable"), 58.0)],
         observed_at: Some(now),
-        reset_credits: None,
+        ..Default::default()
     };
     h.app.pool.observe(claude, limits, now);
     let (status, usage) = api_call(&h, claude, "GET", CLAUDE_USAGE, None).await;

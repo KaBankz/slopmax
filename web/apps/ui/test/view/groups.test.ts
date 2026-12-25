@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { Condition, LimitReset, Note, PoolView, PoolWindow, Report, Window } from "@slopmax/client"
+import {
+  AccountView,
+  Condition,
+  LimitReset,
+  Note,
+  PoolView,
+  PoolWindow,
+  Report,
+  UsageCredits,
+  Window,
+} from "@slopmax/client"
 import { DateTime } from "effect"
 import {
   across,
@@ -204,6 +214,28 @@ describe("groups", () => {
     expect(ops?.status).toEqual({ text: "limited · back in 52m00s", tone: "warn" })
     expect(ops?.faded).toEqual([false, true, true])
     expect(ops?.gauges[2]).toBeUndefined()
+  })
+
+  test("show usage credits separately from plan windows and limit resets", () => {
+    const base = account({
+      id: "claude-1",
+      name: "personal",
+      provider: "claude",
+      windows: [Window.of("7d", 100, at(5)), Window.of("7d", 100, at(10), "Opus")],
+    })
+    const view = (usageCredits: UsageCredits) => new AccountView({ ...base, usageCredits })
+    const paid = view(new UsageCredits({ available: true, unlimited: false, currency: "USD", used: 3.25, limit: 250 }))
+    expect(status(paid, now).text).toBe("ready · on usage credits · $3.25 of $250.00 used")
+    expect(status(paid, at(5)).text).toBe("ready · usage credits available · $3.25 of $250.00 used")
+    expect(credits(paid, now, zone)).toBeUndefined()
+    const prepaid = view(new UsageCredits({ available: true, unlimited: false, balance: 32.5 }))
+    expect(status(prepaid, now).text).toBe("ready · on usage credits · balance 32.5")
+    const refused = new AccountView({ ...prepaid, condition: Condition.cases.Limited.make({ until: at(5) }) })
+    expect(status(refused, now).text).toContain("usage credits unavailable · balance 32.5")
+    const unlimited = view(new UsageCredits({ available: true, unlimited: true }))
+    expect(status(unlimited, now).text).toBe("ready · on usage credits · unlimited")
+    const off = view(new UsageCredits({ available: false, unlimited: false }))
+    expect(status(off, at(5)).text).toBe("ready")
   })
 
   test("show a gauge's pace only for an account's own window, not for the pool's", () => {

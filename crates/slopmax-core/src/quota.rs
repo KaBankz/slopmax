@@ -904,7 +904,7 @@ mod tests {
                 limits: crate::limits::Limits {
                     windows,
                     observed_at: Some(now),
-                    reset_credits: None,
+                    ..Default::default()
                 },
                 ..Default::default()
             },

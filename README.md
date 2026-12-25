@@ -29,7 +29,8 @@ Then run `slopmax setup`, and you're done. To watch a session move between accou
 ## Why slopmax
 
 - **Failover the agent never sees.** Usage limits, revoked logins, and server errors are retried on the next account before the agent sees an error. Only when every account is spent does the agent get its own limit error, with the earliest reset time.
-- **Your prompt cache stays warm.** Each session sticks to one account until that account can't serve it, so cached prompts keep paying off. A conversation that does move, even mid tool call, carries its history with it.
+- **Included quota first.** slopmax uses [usage credits](docs/how-it-works.md#usage-credits) on Claude, ChatGPT, and SuperGrok only when every eligible account is out of included quota. It checks for top-ups and returns to included quota as soon as it sees room.
+- **Conversations survive a move.** A session carries its history with it, even mid tool call. The default `fill-first` strategy switches back when an earlier account recovers.
 - **Many accounts, one account.** The agent sees the pool's combined usage, so Codex's limit warnings describe all your accounts, not whichever one happened to answer.
 - **No quota left unused.** The `reset-first` strategy spends the quota that is about to expire. slopmax can redeem limit resets before they lapse, and shows what the quota you didn't use was worth.
 - **Claude Code's requests go through unchanged.** slopmax swaps in the account's credential and the OAuth flag it needs, and never rewrites requests to impersonate Claude Code.

@@ -17,6 +17,7 @@ import {
   Report,
   toneOfUse,
   Usage,
+  UsageCredits,
   Window,
 } from "../src/index.ts"
 import { conditionText, noteText } from "../src/format.ts"
@@ -86,6 +87,7 @@ const sampleReport = (): Report => {
     condition: Condition.cases.Active.make({ sessions: 1 }),
     notes: [Note.cases.Pinned.make({})],
     windows: [Window.of("5h", 25, ts(5_000)), Window.of("7d", 60, undefined, "opus")],
+    usageCredits: new UsageCredits({ available: true, unlimited: false, currency: "USD", used: 3.25, limit: 250 }),
     resets: [new LimitReset({ id: "r1", expiresAt: ts(20_000) })],
     served: new Usage({ requests: 2, input: 10, output: 5, cacheRead: 1, cacheWrite: 0 }),
   })
@@ -132,6 +134,13 @@ describe("Report", () => {
     expect(encoded.generatedAt).toBe("1970-01-01T00:16:40Z")
     expect("follows" in encoded.accounts[0]).toBe(false)
     expect(encoded.accounts[0].condition).toEqual({ _tag: "Active", sessions: 1 })
+    expect(encoded.accounts[0].usageCredits).toEqual({
+      available: true,
+      unlimited: false,
+      currency: "USD",
+      used: 3.25,
+      limit: 250,
+    })
   })
 
   it("carries a redemption's outcome with the report after it", () => {

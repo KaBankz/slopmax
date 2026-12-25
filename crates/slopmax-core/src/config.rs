@@ -80,8 +80,8 @@ pub struct Config {
     pub strategy: Strategy,
     /// Minutes a session stays pinned to its account after its last request.
     pub session_ttl_mins: u64,
-    /// Keep each session on the account it started on while that account
-    /// can serve, so its prompt cache stays warm. Off, every request is
+    /// Keep sessions on their accounts within the same billing tier.
+    /// Fill-first always follows account order. Off, every request is
     /// placed by the strategy. A request can say otherwise with the
     /// `x-slopmax-affinity: on|off` header.
     pub session_affinity: bool,
@@ -875,9 +875,9 @@ api_key = "{api_key}"
 #   round-robin  hand sessions to each account in turn
 # strategy = "fill-first"
 
-# Keep a session on the account it started on while that account can serve,
-# so the provider's prompt cache stays warm. Off, every request is placed by
-# the strategy (load balancing, at the cost of the cache). A client can
+# Keep a session on its account for the prompt cache. Fill-first always
+# follows account order. All strategies prefer included quota over paid
+# usage credits. Off, every request is placed by the strategy. A client can
 # decide per request with the header `x-slopmax-affinity: on` or `off`.
 # session_affinity = true
 

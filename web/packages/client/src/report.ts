@@ -37,6 +37,16 @@ export const Note = Schema.TaggedUnion({
 })
 export type Note = typeof Note.Type
 
+/** Paid usage, in the provider's credits or units of the currency given. */
+export class UsageCredits extends Schema.Class<UsageCredits>("UsageCredits")({
+  available: Schema.Boolean,
+  unlimited: Schema.Boolean,
+  balance: Schema.optionalKey(Schema.Finite),
+  currency: Schema.optionalKey(Schema.String),
+  used: Schema.optionalKey(Schema.Finite),
+  limit: Schema.optionalKey(Schema.Finite),
+}) {}
+
 export class AccountView extends Schema.Class<AccountView>("AccountView")({
   id: AccountId,
   provider: ProviderId,
@@ -58,6 +68,7 @@ export class AccountView extends Schema.Class<AccountView>("AccountView")({
   condition: Condition,
   notes: Schema.Array(Note),
   windows: Schema.Array(Window),
+  usageCredits: Schema.optionalKey(UsageCredits),
   /** Limit resets it holds, soonest to expire first. */
   resets: Schema.Array(LimitReset),
   lastUsed: Schema.optionalKey(Instant),
@@ -68,7 +79,7 @@ export class AccountView extends Schema.Class<AccountView>("AccountView")({
 export const NextReason = Schema.Literals([
   /** Chosen with `slopmax account use`. */
   "pinned",
-  /** No other account of the provider can serve. */
+  /** The only account ready in the preferred group. */
   "only-one",
   /** Its week resets within the day with quota to spare (reset-first). */
   "week-ending",

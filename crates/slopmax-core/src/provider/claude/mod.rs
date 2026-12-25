@@ -97,6 +97,14 @@ impl Provider for Claude {
         limits::pool_headers(windows, out);
     }
 
+    fn credit_headers(
+        &self,
+        credits: &crate::limits::UsageCredits,
+        out: &mut Vec<(HeaderName, HeaderValue)>,
+    ) {
+        limits::credit_headers(credits, out);
+    }
+
     fn strip_standing(&self, headers: &mut HeaderMap) {
         limits::strip_standing(headers);
     }
@@ -119,6 +127,11 @@ impl Provider for Claude {
             }
             StatusCode::TOO_MANY_REQUESTS => limits::refusal(headers, model, now).into(),
             StatusCode::BAD_REQUEST if messages::rejects_advisor(body) => Verdict::StaleState,
+            // Paid usage can return the same insufficient balance error
+            // as an Anthropic key, with no unified rate-limit headers.
+            StatusCode::PAYMENT_REQUIRED | StatusCode::BAD_REQUEST => {
+                super::keys::metered_verdict(status, headers, body, now)
+            }
             _ => Verdict::of_status(status, body),
         }
     }
@@ -134,10 +147,16 @@ async fn usage(http: &Client, account: &Account) -> Result<Reading, UsageError> 
         .await
         .map_err(|e| UsageError::Other(e.into()))?;
     let body = super::usage_body(response).await?;
+    // A reset or plan change can leave an explicit null where a full
+    // window used to be. Keep older slots when the reply is partial.
+    let complete = ["five_hour", "seven_day"].iter().all(|key| {
+        body.get(*key)
+            .is_some_and(|w| w.is_null() || w["utilization"].is_number())
+    });
     Ok(Reading {
         limits: limits::from_usage(&body, Timestamp::now()),
         plan: renamed_plan(http, account).await,
-        complete: false,
+        complete,
     })
 }
 
@@ -259,6 +278,15 @@ mod tests {
         let now = Timestamp::from_second(1_000).unwrap();
         let none = HeaderMap::new();
         let fast = br#"{"error":{"message":"Fast request rejected"}}"#;
+        for status in [StatusCode::PAYMENT_REQUIRED, StatusCode::BAD_REQUEST] {
+            assert_eq!(
+                Claude.verdict(status, &none, b"Your credit balance is too low", None, now),
+                Verdict::Exhausted {
+                    until: None,
+                    model: None
+                }
+            );
+        }
         assert_eq!(
             Claude.verdict(StatusCode::TOO_MANY_REQUESTS, &none, fast, None, now),
             Verdict::Final
@@ -345,6 +373,7 @@ mod tests {
         let reading = Claude.usage(&http, &old).await.unwrap();
         assert_eq!(reading.plan.as_deref(), Some("ultra"));
         // Ultra has no 5-hour window.
+        assert!(reading.complete);
         let spans: Vec<&str> = reading
             .limits
             .windows

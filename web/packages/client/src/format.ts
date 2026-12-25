@@ -8,7 +8,7 @@ import { upcomingReset, usedAt } from "./limits.ts"
 import type { Notice, NoticeKind } from "./notice.ts"
 import { providerFacts } from "./providers.ts"
 import type { Tone } from "./ids.ts"
-import type { Condition, Note } from "./report.ts"
+import type { AccountView, Condition, Note } from "./report.ts"
 
 const numbers = new Map<string, Intl.NumberFormat>()
 
@@ -241,6 +241,31 @@ export const conditionText = (condition: Condition, now: DateTime.DateTime): str
     case "Ready":
       return "ready"
   }
+}
+
+/** Paid usage beside the condition. A spending limit and a prepaid balance are separate amounts. */
+export const usageCreditText = (account: AccountView, now: DateTime.Utc): string | undefined => {
+  const credits = account.usageCredits
+  if (credits === undefined) return undefined
+  const { balance, currency, unlimited, used, limit } = credits
+  const available = credits.available && account.condition._tag !== "Limited"
+  const full = account.windows.some((w) => w.model === undefined && usedAt(w, now) >= 100)
+  if (!available && !full && (used ?? 0) <= 0 && (balance ?? 0) <= 0) return undefined
+  const ready = account.condition._tag === "Ready" || account.condition._tag === "Active"
+  const status = !available
+    ? "usage credits unavailable"
+    : full && ready
+      ? "on usage credits"
+      : "usage credits available"
+  const amount = (n: number) =>
+    currency === undefined ? String(n) : currency === "USD" ? money(n) : `${n} ${currency}`
+  const parts = [status]
+  if (available && unlimited) parts.push("unlimited")
+  else if (balance !== undefined) parts.push(`balance ${amount(balance)}`)
+  if (used !== undefined && limit !== undefined) parts.push(`${amount(used)} of ${amount(limit)} used`)
+  else if (used !== undefined) parts.push(`${amount(used)} used`)
+  else if (limit !== undefined) parts.push(`${amount(limit)} limit`)
+  return parts.join(" · ")
 }
 
 /** A note beside an account, as every front end words it. */

@@ -105,6 +105,14 @@ impl Provider for Codex {
         limits::pool_headers(windows, out);
     }
 
+    fn credit_headers(
+        &self,
+        credits: &crate::limits::UsageCredits,
+        out: &mut Vec<(HeaderName, HeaderValue)>,
+    ) {
+        limits::credit_headers(credits, out);
+    }
+
     fn strip_standing(&self, headers: &mut HeaderMap) {
         limits::strip_standing(headers);
     }
@@ -193,9 +201,10 @@ async fn usage(http: &Client, account: &Account) -> Result<Reading, UsageError> 
     // `rate_limit` lists every window the plan has, so a window it leaves
     // out is gone: one the plan dropped, or an empty slot read as a window
     // by an older version.
-    let complete = body
-        .get("rate_limit")
-        .is_some_and(serde_json::Value::is_object);
+    let complete = !limits.windows.is_empty()
+        || body
+            .pointer("/rate_limit/primary_window")
+            .is_some_and(serde_json::Value::is_null);
     Ok(Reading {
         limits,
         plan,
