@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-25
+
 ### Added
 
 - slopmax reads paid usage credits on Claude, ChatGPT, and SuperGrok subscriptions. It uses included quota first and shows credit balances and spending caps when the provider reports them. Run `slopmax status --refresh` to pick up a top-up immediately.
@@ -878,7 +880,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.27.16...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/KaBankz/slopmax/compare/v0.27.16...v0.28.0
 [0.27.16]: https://github.com/KaBankz/slopmax/compare/v0.27.15...v0.27.16
 [0.27.15]: https://github.com/KaBankz/slopmax/compare/v0.27.14...v0.27.15
 [0.27.14]: https://github.com/KaBankz/slopmax/compare/v0.27.13...v0.27.14
