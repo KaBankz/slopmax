@@ -5,6 +5,7 @@ import {
   HistoryBucket,
   LeftAccount,
   NamedTotals,
+  PlanUsage,
   PreviousTotals,
   Summary,
   SummaryRow,
@@ -22,6 +23,10 @@ import {
   modelProvider,
   modelRows,
   perRequest,
+  perMillion,
+  planComparison,
+  routeValues,
+  shareLabel,
   performanceStats,
   previousMetric,
   requestTotal,
@@ -50,6 +55,15 @@ const bucket = (label: string, requests: number, failed: number, cached?: number
 
 const history = (fields: Partial<ConstructorParameters<typeof History>[0]>) =>
   new History({ ...quietHistory("7d"), ...fields })
+
+const plan = (monthlyFee?: number, unknown = 0, cost = 0) =>
+  new PlanUsage({
+    provider: "claude",
+    name: "work",
+    totals: totals(cost > 0 ? 2 : 0, 0, cost, unknown),
+    ...(monthlyFee === undefined ? {} : { monthlyFee }),
+  })
+const compare = (...plans: PlanUsage[]) => planComparison(history({ range: "30d", plans }))
 
 /** A week with 4 requests on Monday at 02:00: on a UTC daemon, Sunday 22:00 in New York's summer. */
 const mondayNight = () =>
@@ -195,7 +209,7 @@ describe("the figures across the top", () => {
     })
     expect(performanceStats(week).map((stat) => [stat.value, stat.note])).toEqual([
       ["99.8%", "2 failed"],
-      ["9", "answered by another account"],
+      ["9", "0.9% of answers needed a backup account"],
       ["86%", "Saved $364.90 at API prices"],
       ["0.84 s", "Time to first response"],
     ])
@@ -204,7 +218,47 @@ describe("the figures across the top", () => {
 })
 
 describe("tables and parts", () => {
-  test("names the five busiest models and sums the rest as Other", () => {
+  test("ranks the same answers by volume and value, marking unknown rates", () => {
+    const data = history({
+      models: [
+        new NamedTotals({ name: "bulk", totals: totals(2, 900, 1) }),
+        new NamedTotals({ name: "premium", totals: totals(1, 99, 9) }),
+        new NamedTotals({ name: "unknown", totals: totals(1, 1, 0, 1) }),
+      ],
+    })
+    expect(modelRows(data)[0]).toMatchObject({ name: "bulk", tokenShare: "90.0%", valueShare: "10.0%" })
+    const ranked = modelRows(data, "value")
+    expect(ranked[0]).toMatchObject({ name: "premium", tokenShare: "9.9%", valueShare: "90.0%" })
+    expect(ranked[2]).toMatchObject({ value: "—", rate: "—", valueShare: "—" })
+    expect(shareLabel(1, 10000)).toBe("<0.1%")
+    expect(shareLabel(9999, 10000)).toBe(">99.9%")
+    expect(shareLabel(0, 0)).toBe("—")
+    expect(usageStats(history({ total: totals(2, 1000, 20607.39, 1) }))[2].value).toBe("$20,607.39+")
+  })
+
+  test("counts idle fees and withholds a multiple for zero, missing or incomplete prices", () => {
+    const active = plan(20, 0, 60)
+    expect(compare(active, plan(10))).toMatchObject({ fee: "$30.00", value: "$60.00", multiple: "2.00×" })
+    expect(compare(active, plan())).toMatchObject({ fee: "—", multiple: "—" })
+    expect(compare(plan(0, 0, 10)).multiple).toBe("—")
+    expect(compare(plan(20, 1, 60))).toMatchObject({ value: "$60.00+", multiple: "—" })
+  })
+
+  test("attributes unpriced answers to the right route and withholds blended rates", () => {
+    const data = history({
+      total: totals(3, 2_000_000, 4, 1),
+      billed: 1,
+      cacheSaved: 5,
+      accounts: [
+        new AccountTotals({ name: "work", provider: "claude", totals: totals(1, 1_000_000, 3) }),
+        new AccountTotals({ name: "api", provider: "anthropic", totals: totals(2, 1_000_000, 1, 1) }),
+      ],
+    })
+    expect(routeValues(data)).toEqual({ subscriptions: "$3.00", direct: "$1.00+", cache: "$5.00+", rate: "—" })
+    expect(perMillion(totals(1, 2_000_000, 5))).toBe("$2.50")
+  })
+
+  test("keeps every model and measures each share against the range", () => {
     const models = ["a", "b", "c", "d", "e", "f", "g"].map(
       (name, i) => new NamedTotals({ name, totals: totals(1, (7 - i) * 1_000, 1) }),
     )
@@ -215,9 +269,11 @@ describe("tables and parts", () => {
       ["c", "5.0k"],
       ["d", "4.0k"],
       ["e", "3.0k"],
-      ["Other", "3.0k"],
+      ["f", "2.0k"],
+      ["g", "1.0k"],
     ])
-    expect(rows[0]?.fraction).toBe(1)
+    expect(rows[0]?.fraction).toBe(0.25)
+    expect(rows[0]?.valueShare).toBe("14.3%")
   })
 
   test("a model and an agent take the provider they belong to, for their color", () => {

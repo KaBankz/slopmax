@@ -95,12 +95,24 @@ export const attention = (report: Report, now: DateTime.Utc, zone: DateTime.Time
       found.push(item(account, `${account.name} needs signing in again`, "bad", "sign-in"))
       continue
     }
+    const expiring = unexpiredResets(account, now)
+      .flatMap((reset) => (reset.expiresAt === undefined ? [] : [reset.expiresAt]))
+      .find((at) => Duration.isLessThan(DateTime.distance(now, at), expiringWithin))
     if (condition._tag === "Limited") {
       if (held === 0) continue
       const at = clock(condition.until, now, zone)
+      const expires = expiring === undefined ? "" : ` · next expires in ${until(expiring, now)}`
+      const autoOff = report.nudges.some((n) => n.kind === "reset-expiring" && names(n, account))
+      const mode = autoOff ? " · auto-redeem is off" : ""
       found.push(
-        item(account, `${account.name} is limited until ${at}, and holds ${resetCount(held)}`, "warn", "redeem"),
+        item(
+          account,
+          `${account.name} is limited until ${at}, and holds ${resetCount(held)}${expires}${mode}`,
+          "warn",
+          "redeem",
+        ),
       )
+      continue
     }
     for (const window of account.windows.filter((w) => w.model === undefined)) {
       const windowPace = pace(window, now, zone)
@@ -109,9 +121,6 @@ export const attention = (report: Report, now: DateTime.Utc, zone: DateTime.Time
       const text = lowercaseFirst(windowPace.value.text)
       found.push(item(account, `${account.name}'s ${title} window ${text}`, "warn", "look"))
     }
-    const expiring = unexpiredResets(account, now)
-      .flatMap((reset) => (reset.expiresAt === undefined ? [] : [reset.expiresAt]))
-      .find((at) => Duration.isLessThan(DateTime.distance(now, at), expiringWithin))
     if (expiring !== undefined) {
       // slopmax redeems it by itself unless a nudge says it will not.
       const autoOff = report.nudges.some((n) => n.kind === "reset-expiring" && names(n, account))

@@ -155,10 +155,9 @@ async fn usage(http: &Client, account: &Account) -> Result<Reading, UsageError> 
             .is_some_and(|w| w.is_null() || w["utilization"].is_number())
     });
     let mut limits = limits::from_usage(&body, Timestamp::now());
-    if let Some(credits) = &mut limits.usage_credits
-        && credits.limit != Some(0.0)
-        && credits.enabled == Some(true)
-    {
+    // A spending restriction can coexist with prepaid funds. Reading a
+    // balance never enables spending on a disabled or capped account.
+    if let Some(credits) = &mut limits.usage_credits {
         prepaid::read(http, account, credits).await;
     }
     Ok(Reading {
@@ -389,6 +388,32 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].header("authorization"), Some("Bearer member"));
         assert_eq!(sent[0].header("anthropic-beta"), Some(oauth::OAUTH_BETA));
+    }
+
+    #[tokio::test]
+    async fn a_zero_cap_preserves_the_prepaid_balance_without_enabling_spending() {
+        let org = "11111111-2222-4333-8444-555555555555";
+        let mock = Mock::start(|seen| match seen.route() {
+            "/api/oauth/usage" => testkit::json(
+                200,
+                json!({
+                    "extra_usage":{"is_enabled":true,"monthly_limit":0,"used_credits":0}
+                }),
+            ),
+            "/api/oauth/organizations/11111111-2222-4333-8444-555555555555/prepaid/credits" => {
+                testkit::json(200, json!({"currency":"USD","amount":2500}))
+            }
+            _ => testkit::reply(403, ""),
+        })
+        .await;
+        let http = mock.client(&[API]);
+        let mut member = account("member");
+        member.org_id = Some(org.into());
+        let reading = Claude.usage(&http, &member).await.unwrap();
+        let credits = reading.limits.usage_credits.unwrap();
+        assert_eq!(credits.balance, Some(25.0));
+        assert_eq!(credits.limit, Some(0.0));
+        assert!(!credits.available);
     }
 
     #[tokio::test]

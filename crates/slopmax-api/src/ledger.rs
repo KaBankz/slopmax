@@ -166,6 +166,11 @@ pub struct HistoryBucket {
     pub label: String,
     /// Tokens by provider, in the order of [`History::providers`].
     pub tokens: Vec<f64>,
+    /// Known API value in the same provider order as `tokens`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub costs: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpriced: Option<u64>,
     pub requests: u64,
     pub failed: u64,
     pub rescued: u64,
@@ -173,7 +178,7 @@ pub struct HistoryBucket {
     pub cost: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached: Option<f64>,
-    /// Median and 90th-percentile time to first byte, in ms.
+    /// Median and 95th-percentile time to first byte, in ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_byte: Option<(f64, f64)>,
 }
@@ -213,6 +218,30 @@ pub struct PreviousTotals {
     pub sessions: u64,
 }
 
+/// API equivalents, in dollars, for priced answers only.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenCosts {
+    pub input: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+    pub output: f64,
+}
+
+/// Thirty days of observed usage on one current subscription. The fee
+/// is a comparison at today's plan price, independent of the billing cycle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanUsage {
+    pub name: String,
+    pub provider: Provider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_fee: Option<f64>,
+    pub totals: Totals,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
@@ -220,6 +249,10 @@ pub struct History {
     pub buckets: Vec<HistoryBucket>,
     pub providers: Vec<Provider>,
     pub total: Totals,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_costs: Option<TokenCosts>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<PlanUsage>,
     pub rescued: u64,
     pub unplaced: u64,
     pub billed: f64,

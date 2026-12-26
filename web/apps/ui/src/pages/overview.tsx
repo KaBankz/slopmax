@@ -1,6 +1,7 @@
 // Reset opportunities, account readiness, and subscription limits.
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
-import { type Report, SubscriptionId } from "@slopmax/client"
+import { conditionTone, type Report, SubscriptionId } from "@slopmax/client"
+import { conditionText } from "@slopmax/client/format"
 import { DateTime, Duration, Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ArrowDown, ArrowUpCircle, ChevronRight, Gauge, Plus, Radio, Users } from "lucide-react"
@@ -21,27 +22,19 @@ import {
   signIn,
   zone,
 } from "../atoms.ts"
-import { Dot, Empty, Label, Panel, PoolUsageLegend, Section, SegmentedBar } from "../components/parts.tsx"
+import { Dot, Empty, Label, Panel, PoolBalance, RemainingMeter, Section } from "../components/parts.tsx"
+import { CreditPool } from "../components/credit-pool.tsx"
 import { ProviderMark } from "../components/provider-mark.tsx"
 import { QuotaBoard } from "../components/quota-board.tsx"
 import { Alert, AlertTitle } from "../components/ui/alert.tsx"
 import { Badge } from "../components/ui/badge.tsx"
 import { Button, ButtonLink } from "../components/ui/button.tsx"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "../components/ui/card.tsx"
 import { Item, ItemActions, ItemContent, ItemMedia } from "../components/ui/item.tsx"
 import { type Attention, standing } from "../view/attention.ts"
-import { type Group, nextAccountBack, resetsLeft } from "../view/groups.ts"
+import { type Group, type Row, nextAccountBack, resetsLeft } from "../view/groups.ts"
 import { pageHash, Pages } from "../view/pages.ts"
-import { quotaPercent } from "../view/quota.ts"
-import {
-  limitsNotRead,
-  releaseNotes,
-  resetCount,
-  resetsLine,
-  segmentsShown,
-  strategyTitle,
-  updated,
-} from "../view/words.ts"
+import { quotaLeft } from "../view/quota.ts"
+import { limitsNotRead, releaseNotes, resetCount, strategyTitle, updated } from "../view/words.ts"
 
 /** A newer slopmax, with the command that updates this install and its release notes. */
 function UpdateBanner({ report }: { readonly report: Report }) {
@@ -97,38 +90,49 @@ function Standing({ report }: { readonly report: Report }) {
   const back = nextAccountBack(report.accounts, now, zone)
   const banked = report.accounts.reduce((sum, account) => sum + resetsLeft(account, now), 0)
   return (
-    <Card className="min-w-0">
-      <CardHeader>
-        <CardTitle>
-          <h2>Account readiness</h2>
-        </CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="flex flex-col gap-1">
-          <p className="flex items-center gap-2 text-lg leading-tight font-semibold">
-            <Dot tone={stand.tone} />
-            {stand.headline}
-          </p>
-          {stand.detail !== undefined && <p className="text-sm text-muted-foreground">{stand.detail}</p>}
-          {banked > 0 && <p className="text-sm text-muted-foreground">{resetCount(banked)} held</p>}
-          {back !== undefined && <p className="text-sm text-muted-foreground">Next account back in {back.countdown}</p>}
-        </div>
-      </CardContent>
-      <CardFooter className="mt-auto">
-        <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1">
-          <ButtonLink
-            variant="link"
-            size="xs"
-            href={pageHash(Pages.settings)}
-            aria-label={`Routing / ${strategy}, open settings`}
-          >
-            Routing / {strategy}
-            <ChevronRight aria-hidden data-icon="inline-end" />
-          </ButtonLink>
-          <span className="text-xs text-muted-foreground">{updated(age)}</span>
-        </div>
-      </CardFooter>
-    </Card>
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <Dot tone={stand.tone} />
+          {stand.headline}
+        </span>
+        {stand.detail !== undefined && <span>{stand.detail}</span>}
+        {back !== undefined && <span>Next account back in {back.countdown}</span>}
+        {banked > 0 && <span>{resetCount(banked)} held</span>}
+      </div>
+      <div className="flex items-center gap-4">
+        <span>{updated(age)}</span>
+        <ButtonLink
+          variant="link"
+          size="xs"
+          href={pageHash(Pages.settings)}
+          aria-label={`Routing / ${strategy}, open settings`}
+        >
+          {strategy}
+          <ChevronRight aria-hidden data-icon="inline-end" />
+        </ButtonLink>
+      </div>
+    </div>
+  )
+}
+
+export function AlertJump() {
+  const items = useAtomValue(attentionAtom)
+  if (items.length === 0) return null
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      onClick={() => {
+        const heading = document.getElementById("quota-attention")
+        heading?.scrollIntoView({ block: "start" })
+        heading?.focus({ preventScroll: true })
+      }}
+    >
+      <Dot tone={items.some((i) => i.tone === "bad") ? "bad" : "warn"} />
+      {items.length} {items.length === 1 ? "alert" : "alerts"}
+      <ArrowDown aria-hidden data-icon="inline-end" />
+    </Button>
   )
 }
 
@@ -198,62 +202,163 @@ function AttentionRow({ item }: { readonly item: Attention }) {
   )
 }
 
-/** One subscription at a glance; it opens its provider's page. */
+function AccountBalance({ row, group, index }: { readonly row: Row; readonly group: Group; readonly index: number }) {
+  const gauge = row.gauges[index]
+  const title = group.columns[index]
+  const balance = gauge && quotaLeft(gauge.fraction)
+  return (
+    <div className="quota-cell min-w-0 text-xs text-muted-foreground tabular-nums">
+      <span className="window-name">{title}</span>
+      {gauge === undefined || balance === undefined || row.disabled || row.signedOut ? (
+        <span className="flex items-center gap-2">
+          —<span className="sr-only">No current reading</span>
+        </span>
+      ) : (
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-2">
+            <span
+              data-tone={gauge.tone}
+              className="font-semibold text-foreground data-[tone=bad]:text-destructive data-[tone=warn]:text-warning"
+            >
+              {balance} left
+            </span>
+            {gauge.resetsIn !== undefined ? (
+              <span title={gauge.resetsAt}>Resets in {gauge.resetsIn}</span>
+            ) : gauge.fraction > 0 ? (
+              <span>Reset time unavailable</span>
+            ) : null}
+          </div>
+          <div data-faded={row.faded[index] || undefined} className="data-faded:opacity-50">
+            <RemainingMeter used={gauge.fraction} tone={gauge.tone} />
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AccountIdentity({ row }: { readonly row: Row }) {
+  const now = useAtomValue(nowAtom)
+  return (
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-semibold wrap-anywhere">
+        {row.name}
+        {row.next && (
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-primary">
+            <span aria-hidden>→</span> Next
+          </span>
+        )}
+      </div>
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+        <Label tone={conditionTone(row.account.condition)} text={conditionText(row.account.condition, now)} wrap />
+        {row.account.pinned && !row.disabled && <span>Pinned</span>}
+        {row.plan !== "" && <span>{row.plan}</span>}
+      </div>
+    </div>
+  )
+}
+
 function PoolBlock({ group }: { readonly group: Group }) {
   const pollOff = useAtomValue(pollOffAtom)
+  const held = group.working - group.ready
+  // A provider's own windows determine its layout. The full model list is on its account page.
+  const columns = group.slots
+    .slice(0, 3)
+    .map((slot) => group.overview.find((w) => w.slot.span === slot.span && w.slot.model === slot.model))
+  // One account usually is the whole pool. Preserve the comparison when
+  // the proxy reports a different balance or a reset is still pending.
+  const only = group.rows.length === 1 && group.working === 1 ? group.rows[0] : undefined
+  const single =
+    only !== undefined &&
+    columns.every(
+      (entry, index) =>
+        entry !== undefined &&
+        !entry.pending &&
+        entry.gauge.fraction === only.gauges[index]?.fraction &&
+        entry.gauge.resetsAt === only.gauges[index]?.resetsAt,
+    )
+      ? only
+      : undefined
+  const scoped = group.slots.some((slot) => slot.model !== undefined)
+  const link = pageHash(Pages.provider(group.provider))
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <CardTitle>
-              <h3 className="flex items-center gap-2">
-                <ProviderMark provider={group.provider} />
-                {group.title}
-              </h3>
-            </CardTitle>
-            <span className="text-xs text-muted-foreground">
-              {group.enabled === 0 ? "All turned off" : `${group.ready} of ${group.enabled} ready`}
-            </span>
-          </div>
-          <ButtonLink
-            variant="ghost"
-            size="sm"
-            aria-label={`Accounts for ${group.title}`}
-            href={pageHash(Pages.provider(group.provider))}
+    <section aria-label={`${group.title} quota`} className="quota-group" data-windows={columns.length}>
+      <div className="quota-grid quota-pool">
+        <div className="quota-identity min-w-0">
+          <h3>
+            <a
+              href={link}
+              aria-label={`Accounts for ${group.title}`}
+              className="inline-flex items-center gap-2 rounded-sm text-xl font-semibold tracking-tight hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <ProviderMark provider={group.provider} />
+              {group.title}
+              <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
+            </a>
+          </h3>
+          {single !== undefined ? (
+            <a
+              href={pageHash(Pages.provider(group.provider, single.id))}
+              className="quota-account rounded-sm hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <AccountIdentity row={single} />
+            </a>
+          ) : (
+            <>
+              <span className="text-sm font-medium">
+                {group.enabled === 0
+                  ? "All turned off"
+                  : group.ready === 0
+                    ? "None ready"
+                    : `${group.ready} of ${group.enabled} ready`}
+              </span>
+              {group.working < 2 && (
+                <p className="text-xs text-muted-foreground">
+                  {group.working === 0 ? "No accounts in rotation" : "One account in pool"}
+                </p>
+              )}
+              {held > 0 && <span className="text-xs text-warning">Includes {held} limited</span>}
+            </>
+          )}
+        </div>
+        {columns.map((entry, index) => {
+          const title = group.columns[index]
+          return entry === undefined ? (
+            <div key={title} className="flex flex-col gap-2 text-xs text-muted-foreground">
+              {title}
+              <span>—</span>
+            </div>
+          ) : (
+            <PoolBalance key={title} window={entry} />
+          )
+        })}
+      </div>
+      {group.unread && <p className="px-4 py-3 text-xs text-muted-foreground">{limitsNotRead(pollOff)}</p>}
+      <CreditPool group={group} />
+      {single === undefined &&
+        group.rows.map((row) => (
+          <a
+            key={row.id}
+            href={pageHash(Pages.provider(group.provider, row.id))}
+            className="quota-grid quota-account group min-w-0 border-t hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           >
-            Accounts
+            <AccountIdentity row={row} />
+            {columns.map((_, index) => (
+              <AccountBalance key={group.columns[index]} row={row} group={group} index={index} />
+            ))}
+            <ChevronRight aria-hidden className="quota-chevron size-4 text-muted-foreground group-hover:text-primary" />
+          </a>
+        ))}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t px-4 py-2.5 text-xs text-muted-foreground">
+        <Label tone={group.next.tone} text={group.next.text} raw wrap />
+        {scoped && (
+          <ButtonLink variant="link" size="xs" href={link}>
+            Model limits
             <ChevronRight aria-hidden data-icon="inline-end" />
           </ButtonLink>
-        </div>
-        {group.overview.some((window) => window.shares.length > 1 && window.shares.length <= segmentsShown) && (
-          <CardDescription>Each bar segment represents one account.</CardDescription>
         )}
-      </CardHeader>
-      <CardContent>
-        <div className="flex flex-col gap-3">
-          {group.overview.map((window) => (
-            <div key={window.title} className="flex flex-col gap-0.5">
-              <div className="flex items-baseline justify-between gap-2 text-xs">
-                <span>{window.title}</span>
-                <span className="shrink-0 font-medium tabular-nums">
-                  {quotaPercent((1 - window.gauge.fraction) * 100)} left
-                </span>
-              </div>
-              <SegmentedBar window={window} weighted={group.weighted} />
-              <p className="text-xs text-muted-foreground tabular-nums">
-                {resetsLine(window.gauge.resetsIn, window.gauge.resetsAt)}
-              </p>
-            </div>
-          ))}
-          {group.unread && <p className="text-xs text-muted-foreground">{limitsNotRead(pollOff)}</p>}
-          {group.credits !== undefined && <p className="text-xs text-muted-foreground">{group.credits}</p>}
-          <p className="text-xs">
-            <Label tone={group.next.tone} text={group.next.text} raw wrap />
-          </p>
-        </div>
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   )
 }
 
@@ -283,27 +388,26 @@ export function OverviewPage() {
   }
   // A subscription shows even before its limits are read, so a new sign-in appears at once.
   const pools = all.filter((group) => group.subscription)
+  const keys = all.filter((group) => !group.subscription).reduce((sum, group) => sum + group.rows.length, 0)
   return (
     <>
-      {items.length > 0 && (
-        <div className="-mb-2 flex @4xl:hidden">
-          <Button
-            variant="link"
-            size="sm"
-            onClick={() => {
-              const heading = document.getElementById("quota-attention")
-              heading?.scrollIntoView({ block: "start" })
-              heading?.focus({ preventScroll: true })
-            }}
-          >
-            {items.length} need attention
-            <ArrowDown aria-hidden data-icon="inline-end" />
-          </Button>
-        </div>
-      )}
-      <div className="grid min-w-0 items-start gap-6 @4xl:grid-cols-[minmax(0,2.5fr)_minmax(17rem,1fr)] @4xl:gap-8">
+      <div className="flex min-w-0 flex-col gap-4">
+        <Standing report={report} />
         {pools.length > 0 ? (
-          <QuotaBoard report={report} />
+          <div className="flex min-w-0 flex-col gap-5">
+            <h2 className="sr-only">Subscription limits</h2>
+            {pools.map((group) => (
+              <PoolBlock key={group.provider} group={group} />
+            ))}
+            {keys > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>Subscription quota is separate from metered usage.</span>
+                <ButtonLink variant="link" size="sm" href={pageHash(Pages.accounts)}>
+                  API keys and endpoints ({keys})<ChevronRight aria-hidden data-icon="inline-end" />
+                </ButtonLink>
+              </div>
+            )}
+          </div>
         ) : (
           <Empty
             icon={Gauge}
@@ -318,39 +422,28 @@ export function OverviewPage() {
             </div>
           </Empty>
         )}
-        <aside aria-label="Account status" className="flex min-w-0 flex-col gap-6 @4xl:border-s @4xl:ps-6">
-          {items.length > 0 && (
-            <Section
-              title="Needs attention"
-              headingId="quota-attention"
-              trailing={
-                <span className="flex items-center gap-2">
-                  <Badge variant="secondary">{items.length}</Badge>
-                  <NotifyMe report={report} />
-                </span>
-              }
-            >
-              <Panel>
-                {items.map((item, i) => (
-                  // Its words count down, so the key is what it is about rather than what it says.
-                  <AttentionRow key={`${item.account}-${item.remedy}-${i}`} item={item} />
-                ))}
-              </Panel>
-            </Section>
-          )}
-          <Standing report={report} />
-        </aside>
       </div>
-      {pools.length > 0 && (
-        <Section title="Subscription limits">
-          <div className="grid grid-cols-1 items-start gap-4 @3xl:grid-cols-2">
-            {pools.map((group) => (
-              <PoolBlock key={group.provider} group={group} />
-            ))}
-          </div>
-          <PoolUsageLegend windows={pools.flatMap((group) => group.overview)} />
-        </Section>
-      )}
+      <div className="grid min-w-0 items-start gap-6 @4xl:grid-cols-[minmax(0,2.5fr)_minmax(17rem,1fr)] @4xl:gap-8">
+        {pools.length > 0 && <QuotaBoard report={report} />}
+        {items.length > 0 && (
+          <Section
+            title="Needs attention"
+            headingId="quota-attention"
+            trailing={
+              <span className="flex items-center gap-2">
+                <Badge variant="secondary">{items.length}</Badge>
+                <NotifyMe report={report} />
+              </span>
+            }
+          >
+            <Panel>
+              {items.map((item, i) => (
+                <AttentionRow key={`${item.account}-${item.remedy}-${i}`} item={item} />
+              ))}
+            </Panel>
+          </Section>
+        )}
+      </div>
       <UpdateBanner report={report} />
     </>
   )

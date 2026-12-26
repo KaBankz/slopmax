@@ -10,11 +10,15 @@ use slopmax_client::api::{Provider, Tone};
 use slopmax_common::clock::Clock;
 
 use super::widgets::{
-    Flow, Stat, TWO_COLUMNS, axis_labels, bar_row, braille_lines, change, scaled_columns, shade,
-    stacked_columns, stats, tabs,
+    BarRow, Flow, Stat, TWO_COLUMNS, axis_labels, bar_list, braille_lines, change, scaled_columns,
+    shade, stacked_columns, stats, tabs,
 };
-use crate::app::{App, Hit, RANGES, range_title};
+use crate::app::{App, Hit, Page, RANGES, UsageMetric, range_title};
+
 use crate::format::{self, Now};
+
+mod breakdown;
+mod trend;
 
 /// What a history's cache reads come to: `96% from cache`.
 pub fn cache_note(cached: Option<f64>) -> String {
@@ -94,8 +98,22 @@ pub fn hourly(history: &History) -> Vec<f64> {
     hours
 }
 
-fn tokens(t: &Totals) -> u64 {
+pub(super) fn tokens(t: &Totals) -> u64 {
     t.input + t.output + t.cache_read + t.cache_write
+}
+
+/// Preserve cents in the headline even when the tables round large amounts.
+fn range_value(t: &Totals) -> String {
+    if t.cost < 1000. || (t.unpriced > 0 && t.unpriced >= t.requests) {
+        return format::priced(t.cost, t.unpriced, t.requests);
+    }
+    let cents = (t.cost * 100.).round() as u64;
+    let suffix = if t.unpriced > 0 { "+" } else { "" };
+    format!(
+        "${}.{:02}{suffix}",
+        format::grouped(cents / 100),
+        cents % 100
+    )
 }
 
 /// The model-name prefixes a provider serves, to color a model by.
@@ -108,13 +126,14 @@ fn serves(provider: Provider) -> &'static [&'static str] {
     }
 }
 
-/// The provider of the history's that serves a model, first in its order;
-/// none for a name no provider claims.
+/// Older reports lack a provider per model. Infer it only when unambiguous.
 pub fn model_provider(providers: &[Provider], model: &str) -> Option<Provider> {
-    providers
+    let mut matches = providers
         .iter()
         .copied()
-        .find(|p| serves(*p).iter().any(|prefix| model.starts_with(prefix)))
+        .filter(|p| serves(*p).iter().any(|prefix| model.starts_with(prefix)));
+    let provider = matches.next()?;
+    (matches.next().is_none() && !providers.contains(&Provider::Compat)).then_some(provider)
 }
 
 /// The provider an agent is made for, by its name; none for `Other` and
@@ -145,6 +164,9 @@ const PACE_DAYS: usize = 6;
 /// that held a request (today left out, as it is not over); for today, the
 /// hours so far. The same figure on 7 and 30 days.
 pub fn month_pace(history: &History) -> (String, String) {
+    if history.total.unpriced > 0 {
+        return ("—".into(), "Missing prices".into());
+    }
     if history.range == HistoryRange::Today {
         let hours = history.buckets.len();
         return if hours < 3 {
@@ -162,11 +184,11 @@ pub fn month_pace(history: &History) -> (String, String) {
     let whole = &history.buckets[..history.buckets.len().saturating_sub(1)];
     let window = &whole[whole.len().saturating_sub(PACE_DAYS)..];
     let Some(first) = window.iter().position(|d| d.requests + d.failed > 0) else {
-        return ("—".into(), "after a whole day of use".into());
+        return ("—".into(), "needs a full day".into());
     };
     let days: &[HistoryBucket] = &window[first..];
     let per_day = days.iter().map(|d| d.cost).sum::<f64>() / days.len() as f64;
-    let note = format!("from the last {}", format::count(days.len() as u64, "day"));
+    let note = format!("based on {}", format::count(days.len() as u64, "day"));
     (format::dollars(per_day * 30.0), note)
 }
 
@@ -221,7 +243,7 @@ pub fn rhythm(activity: &[Vec<u64>], clock: Clock) -> Vec<(&'static str, String,
     if total == 0 {
         return Vec::new();
     }
-    let share = |n: u64| format!("{:.0}%", n as f64 / total as f64 * 100.0);
+    let share = |n: u64| format::percent(n as f64 / total as f64 * 100.0);
     let mut hour = (0, 0, 0);
     for (day, hours) in activity.iter().enumerate() {
         for (h, n) in hours.iter().enumerate() {
@@ -265,7 +287,11 @@ pub fn rhythm(activity: &[Vec<u64>], clock: Clock) -> Vec<(&'static str, String,
             DAY_PARTS[part].into(),
             format!("{} of requests", share(parts[part])),
         ),
-        ("Weekends", share(weekend), "of requests".into()),
+        (
+            "Weekend share",
+            share(weekend),
+            format::count(weekend, "request"),
+        ),
     ]
 }
 
@@ -276,7 +302,25 @@ fn header<'h>(app: &'h App, flow: &mut Flow<'_>) -> Option<&'h History> {
     if flow.y < flow.buf.area.bottom() {
         let ranges: Vec<_> = RANGES.iter().map(|r| (*r, range_title(*r))).collect();
         let (x, y) = (flow.x + 1, flow.y);
-        tabs(flow, x, y, &ranges, app.range, Hit::Range);
+        let end = tabs(flow, x, y, &ranges, app.range, Hit::Range);
+        if app.page == Page::Usage {
+            let items = [
+                (UsageMetric::Tokens, "Tokens"),
+                (UsageMetric::Value, "API value"),
+            ];
+            let start = flow.x + flow.width.saturating_sub(19);
+            if start < end + 3 {
+                flow.gap();
+            }
+            tabs(
+                flow,
+                if y == flow.y { start } else { x },
+                flow.y,
+                &items,
+                app.usage_metric,
+                Hit::Metric,
+            );
+        }
     }
     flow.gap();
     flow.gap();
@@ -319,50 +363,61 @@ pub fn draw_usage(app: &App, flow: &mut Flow<'_>, now: &Now) {
     };
     if quiet(history) {
         nothing_yet(flow);
+        if !history.plans.is_empty() {
+            flow.gap();
+            breakdown::plans(flow, history);
+        }
+        if history.left.windows > 0 {
+            flow.gap();
+            unused(flow, history);
+        }
         return;
     }
     let theme = flow.theme;
     let total = &history.total;
     let previous = history.previous.as_ref().map(|p| &p.total);
-    let value_note = if history.billed > 0.0 {
-        format!("billed to API keys {}", format::dollars(history.billed))
-    } else if total.unpriced == 0 || total.unpriced < total.requests {
-        "at API prices".into()
+    let value_note = if total.unpriced > 0 {
+        format!("{} unpriced", format::grouped(total.unpriced))
     } else {
-        format!("{} unpriced", format::count(total.unpriced, "request"))
+        "at API prices".into()
     };
     stats(
         flow,
         &[
             Stat {
-                title: "Tokens".into(),
+                title: "Processed tokens".into(),
                 value: format::compact(tokens(total)),
                 note: cache_note(history.cached),
-                change: previous.and_then(|p| change(tokens(total) as f64, tokens(p) as f64, true)),
+                note_tone: Tone::Muted,
+                change: previous.and_then(|p| change(tokens(total) as f64, tokens(p) as f64)),
             },
             Stat {
-                title: "Requests".into(),
+                title: "Answered".into(),
                 value: format::grouped(total.requests),
                 note: if history.sessions > 0 {
                     format::count(history.sessions, "conversation")
                 } else {
                     "answered".into()
                 },
-                change: previous
-                    .and_then(|p| change(total.requests as f64, p.requests as f64, true)),
+                note_tone: Tone::Muted,
+                change: previous.and_then(|p| change(total.requests as f64, p.requests as f64)),
             },
             Stat {
                 title: "API value".into(),
-                value: format::priced(total.cost, total.unpriced, total.requests),
+                value: range_value(total),
                 note: value_note,
-                change: previous.and_then(|p| change(total.cost, p.cost, true)),
+                note_tone: Tone::Muted,
+                change: previous
+                    .filter(|p| p.unpriced == 0 && total.unpriced == 0)
+                    .and_then(|p| change(total.cost, p.cost)),
             },
             {
                 let (value, note) = month_pace(history);
                 Stat {
-                    title: "Month at this pace".into(),
+                    title: "30-day pace".into(),
                     value,
                     note,
+                    note_tone: Tone::Muted,
                     change: None,
                 }
             },
@@ -370,101 +425,9 @@ pub fn draw_usage(app: &App, flow: &mut Flow<'_>, now: &Now) {
     );
     flow.gap();
 
-    let by = if app.range == HistoryRange::Today {
-        "by hour"
-    } else {
-        "by day"
-    };
-    // The providers' colors, as the dashboard's legend, then the span.
-    let mut legend = Vec::new();
-    for (i, provider) in history.providers.iter().enumerate() {
-        legend.push(Span::styled("█", theme.series(i)));
-        legend.push(Span::styled(
-            format!(" {}  ", provider.title()),
-            theme.muted(),
-        ));
-    }
-    legend.push(Span::styled(by, theme.muted()));
-    flow.section("Tokens", Some(Line::from(legend)));
-    let stacks: Vec<Vec<f64>> = history.buckets.iter().map(|b| b.tokens.clone()).collect();
-    let most = stacks
-        .iter()
-        .map(|s| s.iter().sum::<f64>())
-        .fold(0.0, f64::max);
-    flow.line(Line::from(Span::styled(
-        format!(" {} at the most", format::compact(most as u64)),
-        theme.muted(),
-    )));
-    let area = flow.take(7);
-    let styles: Vec<Style> = (0..history.providers.len())
-        .map(|i| theme.series(i))
-        .collect();
-    stacked_columns(flow.buf, inset(area), &stacks, &styles, true);
-    let labels = bucket_labels(history, now);
-    flow.line(Line::from(Span::styled(
-        format!(" {}", axis_labels(&labels, inset(area).width)),
-        theme.muted(),
-    )));
+    trend::draw(app, flow, history, now);
     flow.gap();
-
-    let wide = flow.width >= TWO_COLUMNS;
-    let widths = if wide {
-        flow.even(2, 4)
-    } else {
-        vec![flow.width]
-    };
-    flow.columns(&widths, 4, |i, column| {
-        if i == 0 {
-            column.section("Models", None);
-            let providers = &history.providers;
-            named_bars(column, &top(&history.models, 5), providers, |name| {
-                model_provider(providers, name)
-            });
-        }
-        if i == 1 || !wide {
-            if !wide {
-                column.gap();
-            }
-            column.section("Agents", None);
-            named_bars(column, &history.agents, &history.providers, agent_provider);
-        }
-    });
-    flow.gap();
-
-    flow.section("Token mix", None);
-    token_mix(flow, total);
-    flow.gap();
-
-    if !history.accounts.is_empty() {
-        flow.section("Accounts", None);
-        let most = history
-            .accounts
-            .iter()
-            .map(|a| tokens(&a.totals))
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let name_w = name_width(flow, history.accounts.iter().map(|a| a.name.as_str()));
-        for account in &history.accounts {
-            let t = &account.totals;
-            let ink = provider_ink(flow, &history.providers, Some(account.provider));
-            bar_row(
-                flow,
-                &account.name,
-                tokens(t) as f64 / most as f64,
-                &[
-                    format::compact(tokens(t)),
-                    format::count(t.requests, "request"),
-                    format::priced(t.cost, t.unpriced, t.requests),
-                    account.provider.title().into(),
-                ],
-                name_w,
-                ink,
-            );
-        }
-        flow.gap();
-    }
-
+    breakdown::draw(app.usage_metric, flow, history);
     if let Some(summary) = &app.data.machines(app.range).value {
         let rows: Vec<NamedTotals> = summary
             .rows
@@ -499,42 +462,55 @@ pub fn draw_usage(app: &App, flow: &mut Flow<'_>, now: &Now) {
         flow.gap();
     }
 
+    unused(flow, history);
+}
+
+fn unused(flow: &mut Flow<'_>, history: &History) {
+    let theme = flow.theme;
     let left = &history.left;
     if left.windows > 0 {
-        flow.section("Left on the table", None);
-        let windows = if left.windows == 1 {
-            format!("1 weekly window · {:.0}% unused", left.unused)
-        } else {
-            format!(
-                "{} weekly windows · {:.0}% unused on average across them",
-                left.windows, left.unused
-            )
-        };
-        flow.line(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(format::dollars(left.dollars), theme.strong()),
-            Span::styled(
-                format!("  of plans' quota reset unused · {windows}"),
-                theme.muted(),
+        flow.section("Unused quota at reset", None);
+        let value = format::priced(left.dollars, left.unpriced, left.windows);
+        flow.wrapped(
+            &format!(
+                "{value} estimated · {:.0}% unused across {}",
+                left.unused,
+                format::count(left.windows, "window")
             ),
-        ]));
-        flow.gap();
-        let name_w = name_width(flow, left.accounts.iter().map(|a| a.name.as_str()));
-        for account in &left.accounts {
-            let ink = provider_ink(flow, &history.providers, Some(account.provider));
-            bar_row(
-                flow,
-                &account.name,
-                account.unused / 100.0,
-                &[
-                    format!("{:.0}% unused", account.unused),
-                    format::dollars(account.dollars),
-                    format::count(account.windows, "window"),
-                ],
-                name_w,
-                ink,
+            theme.strong(),
+            1,
+        );
+        if left.unpriced > 0 {
+            flow.wrapped(
+                &format!(
+                    "{} without a plan price",
+                    format::count(left.unpriced, "window")
+                ),
+                theme.muted(),
+                1,
             );
         }
+        flow.gap();
+        let bars: Vec<_> = left
+            .accounts
+            .iter()
+            .map(|account| BarRow {
+                name: &account.name,
+                fraction: account.unused / 100.0,
+                values: [
+                    format!("{:.0}% unused", account.unused),
+                    format::priced(
+                        account.dollars,
+                        account.unpriced.unwrap_or(0),
+                        account.windows,
+                    ),
+                    format::count(account.windows, "window"),
+                ],
+                provider: None,
+                ink: provider_ink(flow, &history.providers, Some(account.provider)),
+            })
+            .collect();
+        bar_list(flow, &bars);
         flow.gap();
     }
 }
@@ -546,41 +522,6 @@ fn inset(area: Rect) -> Rect {
         width: area.width.saturating_sub(1),
         ..area
     }
-}
-
-/// How wide a column of names is: as wide as the longest, up to a quarter
-/// of the width, or up to 18 columns in a narrow pane, where a quarter
-/// would cut a model's name.
-fn name_width<'a>(flow: &Flow<'_>, names: impl Iterator<Item = &'a str>) -> u16 {
-    let longest = names.map(|n| n.chars().count() as u16).max().unwrap_or(8);
-    let most = (flow.width / 4).max((flow.width * 2 / 5).min(18)).max(8);
-    longest.clamp(8, most) + 1
-}
-
-/// The `n` largest, and the rest as one row.
-fn top(rows: &[NamedTotals], n: usize) -> Vec<NamedTotals> {
-    if rows.len() <= n + 1 {
-        return rows.to_vec();
-    }
-    let mut shown = rows[..n].to_vec();
-    let mut rest = Totals::default();
-    for row in &rows[n..] {
-        let t = &row.totals;
-        rest.requests += t.requests;
-        rest.input += t.input;
-        rest.output += t.output;
-        rest.cache_read += t.cache_read;
-        rest.cache_write += t.cache_write;
-        rest.cost += t.cost;
-        rest.unpriced += t.unpriced;
-        rest.failed += t.failed;
-    }
-    shown.push(NamedTotals {
-        name: format!("{} others", rows.len() - n),
-        provider: None,
-        totals: rest,
-    });
-    shown
 }
 
 /// Rows of names and bars, each bar in the color of the provider `owner`
@@ -602,77 +543,20 @@ fn named_bars(
         .max()
         .unwrap_or(1)
         .max(1);
-    let name_w = name_width(flow, rows.iter().map(|r| r.name.as_str()));
-    for row in rows {
-        let t = &row.totals;
-        let ink = provider_ink(flow, providers, row.provider.or_else(|| owner(&row.name)));
-        bar_row(
-            flow,
-            &row.name,
-            tokens(t) as f64 / most as f64,
-            &[
-                format::compact(tokens(t)),
-                format::priced(t.cost, t.unpriced, t.requests),
+    let bars: Vec<_> = rows
+        .iter()
+        .map(|row| BarRow {
+            name: &row.name,
+            fraction: tokens(&row.totals) as f64 / most as f64,
+            values: [
+                format::compact(tokens(&row.totals)),
+                format::priced(row.totals.cost, row.totals.unpriced, row.totals.requests),
             ],
-            name_w,
-            ink,
-        );
-    }
-}
-
-/// The tokens by kind, as one bar in four shades and a legend.
-fn token_mix(flow: &mut Flow<'_>, total: &Totals) {
-    let theme = flow.theme;
-    let all = tokens(total).max(1) as f64;
-    let parts = [
-        ("Input", total.input, "█"),
-        ("Cache read", total.cache_read, "▓"),
-        ("Cache write", total.cache_write, "▒"),
-        ("Output", total.output, "░"),
-    ];
-    let width = flow.width.saturating_sub(2) as f64;
-    let mut spans = vec![Span::raw(" ")];
-    let mut given = 0usize;
-    for (i, (_, n, symbol)) in parts.iter().enumerate() {
-        let w = if i + 1 == parts.len() {
-            (width as usize).saturating_sub(given)
-        } else {
-            (((*n as f64 / all) * width).round() as usize)
-                .min((width as usize).saturating_sub(given))
-        };
-        given += w;
-        spans.push(Span::styled(symbol.repeat(w), theme.ink()));
-    }
-    flow.line(Line::from(spans));
-    // The legend, an item at a time, onto another line where the next
-    // doesn't fit whole.
-    let mut legend = vec![Span::raw(" ")];
-    let mut used = 1usize;
-    for (title, n, symbol) in parts {
-        let item = [
-            Span::styled(symbol, theme.ink()),
-            Span::raw(format!(" {title} ")),
-            Span::styled(
-                format!("{} · {:.0}%", format::compact(n), n as f64 / all * 100.0),
-                theme.muted(),
-            ),
-        ];
-        let w: usize = item.iter().map(Span::width).sum();
-        if used > 1 && used + 3 + w > flow.width as usize {
-            flow.line(Line::from(std::mem::replace(
-                &mut legend,
-                vec![Span::raw(" ")],
-            )));
-            used = 1;
-        }
-        if used > 1 {
-            legend.push(Span::raw("   "));
-            used += 3;
-        }
-        legend.extend(item);
-        used += w;
-    }
-    flow.line(Line::from(legend));
+            provider: None,
+            ink: provider_ink(flow, providers, row.provider.or_else(|| owner(&row.name))),
+        })
+        .collect();
+    bar_list(flow, &bars);
 }
 
 /// Requests by weekday and hour, as a contribution graph: a cell per hour
@@ -681,10 +565,14 @@ fn token_mix(flow: &mut Flow<'_>, total: &Totals) {
 fn activity(flow: &mut Flow<'_>, activity: &[Vec<u64>], clock: Clock) {
     let theme = flow.theme;
     let grid = levels(activity);
-    let cell = if flow.width >= 6 + 24 * 3 { 3 } else { 2 };
+    // At the narrowest widths use one glyph per hour so the evening
+    // hours are never cut off. Wider views leave a gutter between cells.
+    let cell = (flow.width.saturating_sub(6) as usize / 24).clamp(1, 5);
+    let gutter = usize::from(cell > 1);
+    let pad = (flow.width as usize).saturating_sub(6 + 24 * cell) / 2;
     // A label every six hours, each in the room of its six cells, so a
     // long one (`12 PM`) doesn't push the next along.
-    let mut axis = String::from("      ");
+    let mut axis = " ".repeat(pad + 6);
     for hour in (0..24).step_by(6) {
         axis.push_str(&format!("{:<w$}", clock.axis_hour(hour), w = 6 * cell));
     }
@@ -692,15 +580,23 @@ fn activity(flow: &mut Flow<'_>, activity: &[Vec<u64>], clock: Clock) {
     flow.line(Line::from(Span::styled(axis, theme.muted())));
     let blue = theme.spark(3);
     for (day, hours) in WEEKDAYS.iter().zip(&grid) {
-        let mut spans = vec![Span::styled(format!("  {day} "), theme.muted())];
+        let mut spans = vec![
+            Span::raw(" ".repeat(pad)),
+            Span::styled(format!("  {day} "), theme.muted()),
+        ];
         for level in hours {
             let style = if *level == 0 { theme.rule() } else { blue };
-            spans.push(Span::styled(shade(*level).repeat(cell - 1), style));
-            spans.push(Span::raw(" "));
+            spans.push(Span::styled(shade(*level).repeat(cell - gutter), style));
+            if gutter > 0 {
+                spans.push(Span::raw(" "));
+            }
         }
         flow.line(Line::from(spans));
     }
-    let mut key = vec![Span::styled("      less ", theme.muted())];
+    let mut key = vec![
+        Span::raw(" ".repeat(pad)),
+        Span::styled("      less ", theme.muted()),
+    ];
     for level in 0..=4 {
         let style = if level == 0 { theme.rule() } else { blue };
         key.push(Span::styled(shade(level), style));
@@ -709,32 +605,27 @@ fn activity(flow: &mut Flow<'_>, activity: &[Vec<u64>], clock: Clock) {
     key.push(Span::styled("more", theme.muted()));
     flow.line(Line::from(key));
     flow.gap();
-    // The facts, a pair at a time, onto another line where the next
-    // doesn't fit whole.
-    let mut line = vec![Span::raw(" ")];
-    let mut used = 1usize;
-    for (title, value, note) in rhythm(activity, clock) {
-        let item = [
-            Span::styled(format!("{title} "), theme.muted()),
-            Span::styled(value, theme.strong()),
-            Span::styled(format!(" · {note}"), theme.muted()),
-        ];
-        let w: usize = item.iter().map(Span::width).sum();
-        if used > 1 && used + 3 + w > flow.width as usize {
-            flow.line(Line::from(std::mem::replace(
-                &mut line,
-                vec![Span::raw(" ")],
-            )));
-            used = 1;
-        }
-        if used > 1 {
-            line.push(Span::raw("   "));
-            used += 3;
-        }
-        line.extend(item);
-        used += w;
+    let insights: Vec<_> = rhythm(activity, clock)
+        .into_iter()
+        .map(|(title, value, note)| Stat {
+            title: title.into(),
+            value,
+            note,
+            note_tone: Tone::Muted,
+            change: None,
+        })
+        .collect();
+    stats(flow, &insights);
+}
+
+pub fn rescue_share(history: &History) -> String {
+    if history.total.requests == 0 {
+        return "No answers".into();
     }
-    flow.line(Line::from(line));
+    format!(
+        "{:.1}% of answers",
+        history.rescued as f64 * 100.0 / history.total.requests as f64
+    )
 }
 
 pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
@@ -762,12 +653,18 @@ pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
                     0 => "none failed".into(),
                     n => format!("{} failed", format::grouped(n)),
                 },
+                note_tone: if total.failed > 0 {
+                    Tone::Bad
+                } else {
+                    Tone::Good
+                },
                 change: None,
             },
             Stat {
                 title: "Saved by failover".into(),
                 value: format::grouped(history.rescued),
-                note: "on another account".into(),
+                note: rescue_share(history),
+                note_tone: Tone::Muted,
                 change: None,
             },
             Stat {
@@ -776,6 +673,7 @@ pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
                     .cached
                     .map_or("—".into(), |c| format!("{:.0}%", c * 100.0)),
                 note: format!("saving {}", format::dollars(history.cache_saved)),
+                note_tone: Tone::Muted,
                 change: None,
             },
             Stat {
@@ -783,12 +681,25 @@ pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
                 value: history
                     .first_byte
                     .map_or("—".into(), |ms| format!("{:.2} s", ms / 1000.0)),
-                note: "the median wait".into(),
+                note: "median wait".into(),
+                note_tone: Tone::Muted,
                 change: None,
             },
         ],
     );
     flow.gap();
+    if history.unplaced > 0 {
+        flow.wrapped(
+            &format!(
+                "{} of {} failures never reached an account",
+                format::grouped(history.unplaced),
+                format::grouped(total.failed)
+            ),
+            theme.tone(Tone::Warn),
+            1,
+        );
+        flow.gap();
+    }
     let labels = bucket_labels(history, now);
 
     flow.section(
@@ -813,7 +724,7 @@ pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
         .copied()
         .fold(0.0, f64::max);
     flow.line(Line::from(Span::styled(
-        format!(" {} at the most", format::count(most as u64, "request")),
+        format!(" Peak {}", format::count(most as u64, "request")),
         theme.muted(),
     )));
     let area = inset(flow.take(5));
@@ -853,7 +764,7 @@ pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
                     Span::styled("━", ink),
                     Span::styled(" p50  ", theme.muted()),
                     Span::styled("━", theme.muted()),
-                    Span::styled(" p90", theme.muted()),
+                    Span::styled(" p95", theme.muted()),
                 ])),
             );
             first_byte_chart(column, history, &labels);
@@ -872,21 +783,19 @@ pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
             .map(|s| s.tokens_per_second)
             .fold(0.0, f64::max)
             .max(f64::EPSILON);
-        let name_w = name_width(flow, history.speeds.iter().map(|s| s.model.as_str()));
-        for speed in history.speeds.iter().take(8) {
-            let ink = provider_ink(flow, &history.providers, Some(speed.provider));
-            bar_row(
-                flow,
-                &speed.model,
-                speed.tokens_per_second / most,
-                &[
-                    format!("{:.0} tok/s", speed.tokens_per_second),
-                    speed.provider.title().into(),
-                ],
-                name_w,
-                ink,
-            );
-        }
+        let bars: Vec<_> = history
+            .speeds
+            .iter()
+            .take(8)
+            .map(|speed| BarRow {
+                name: &speed.model,
+                fraction: speed.tokens_per_second / most,
+                values: [format!("{:.0} tok/s", speed.tokens_per_second)],
+                provider: Some(speed.provider.title()),
+                ink: provider_ink(flow, &history.providers, Some(speed.provider)),
+            })
+            .collect();
+        bar_list(flow, &bars);
     }
 }
 
@@ -940,12 +849,12 @@ fn first_byte_chart(flow: &mut Flow<'_>, history: &History, labels: &[String]) {
         .iter()
         .map(|b| b.first_byte.map(|(p50, _)| p50))
         .collect();
-    let p90: Vec<Option<f64>> = history
+    let p95: Vec<Option<f64>> = history
         .buckets
         .iter()
-        .map(|b| b.first_byte.map(|(_, p90)| p90))
+        .map(|b| b.first_byte.map(|(_, p95)| p95))
         .collect();
-    let slowest = p90
+    let slowest = p95
         .iter()
         .chain(&p50)
         .flatten()
@@ -956,13 +865,13 @@ fn first_byte_chart(flow: &mut Flow<'_>, history: &History, labels: &[String]) {
             line_chart(
                 flow,
                 4,
-                &[(p90, theme.muted()), (p50, theme.ink())],
+                &[(p95, theme.muted()), (p50, theme.ink())],
                 (0.0, slowest.max(1.0)),
                 (format::millis(slowest), "0".into()),
                 labels,
             );
             format!(
-                " median {} · slowest p90 {}",
+                " median {} · slowest p95 {}",
                 format::millis(ms),
                 format::millis(slowest)
             )
@@ -1061,7 +970,7 @@ mod tests {
         let mut history: History = super::super::tests::fixture("usage.history.ok");
         assert_eq!(
             month_pace(&history),
-            ("—".into(), "after a whole day of use".into())
+            ("—".into(), "needs a full day".into())
         );
         // Days of $20, $30, $40 and today: today is left out.
         let n = history.buckets.len();
@@ -1074,7 +983,7 @@ mod tests {
         }
         assert_eq!(
             month_pace(&history),
-            ("$900.00".into(), "from the last 3 days".into())
+            ("$900.00".into(), "based on 3 days".into())
         );
         // A full week reads the same on 7 days (six whole days besides
         // today) as on 30 (a seventh before them, left out on both).
@@ -1093,7 +1002,7 @@ mod tests {
         week.buckets.remove(0);
         assert_eq!(
             month_pace(&month),
-            ("$1,050".into(), "from the last 6 days".into())
+            ("$1,050".into(), "based on 6 days".into())
         );
         assert_eq!(month_pace(&week), month_pace(&month));
         // A request older than the 7-day range, then idle days: 30 days
@@ -1113,7 +1022,7 @@ mod tests {
         assert_eq!(month_pace(&sparse), month_pace(&short));
         assert_eq!(
             month_pace(&sparse),
-            ("$900.00".into(), "from the last 3 days".into())
+            ("$900.00".into(), "based on 3 days".into())
         );
         history.range = HistoryRange::Today;
         history.buckets.truncate(2);
@@ -1151,7 +1060,7 @@ mod tests {
                 ("Busiest hour", "Tue 20:00".into(), "9 requests".into()),
                 ("Busiest day", "Tuesday".into(), "90% of requests".into()),
                 ("Most active", "Evenings".into(), "90% of requests".into()),
-                ("Weekends", "10%".into(), "of requests".into()),
+                ("Weekend share", "10%".into(), "1 request".into()),
             ]
         );
         assert_eq!(rhythm(&week, Clock::H12)[0].1, "Tue 8 PM");
@@ -1189,6 +1098,14 @@ mod tests {
         assert_eq!(
             model_provider(&providers, "gpt-6.1-sol"),
             Some(Provider::Codex)
+        );
+        assert_eq!(
+            model_provider(&[Provider::Claude, Provider::Anthropic], "claude-opus-5-5"),
+            None
+        );
+        assert_eq!(
+            model_provider(&[Provider::Compat, Provider::Codex], "gpt-6"),
+            None
         );
         assert_eq!(model_provider(&providers, "unknown"), None);
         assert_eq!(agent_provider("Grok Build"), Some(Provider::Grok));

@@ -171,6 +171,9 @@ export class HistoryBucket extends Schema.Class<HistoryBucket>("HistoryBucket")(
   label: Schema.String,
   /** Tokens per provider, in the order of `History.providers`. */
   tokens: Schema.Array(Schema.Number),
+  /** Priced API value, in the same provider order as tokens. */
+  costs: Schema.optionalKey(Schema.Array(Schema.Number)),
+  unpriced: Schema.optionalKey(NonNegativeInt),
   requests: NonNegativeInt,
   failed: NonNegativeInt,
   /** Answers a failover rescued. */
@@ -210,6 +213,21 @@ export class PreviousTotals extends Schema.Class<PreviousTotals>("PreviousTotals
   sessions: NonNegativeInt,
 }) {}
 
+export class TokenCosts extends Schema.Class<TokenCosts>("TokenCosts")({
+  input: Schema.Number,
+  cacheRead: Schema.Number,
+  cacheWrite: Schema.Number,
+  output: Schema.Number,
+}) {}
+
+export class PlanUsage extends Schema.Class<PlanUsage>("PlanUsage")({
+  name: Schema.String,
+  provider: ProviderId,
+  plan: Schema.optionalKey(Schema.String),
+  monthlyFee: Schema.optionalKey(Schema.Number),
+  totals: Totals,
+}) {}
+
 /** `GET /history`: what went through slopmax over a range, shaped for the dashboard's charts. */
 export class History extends Schema.Class<History>("History")({
   range: HistoryRange,
@@ -217,11 +235,13 @@ export class History extends Schema.Class<History>("History")({
   /** Providers that answered anything in the range, in registry order. */
   providers: Schema.Array(ProviderId),
   total: Totals,
+  tokenCosts: Schema.optionalKey(TokenCosts),
+  plans: Schema.optionalKey(Schema.Array(PlanUsage)),
   /** Answers a failover rescued. */
   rescued: NonNegativeInt,
   /** Failures no account was free for. */
   unplaced: NonNegativeInt,
-  /** Dollars billed to API keys. */
+  /** Estimated API-key spend at configured model prices. */
   billed: Schema.Number,
   left: LeftOnTheTable,
   /** Dollars the cache saved at API prices. */

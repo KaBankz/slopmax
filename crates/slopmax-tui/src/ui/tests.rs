@@ -170,9 +170,7 @@ fn pages() -> Vec<(&'static str, Page)> {
         ("usage", Page::Usage),
         ("performance", Page::Performance),
         ("requests", Page::Requests),
-        ("agents", Page::Agents),
-        ("access", Page::Access),
-        ("diagnostics", Page::Diagnostics),
+        ("connections", Page::Connections),
         ("settings", Page::Settings),
     ]
 }
@@ -219,15 +217,24 @@ fn paid_usage_is_visible_on_the_next_route_and_the_account() {
         });
         for (width, height) in [(80, 24), (120, 36)] {
             let text = render(&mut app, width, height);
-            assert!(
-                text.contains("Using paid credits · $84.50 left of $100.00 · $15.50 spent"),
-                "{text}"
-            );
-            assert!(!text.contains("$3.25"), "{text}");
+            assert!(text.contains("Using paid credits"), "{text}");
             if page == Page::Overview {
-                assert!(text.contains("New sessions go to Spare"), "{text}");
+                let (routes, credits) = text.split_once("Usage credits").unwrap();
+                assert!(!routes.contains("$3.25"), "{text}");
+                assert!(
+                    credits.contains("$84.50 / $100") && !credits.contains("$296.75"),
+                    "{text}"
+                );
+                assert!(
+                    text.lines()
+                        .any(|l| l.contains("Spare") && l.contains("→ Next")),
+                    "{text}"
+                );
             } else {
-                assert!(text.contains("$300.00 monthly cap"), "{text}");
+                assert!(
+                    text.contains("This month") && text.contains("$3.25 / $300.00"),
+                    "{text}"
+                );
             }
         }
         // An included route puts the full-window account on standby.
@@ -238,10 +245,7 @@ fn paid_usage_is_visible_on_the_next_route_and_the_account() {
         if page == Page::Overview {
             assert!(!text.contains("Paid credits on standby"), "{text}");
         } else {
-            assert!(
-                text.contains("Paid credits on standby · $84.50 left of $100.00 · $15.50 spent"),
-                "{text}"
-            );
+            assert!(text.contains("Paid credits on standby · $84.50"), "{text}");
             let report = app.data.report.as_mut().unwrap();
             report.accounts[0].windows[0].resets_at = Some(now().at);
             let text = render(&mut app, 80, 24);
@@ -252,7 +256,7 @@ fn paid_usage_is_visible_on_the_next_route_and_the_account() {
 }
 
 #[test]
-fn credit_details_keep_monthly_spending_separate_and_hide_empty_caps() {
+fn credit_details_distinguish_zero_caps_from_spending() {
     let mut app = app(Page::Provider(Provider::Claude));
     let account = &mut app.data.report.as_mut().unwrap().accounts[0];
     account.windows[0].used = 100.0;
@@ -265,12 +269,9 @@ fn credit_details_keep_monthly_spending_separate_and_hide_empty_caps() {
         ..Default::default()
     });
     let text = render(&mut app, 80, 24);
+    assert!(text.contains("Using paid credits · $12.75"), "{text}");
     assert!(
-        text.contains("Using paid credits · balance $12.75"),
-        "{text}"
-    );
-    assert!(
-        text.contains("$1.25 spent this month · $50.00 monthly cap"),
+        text.contains("This month") && text.contains("$1.25 / $50.00"),
         "{text}"
     );
 
@@ -283,7 +284,10 @@ fn credit_details_keep_monthly_spending_separate_and_hide_empty_caps() {
     });
     let text = render(&mut app, 80, 24);
     assert!(text.contains("usage credits unavailable"), "{text}");
-    assert!(!text.contains("$0.00"), "{text}");
+    assert!(
+        text.contains("$0.00 cap") && !text.contains("$0.00 spent"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -353,7 +357,7 @@ fn help_and_dialogs_sit_over_the_page() {
     // the border.
     shots.push(("strategy_80x13".into(), render(&mut app, 80, 13)));
     // A new key: shown whole, however long.
-    let mut app = self::app(Page::Access);
+    let mut app = self::app(Page::Connections);
     app.modal = Some(Modal::Secret {
         title: "The key \"ci\"".into(),
         text: format!("sk-slopmax-{}", "0123456789abcdef".repeat(6)),
@@ -361,7 +365,7 @@ fn help_and_dialogs_sit_over_the_page() {
     });
     shots.push(("secret_80x24".into(), render(&mut app, 80, 24)));
     // A long name keeps its end, where the cursor is, in view.
-    let mut app = self::app(Page::Access);
+    let mut app = self::app(Page::Connections);
     press(&mut app, KeyCode::Char('a'));
     for c in "a-key-name-long-enough-to-run-past-the-edge-of-the-dialog-box".chars() {
         press(&mut app, KeyCode::Char(c));
@@ -386,7 +390,7 @@ fn a_long_confirmation_stays_inside_its_dialog() {
 
 #[test]
 fn a_long_value_keeps_the_cursor_in_view() {
-    let mut app = app(Page::Access);
+    let mut app = app(Page::Connections);
     app.modal = Some(Modal::Input {
         title: "New client key".into(),
         hint: "A name".into(),
@@ -395,6 +399,41 @@ fn a_long_value_keeps_the_cursor_in_view() {
     });
     let screen = render(&mut app, 80, 24);
     assert!(screen.contains("END▏"), "{screen}");
+}
+
+#[test]
+fn work_patterns_have_aligned_labels_values_and_notes_at_each_width() {
+    let mut app = app(Page::Usage);
+    let history = app.data.history[range_index(app.range)]
+        .value
+        .as_mut()
+        .unwrap();
+    history.utc_offset = Some(0);
+    history.activity = vec![vec![0; 24]; 7];
+    history.activity[4][14] = 9;
+    history.activity[6][23] = 1;
+    for (width, columns) in [(148, 4), (80, 4), (68, 2), (48, 2)] {
+        let screen = render(&mut app, width, 110);
+        let lines: Vec<_> = screen.lines().collect();
+        let first = lines
+            .iter()
+            .position(|l| l.contains("Busiest hour"))
+            .unwrap();
+        let insights = [
+            ("Busiest hour", "Fri 14:00", "9 requests"),
+            ("Busiest day", "Friday", "90% of requests"),
+            ("Most active", "Afternoons", "90% of requests"),
+            ("Weekend share", "10%", "1 request"),
+        ];
+        for (i, (label, value, note)) in insights.into_iter().enumerate() {
+            let row = first + (i / columns) * 4;
+            let start = lines[row].find(label).unwrap();
+            assert!(lines[row + 1][start..].starts_with(value), "{screen}");
+            assert!(lines[row + 2][start..].starts_with(note), "{screen}");
+        }
+        let sunday = lines.iter().find(|line| line.contains("  Sun ")).unwrap();
+        assert!(sunday.contains('▒'), "the 23:00 cell is missing at {width}");
+    }
 }
 
 #[test]
@@ -424,6 +463,54 @@ fn before_the_daemon_answers_the_overview_says_it_is_looking() {
     let screen = render(&mut app, 80, 24);
     assert!(screen.contains("Looking for slopmax"), "{screen}");
     assert!(screen.contains("connecting"), "{screen}");
+}
+
+#[test]
+fn diagnostics_follow_settings_and_are_reachable_even_if_settings_fail() {
+    let mut app = app(Page::Settings);
+    let screen = render(&mut app, 148, 60);
+    assert!(screen.find("Listens on").unwrap() < screen.find("Diagnostics").unwrap());
+    assert!(screen.contains("slopmax account redeem codex@example.com"));
+    press(&mut app, KeyCode::Char('d'));
+    let screen = render(&mut app, 80, 14);
+    assert!(
+        app.on_diagnostics()
+            && screen.contains("Diagnostics")
+            && screen.contains("F5  Check again"),
+        "{screen}"
+    );
+    assert!(footer(&screen).contains("F5 check again"));
+    assert!(
+        app.key(KeyEvent::from(KeyCode::F(5)))
+            .contains(&crate::app::Cmd::Fetch(crate::data::What::Doctor))
+    );
+    press(&mut app, KeyCode::Char('g'));
+    assert!(!app.on_diagnostics());
+    assert!(render(&mut app, 80, 14).contains("Strategy"));
+    app.data.settings.value = None;
+    app.data.settings.error = Some("offline".into());
+    let screen = render(&mut app, 80, 32);
+    assert!(
+        screen.contains("offline") && screen.contains("Grok Build"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn alerts_lead_the_overview_and_bang_returns_to_the_top() {
+    let mut app = app(Page::Overview);
+    let screen = render(&mut app, 80, 24);
+    assert!(
+        screen.find("Needs attention").unwrap() < screen.find("Claude   2 of 2 ready").unwrap(),
+        "{screen}"
+    );
+    assert!(app.selected_attention().is_some());
+    press(&mut app, KeyCode::End);
+    render(&mut app, 80, 24);
+    assert!(app.scroll > 0);
+    press(&mut app, KeyCode::Char('!'));
+    assert_eq!(render(&mut app, 80, 24), screen);
+    assert_eq!((app.cursor, app.scroll), (0, 0));
 }
 
 #[test]
@@ -467,26 +554,63 @@ fn a_key_on_a_selection_out_of_view_scrolls_to_it_before_acting() {
 }
 
 #[test]
+fn overview_always_has_activity_even_before_the_first_request() {
+    let mut app = app(Page::Overview);
+    let today = range_index(HistoryRange::Today);
+    let history = app.data.history[today].value.as_mut().unwrap();
+    history.total.requests = 0;
+    history.total.failed = 0;
+    history.buckets.clear();
+    app.data.latest.value.as_mut().unwrap().rows.clear();
+    let screen = render(&mut app, 160, 60);
+    assert!(screen.contains("Nothing yet today") && screen.contains("None yet"));
+    assert!(screen.contains("Tokens by hour") && screen.contains("Latest requests"));
+}
+
+#[test]
+fn overview_activity_cannot_be_collapsed_by_keyboard_or_mouse() {
+    let mut app = app(Page::Overview);
+    let screen = render(&mut app, 160, 60);
+    assert!(screen.contains("Tokens by hour") && screen.contains("Latest requests"));
+    assert!(!screen.to_lowercase().contains("hide activity"));
+    assert!(
+        !app.hits
+            .iter()
+            .any(|(_, hit)| *hit == Hit::Key(KeyCode::Char('t')))
+    );
+    for key in [KeyCode::Char('t'), KeyCode::Esc] {
+        press(&mut app, key);
+        assert_eq!(render(&mut app, 160, 60), screen);
+    }
+    app.data.history[range_index(HistoryRange::Today)].value = None;
+    let loading = render(&mut app, 160, 60);
+    assert!(loading.contains("Reading today's ledger") && loading.contains("Latest requests"));
+    assert!(app.hits.iter().any(|(_, hit)| *hit == Hit::Latest(0)));
+}
+
+#[test]
 fn what_lies_below_the_last_row_can_be_scrolled_to() {
-    // Settings' proxy details sit under its last setting.
+    // The diagnostic report follows the proxy details.
     let mut app = app(Page::Settings);
     render(&mut app, 80, 24);
     press(&mut app, KeyCode::End);
     let screen = render(&mut app, 80, 24);
-    assert!(screen.contains("Listens on"), "{screen}");
+    assert!(
+        screen.contains("Diagnostics") && screen.contains("Grok Build"),
+        "{screen}"
+    );
     assert_eq!(app.cursor, app.rows() - 1);
     // Back up a row keeps the view where it is until the row leaves it.
     let scroll = app.scroll;
     assert!(scroll > 0);
-    // The overview's latest requests are under its last row.
+    // Activity remains reachable below the accounts on small screens.
     let mut app = self::app(Page::Overview);
-    render(&mut app, 80, 24);
     press(&mut app, KeyCode::Char('G'));
     let screen = render(&mut app, 80, 24);
     assert!(screen.contains("Latest requests"), "{screen}");
     // Down past the last row scrolls on, and the wheel scrolls without
     // moving the selection.
-    let mut app = self::app(Page::Access);
+    let mut app = self::app(Page::Connections);
     render(&mut app, 80, 24);
     let rows = app.rows();
     for _ in 0..rows + 30 {
@@ -523,6 +647,645 @@ fn a_page_taller_than_the_first_canvas_is_drawn_whole() {
 }
 
 #[test]
+fn wide_provider_opens_with_both_forecasts_and_the_selected_accounts_activity() {
+    let mut app = app(Page::Provider(Provider::Claude));
+    for selection in [0, 1] {
+        app.cursor = selection;
+        let screen = render(&mut app, 148, 50);
+        assert!(
+            screen.contains("Forecast") && screen.contains("Upcoming resets"),
+            "{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line.contains("5-hour")
+                && line.contains("Weekly")
+                && line.matches("left").count() == 2),
+            "{screen}"
+        );
+        let name = &app.selected_account().unwrap().name;
+        assert!(
+            screen
+                .lines()
+                .any(|line| line.contains("Activity") && line.contains(name)),
+            "{screen}"
+        );
+        assert!(screen.contains("Last day"), "{screen}");
+        assert!(
+            !screen.contains("% used") && !screen.contains("Left   Used"),
+            "{screen}"
+        );
+        assert_eq!(app.scroll, 0);
+    }
+}
+
+#[test]
+fn shortcuts_keep_the_terminal_background_even_on_a_shaded_theme() {
+    use ratatui::style::Color;
+    let mut theme = Theme::plain();
+    let shade = Color::Rgb(26, 29, 35);
+    theme.surface = Some(shade);
+    for (width, height, footer) in [(148, 50, 48), (80, 24, 23)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut app = app(Page::Overview);
+        terminal
+            .draw(|frame| draw(frame, &mut app, &theme, &now(), None))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert!(
+            app.hits
+                .iter()
+                .any(|(area, hit)| area.y == footer && matches!(hit, Hit::Key(KeyCode::Char('q'))))
+        );
+        let first = if app.sidebar_shown(width) {
+            assert_eq!(buf[(0, footer)].bg, shade);
+            super::SIDEBAR
+        } else {
+            0
+        };
+        for x in first..width {
+            for y in footer..height {
+                assert_eq!(buf[(x, y)].bg, Color::Reset, "{x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn activity_changes_are_neutral_and_failures_stay_red() {
+    use ratatui::style::{Color, Modifier};
+    use slopmax_client::api::ledger::{PreviousTotals, Totals};
+    let mut app = app(Page::Overview);
+    app.range = HistoryRange::Today;
+    let today = app.data.history[range_index(app.range)]
+        .value
+        .as_mut()
+        .unwrap();
+    today.total = Totals {
+        requests: 10,
+        failed: 2,
+        input: 20,
+        cost: 1.,
+        ..Totals::default()
+    };
+    today.previous = Some(PreviousTotals {
+        total: Totals {
+            requests: 20,
+            input: 10,
+            cost: 1.,
+            ..Totals::default()
+        },
+        rescued: 0,
+        sessions: 0,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(148, 60)).unwrap();
+    for page in [Page::Overview, Page::Usage] {
+        app.page = page;
+        terminal
+            .draw(|frame| draw(frame, &mut app, &Theme::plain(), &now(), None))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let has_label = |label: &str, color, modifier| {
+            buf.content.windows(label.chars().count()).any(|cells| {
+                cells.iter().zip(label.chars()).all(|(cell, ch)| {
+                    cell.fg == color
+                        && cell.modifier.contains(modifier)
+                        && cell.symbol().starts_with(ch)
+                })
+            })
+        };
+        for label in ["▲ 100%", "▼ 50%", "±0%"] {
+            assert!(
+                has_label(label, Color::Reset, Modifier::DIM),
+                "{label} should be neutral on {page:?}"
+            );
+        }
+        if page == Page::Overview {
+            assert!(has_label("2 failed", Color::Red, Modifier::empty()));
+        }
+    }
+}
+
+#[test]
+fn tall_pages_align_the_title_and_shortcuts_with_the_sidebar() {
+    let mut app = app(Page::Overview);
+    let screen = render(&mut app, 148, 50);
+    let lines: Vec<_> = screen.lines().collect();
+    assert!(lines[1].contains("slopmax") && lines[1].contains("Overview"));
+    assert!(lines[48].contains("live") && lines[48].contains("q quit"));
+    assert!(
+        [lines[0], lines[49]]
+            .iter()
+            .all(|l| l.trim_matches('"').trim().is_empty())
+    );
+}
+
+#[test]
+fn latest_requests_open_in_place_and_dragging_the_scrollbar_keeps_selection() {
+    let mut app = app(Page::Overview);
+    render(&mut app, 148, 60);
+    let (rect, _) = app
+        .hits
+        .iter()
+        .find(|(_, h)| *h == Hit::Latest(0))
+        .copied()
+        .unwrap();
+    let mut click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x,
+        row: rect.y,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+    app.mouse(click);
+    let Some(Modal::Request { row, .. }) = &app.modal else {
+        panic!("missing request dialog")
+    };
+    assert_eq!(**row, app.data.latest.value.as_ref().unwrap().rows[0]);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.page, Page::Overview);
+    render(&mut app, 80, 16);
+    let (track, max) = app
+        .hits
+        .iter()
+        .find_map(|(r, h)| match h {
+            Hit::Scroll(max) => Some((*r, *max)),
+            _ => None,
+        })
+        .unwrap();
+    click.column = track.x;
+    click.row = track.y;
+    app.mouse(click);
+    click.kind = MouseEventKind::Drag(MouseButton::Left);
+    click.row = track.bottom() - 1;
+    app.mouse(click);
+    assert_eq!((app.cursor, app.scroll), (0, max));
+    click.kind = MouseEventKind::Up(MouseButton::Left);
+    app.mouse(click);
+    click.kind = MouseEventKind::Down(MouseButton::Left);
+    click.row = track.y;
+    app.mouse(click);
+    assert_eq!(app.scroll, 0);
+}
+
+#[test]
+fn a_missing_forecast_distinguishes_waiting_loading_and_failure() {
+    let mut app = app(Page::Provider(Provider::Codex));
+    assert!(render(&mut app, 80, 24).contains("Waiting for quota readings"));
+    app.load();
+    assert!(render(&mut app, 80, 24).contains("Loading forecast"));
+    let slot = app.data.pools.get_mut(&Provider::Codex).unwrap();
+    slot.finish(Err("offline".to_owned()), std::time::Instant::now());
+    let screen = render(&mut app, 80, 24);
+    assert!(
+        screen.contains("Could not load forecast · offline")
+            && screen.contains("codex@example.com")
+    );
+}
+
+#[test]
+fn connections_separates_account_access_from_limits_and_agent_configuration() {
+    use slopmax_client::api::report::Condition;
+    let mut app = app(Page::Connections);
+    let report = app.data.report.as_mut().unwrap();
+    report.accounts[0].condition = Condition::SignInNeeded {
+        error: "expired".into(),
+    };
+    for width in [148, 80, 48] {
+        let screen = render(&mut app, width, 80);
+        for label in [
+            "Provider accounts",
+            "5 configured",
+            "Spare",
+            "spare@example.com",
+            "Sign in again",
+            "codex@example.com",
+            "Signed in",
+            "Limited",
+            "Anthropic API",
+            "Endpoint",
+            "1 of 3 connected",
+            "Claude Code",
+            "not connected",
+            "not installed",
+        ] {
+            assert!(
+                screen.contains(label),
+                "{label} missing at {width} columns\n{screen}"
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_client_key_row_can_be_clicked() {
+    let mut app = app(Page::Connections);
+    app.data.keys.value = Some(vec![]);
+    render(&mut app, 148, 50);
+    let (rect, _) = app
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Row(app.first_key()))
+        .copied()
+        .unwrap();
+    app.mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x,
+        row: rect.y,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    });
+    assert_eq!((app.page, app.key_index()), (Page::Connections, Some(0)));
+    let screen = render(&mut app, 80, 13);
+    assert!(
+        screen.contains("▌No keys yet") && footer(&screen).contains("add key"),
+        "{screen}"
+    );
+    assert!(!footer(&screen).contains("revoke"));
+    press(&mut app, KeyCode::Home);
+    let screen = render(&mut app, 148, 50);
+    for text in [
+        "Claude Code",
+        "Client keys",
+        "Other machines",
+        "Add an account",
+        "slopmax login anthropic --key",
+        "ChatGPT subscription",
+    ] {
+        assert!(screen.contains(text), "{screen}");
+    }
+}
+
+#[test]
+fn usage_ranks_the_same_models_by_volume_or_value_and_inspects_each_day() {
+    let mut app = app(Page::Usage);
+    let history = app.data.history[range_index(app.range)]
+        .value
+        .as_mut()
+        .unwrap();
+    history.models[2].totals.input += 100_000;
+    history.total.input += 100_000;
+    let days = history.buckets.len();
+    let text = render(&mut app, 148, 62);
+    assert!(text.find("gpt-6-sol").unwrap() < text.find("claude-fable-5-1").unwrap());
+    let columns: Vec<_> = text
+        .lines()
+        .filter(|l| l.contains("Share") && l.contains("API value"))
+        .map(|l| l.split("API value").next().unwrap().chars().count())
+        .collect();
+    assert_eq!(columns.len(), 4, "{text}");
+    assert!(columns.iter().all(|col| *col == columns[0]));
+    press(&mut app, KeyCode::Char('m'));
+    let text = render(&mut app, 148, 62);
+    assert!(text.contains("API value by day"));
+    assert!(text.find("gpt-6-sol").unwrap() > text.find("claude-fable-5-1").unwrap());
+    let (rect, _) = app
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Bucket(0))
+        .copied()
+        .unwrap();
+    app.mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x,
+        row: rect.y,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    });
+    assert_eq!(app.usage_bucket, Some(0));
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(app.usage_bucket, Some(days - 1));
+    press(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.usage_bucket, None);
+    assert_eq!(app.range, HistoryRange::Month);
+}
+
+#[test]
+fn each_account_has_its_own_selectable_row_below_the_limits() {
+    let mut app = app(Page::Overview);
+    let first = app.attention().len();
+    let second = app.roster()[1].id.clone();
+    for width in [80, 120, 148, 200] {
+        let screen = render(&mut app, width, 50);
+        let group = screen.split_once("Claude   2 of 2 ready").unwrap().1;
+        assert_eq!(group.matches("Spare").count(), 1, "{screen}");
+        assert!(
+            !group.contains("% used") && !group.contains("Larger plans"),
+            "{screen}"
+        );
+        let header = screen
+            .lines()
+            .find(|l| l.contains("Claude   2 of 2 ready"))
+            .unwrap();
+        let column = |line: &str, tag: &str| line.split_once(tag).unwrap().0.chars().count();
+        let reset = column(header, "Next reset");
+        let weekly = group.lines().find(|l| l.contains("Weekly ")).unwrap();
+        assert!(
+            weekly.contains("59% left") && weekly.contains("2h30m") && !weekly.contains("70%"),
+            "{screen}"
+        );
+        assert_eq!(reset, column(weekly, "↻"), "{screen}");
+        let row = group.lines().find(|l| l.contains("Spare")).unwrap();
+        assert!(
+            row.contains("88%")
+                && row.contains("70%")
+                && row.contains("→ Next")
+                && row.contains('—'),
+            "{screen}"
+        );
+        assert!(
+            group
+                .lines()
+                .any(|l| l.contains("Account") && l.contains("Status") && l.contains("Fable left")),
+            "{screen}"
+        );
+        let bounds = |index| {
+            app.hits
+                .iter()
+                .find(|(_, h)| *h == Hit::Row(index))
+                .unwrap()
+                .0
+        };
+        let (left, right) = (bounds(first), bounds(first + 1));
+        assert_eq!(left.x, right.x);
+        assert_eq!(left.bottom(), right.y);
+    }
+    let rect = app
+        .hits
+        .iter()
+        .find(|(_, h)| *h == Hit::Row(first + 1))
+        .unwrap()
+        .0;
+    app.mouse(left_click(rect.x + 3, rect.y));
+    assert_eq!(app.cursor, first + 1);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected_account().unwrap().id, second);
+}
+
+#[test]
+fn equal_plan_sizes_and_unknown_ratios_both_count_accounts_equally() {
+    let mut app = app(Page::Overview);
+    let pool = &mut app.data.report.as_mut().unwrap().pools[0];
+    for share in pool.shares.values_mut() {
+        *share = 0.5;
+    }
+    assert_eq!(
+        super::provider::pool_basis(pool),
+        "Each account counts equally"
+    );
+    pool.shares.clear();
+    assert_eq!(
+        super::provider::pool_basis(pool),
+        "Each account counts equally"
+    );
+}
+
+#[test]
+fn overview_separates_balances_and_caps_and_opens_the_exact_account() {
+    use slopmax_client::api::report::UsageCredits;
+    let mut app = app(Page::Overview);
+    let accounts = &mut app.data.report.as_mut().unwrap().accounts;
+    accounts[0].usage_credits = Some(UsageCredits {
+        currency: Some("USD".into()),
+        used: Some(4.),
+        limit: Some(100.),
+        balance: Some(184.25),
+        granted: Some(200.),
+        available: true,
+        ..Default::default()
+    });
+    accounts[1].usage_credits = Some(UsageCredits {
+        currency: Some("USD".into()),
+        used: Some(0.),
+        limit: Some(0.),
+        ..Default::default()
+    });
+    let codex = accounts
+        .iter_mut()
+        .find(|a| a.provider == Provider::Codex)
+        .unwrap();
+    codex.usage_credits = Some(UsageCredits {
+        balance: Some(42.),
+        available: true,
+        ..Default::default()
+    });
+    for width in [48, 80, 120, 148] {
+        let screen = render(&mut app, width, 100);
+        let claude = screen.split_once("Claude   2 of 2 ready").unwrap().1;
+        let (claude, codex) = claude.split_once("ChatGPT").unwrap();
+        let codex = codex.split_once("Today").unwrap().0;
+        assert!(
+            claude.contains("5-hour session") && claude.contains("Weekly"),
+            "{screen}"
+        );
+        assert!(
+            claude.find("Weekly").unwrap() < claude.find("Usage credits").unwrap(),
+            "{screen}"
+        );
+        assert!(
+            codex.contains("Usage credits") && codex.contains("42 credits"),
+            "{screen}"
+        );
+        assert_eq!(claude.matches("Usage credits").count(), 1, "{screen}");
+        assert!(
+            !claude.contains("Monthly cap") && !claude.contains("Balance by account"),
+            "{screen}"
+        );
+        assert!(
+            claude.lines().any(|l| l.contains("Usage credits")
+                && l.contains("92% left")
+                && !l.contains("4%")),
+            "{screen}"
+        );
+        for detail in ["$184.25 / $200", "92%", "$0.00 cap", "$184.25"] {
+            assert!(
+                claude.contains(detail) && !codex.contains(detail),
+                "{detail} at {width}: {screen}"
+            );
+        }
+        assert!(
+            !claude.contains("42 credits") && !screen.contains("$42.00"),
+            "{screen}"
+        );
+    }
+    let (rect, _) = app
+        .hits
+        .iter()
+        .find(|(_, h)| *h == Hit::CreditAccount(app.attention().len() + 1))
+        .copied()
+        .unwrap();
+    let id = app.roster()[1].id.clone();
+    app.mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x,
+        row: rect.y,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    });
+    assert_eq!(app.page, Page::Provider(Provider::Claude));
+    assert_eq!(app.selected_account().unwrap().id, id);
+}
+
+#[test]
+fn single_subscription_gets_quota_and_provider_scoped_history_without_duplicate_balances() {
+    use slopmax_client::api::report::{Condition, UsageCredits};
+    let mut app = app(Page::Provider(Provider::Codex));
+    let report = app.data.report.as_mut().unwrap();
+    let account = report
+        .accounts
+        .iter_mut()
+        .find(|a| a.provider == Provider::Codex)
+        .unwrap();
+    account.windows.remove(0);
+    account.condition = Condition::Ready;
+    account.usage_credits = Some(UsageCredits {
+        available: true,
+        balance: Some(12345.678901),
+        approx_local_messages: Some([3100, 16000]),
+        approx_cloud_messages: Some([500, 3100]),
+        ..Default::default()
+    });
+    for w in [48, 80, 120, 178] {
+        let text = render(&mut app, w, 90);
+        for label in [
+            "Quota",
+            "Weekly",
+            "Reset in",
+            "Usage credits",
+            "12,345.68 credits",
+            "Forecast",
+            "ChatGPT · Last 30 days",
+            "Daily tokens",
+            "Token share",
+            "gpt-6-sol",
+        ] {
+            assert!(text.contains(label), "missing {label} at {w}: {text}");
+        }
+        assert_eq!(text.matches("12,345.68").count(), 1);
+        assert!(
+            !text.contains("5-hour")
+                && !text.contains("claude-opus")
+                && !text.contains("12345.678901"),
+            "{text}"
+        );
+        assert!(
+            text.contains("3,100–16,000") && text.contains("500–3,100"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_cap_or_an_inconsistent_grant_never_substitutes_for_the_wallet_total() {
+    use slopmax_client::api::report::UsageCredits;
+    let mut app = app(Page::Overview);
+    for granted in [None, Some(0.), Some(40.)] {
+        let account = app
+            .data
+            .report
+            .as_mut()
+            .unwrap()
+            .accounts
+            .iter_mut()
+            .find(|a| a.provider == Provider::Codex)
+            .unwrap();
+        account.usage_credits = Some(UsageCredits {
+            balance: Some(42.),
+            available: true,
+            granted,
+            used: Some(8.),
+            limit: Some(100.),
+            ..Default::default()
+        });
+        let text = render(&mut app, 150, 75);
+        let row = text.lines().find(|s| s.contains("Usage credits")).unwrap();
+        assert!(row.contains("42 credits") && !row.contains('%'), "{row}");
+    }
+}
+
+#[test]
+fn live_credit_readings_stay_on_the_provider_outside_the_usage_range() {
+    use slopmax_client::api::report::UsageCredits;
+    let mut app = app(Page::Usage);
+    let accounts = &mut app.data.report.as_mut().unwrap().accounts;
+    accounts[0].usage_credits = Some(UsageCredits {
+        currency: Some("USD".into()),
+        used: Some(3.25),
+        limit: Some(50.),
+        balance: Some(67.5),
+        granted: Some(100.),
+        non_promo_used: Some(12.5),
+        ..Default::default()
+    });
+    let codex = accounts
+        .iter_mut()
+        .find(|a| a.provider == Provider::Codex)
+        .unwrap();
+    codex.usage_credits = Some(UsageCredits {
+        balance: Some(40.),
+        ..Default::default()
+    });
+    for width in [48, 80, 120, 148] {
+        let screen = render(&mut app, width, 75);
+        assert!(screen.contains("Models"), "{screen}");
+        for detail in [
+            "Usage credits",
+            "This month",
+            "$3.25",
+            "Prepaid used",
+            "$12.50",
+            "$67.50",
+            "40 credits",
+        ] {
+            assert!(
+                !screen.contains(detail),
+                "{detail} on Usage at {width}: {screen}"
+            );
+        }
+    }
+    app.range = HistoryRange::Today;
+    app.data.history[range_index(app.range)]
+        .value
+        .as_mut()
+        .unwrap()
+        .total = Default::default();
+    let screen = render(&mut app, 120, 36);
+    assert!(
+        screen.contains("Nothing in this span") && !screen.contains("Usage credits"),
+        "{screen}"
+    );
+    app.page = Page::Provider(Provider::Claude);
+    for width in [48, 80, 120, 148] {
+        let screen = render(&mut app, width, 85);
+        for detail in [
+            "This month",
+            "$3.25",
+            "$50.00",
+            "Prepaid used",
+            "$12.50",
+            "$67.50",
+        ] {
+            assert!(
+                screen.contains(detail),
+                "{detail} missing at {width}: {screen}"
+            );
+        }
+        assert!(!screen.contains("40 credits"), "{screen}");
+    }
+}
+
+#[test]
+fn missing_prices_do_not_become_a_zero_dollar_peak() {
+    let mut app = app(Page::Usage);
+    let history = app.data.history[range_index(app.range)]
+        .value
+        .as_mut()
+        .unwrap();
+    history.total.unpriced = history.total.requests;
+    history.total.cost = 0.;
+    history.token_costs = None;
+    press(&mut app, KeyCode::Char('m'));
+    let screen = render(&mut app, 120, 36);
+    assert!(screen.contains("No prices for these models"), "{screen}");
+    assert!(!screen.contains("Peak  "));
+}
+
+#[test]
 fn clicks_land_on_what_was_drawn() {
     let mut app = app(Page::Overview);
     render(&mut app, 120, 36);
@@ -547,14 +1310,19 @@ fn clicks_land_on_what_was_drawn() {
     assert_eq!(app.page, Page::Usage);
 }
 
-/// The footer: the screen's last line.
+/// Tall terminals leave a blank margin below the footer.
 fn footer(screen: &str) -> &str {
-    screen.lines().last().unwrap_or_default()
+    screen
+        .lines()
+        .rev()
+        .find(|line| !line.trim_matches('"').trim().is_empty())
+        .unwrap_or_default()
 }
 
 #[test]
 fn hints_show_only_keys_that_work_on_the_selection() {
     let mut app = app(Page::Overview);
+    press(&mut app, KeyCode::Char('!'));
     // The first item that wants a look is only to look at.
     let screen = render(&mut app, 120, 36);
     assert!(!footer(&screen).contains("redeem"), "{screen}");
@@ -617,6 +1385,103 @@ fn a_dialog_closed_as_it_comes_in_leaves_nothing_moving() {
     // With room again, it comes in anew.
     render_fx(&mut app, &mut fx, 80, 24);
     assert!(fx.running());
+}
+
+fn left_click(column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    }
+}
+
+#[test]
+fn mouse_closes_the_request_at_the_rendered_label_even_after_resizing() {
+    use ratatui::layout::Position;
+    let mut app = app(Page::Requests);
+    for (width, height, offset) in [(148, 50, 0), (80, 13, 8), (48, 12, 3)] {
+        press(&mut app, KeyCode::Enter);
+        render(&mut app, 120, 36);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &mut app, &Theme::plain(), &now(), None))
+            .unwrap();
+        let areas = app.dialog_areas.unwrap();
+        let close = areas.dismiss;
+        let buf = terminal.backend().buffer();
+        let label = (close.x..close.right())
+            .map(|x| buf[(x, close.y)].symbol())
+            .collect::<String>();
+        assert_eq!(label, "esc close");
+        for x in close.x..close.right() {
+            assert!(app.clickable(Position::new(x, close.y)));
+        }
+        let inside = left_click(areas.outer.x + 2, areas.outer.y + 2);
+        assert!(!app.clickable(Position::new(inside.column, inside.row)));
+        app.mouse(inside);
+        assert!(matches!(app.modal, Some(Modal::Request { .. })));
+        if height < 20 {
+            app.mouse(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                ..inside
+            });
+            assert!(matches!(app.modal, Some(Modal::Request { scroll: 3, .. })));
+        }
+        assert!(app.mouse(left_click(close.x + offset, close.y)).is_empty());
+        assert!(app.modal.is_none());
+    }
+}
+
+#[test]
+fn outside_click_dismisses_without_triggering_the_page_underneath() {
+    let mut app = app(Page::Requests);
+    press(&mut app, KeyCode::Enter);
+    render(&mut app, 148, 50);
+    let (link, _) = app
+        .hits
+        .iter()
+        .find(|(_, h)| *h == Hit::Page(0))
+        .copied()
+        .unwrap();
+    let click = left_click(link.x, link.y);
+    for kind in [
+        MouseEventKind::Down(MouseButton::Right),
+        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.mouse(MouseEvent { kind, ..click });
+        assert!(app.modal.is_some());
+    }
+    let cursor = app.cursor;
+    assert!(app.mouse(click).is_empty());
+    assert!(app.modal.is_none());
+    assert_eq!(app.page, Page::Requests);
+    assert_eq!(app.cursor, cursor);
+    render(&mut app, 148, 50);
+    app.mouse(click);
+    assert_eq!(app.page, Page::Overview);
+}
+
+#[test]
+fn modal_mouse_cancel_never_submits_or_loses_a_one_time_secret() {
+    for (name, put) in overlays() {
+        if !matches!(name, "confirm" | "strategy" | "input" | "secret") {
+            continue;
+        }
+        let mut app = app(Page::Settings);
+        put(&mut app);
+        render(&mut app, 80, 24);
+        if name == "secret" {
+            assert!(app.dialog_areas.is_none());
+            app.mouse(left_click(0, 0));
+            assert!(matches!(app.modal, Some(Modal::Secret { .. })));
+        } else {
+            let close = app.dialog_areas.unwrap().dismiss;
+            assert!(app.mouse(left_click(close.right() - 1, close.y)).is_empty());
+            assert!(app.modal.is_none(), "{name}");
+        }
+    }
 }
 
 #[test]
@@ -797,4 +1662,60 @@ fn only_what_can_be_clicked_gets_a_hand() {
     assert!(!app.clickable(ratatui::layout::Position::new(119, 35)));
     app.help = true;
     assert!(!app.clickable(on));
+}
+
+#[test]
+fn overview_tracks_the_report_without_resetting_a_stale_pool() {
+    let mut app = app(Page::Overview);
+    let report = app.data.report.as_mut().unwrap();
+    report.pools[0].windows[0].resets_at = Some(now().at);
+    report.pools[0].windows[1].used = 99.8;
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("Awaiting update"), "{screen}");
+    assert!(
+        screen.contains("<1% left") && !screen.contains("% used"),
+        "{screen}"
+    );
+    assert!(screen.contains("88%"), "{screen}");
+}
+
+#[test]
+fn long_rosters_keep_their_units_above_the_visible_accounts() {
+    let mut app = app(Page::Overview);
+    let report = app.data.report.as_mut().unwrap();
+    report.accounts = vec![report.accounts[0].clone(); 30];
+    app.scroll = 11;
+    let screen = render(&mut app, 80, 16);
+    let heading = screen.lines().nth(1).unwrap();
+    assert!(
+        heading.contains("Claude")
+            && heading.contains("ready")
+            && heading.contains("5h left")
+            && heading.contains("7d left"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn monthly_quota_gets_its_own_slot_and_compact_rows_keep_reset_labels() {
+    let mut app = app(Page::Overview);
+    let account = &mut app.data.report.as_mut().unwrap().accounts[0];
+    let mut window = account.windows[0].clone();
+    window.span = slopmax_client::api::Span::Month;
+    window.used = 62.5;
+    account.windows.push(window);
+    let screen = render(&mut app, 48, 36);
+    assert!(
+        screen.contains("30d  37% left") && !screen.contains("% used"),
+        "{screen}"
+    );
+    assert!(screen.contains("reset in 2h30m"), "{screen}");
+    let wide = render(&mut app, 160, 36);
+    assert!(
+        wide.contains("Monthly left")
+            && wide
+                .lines()
+                .any(|row| row.contains("Spare") && row.contains("37%")),
+        "{wide}"
+    );
 }

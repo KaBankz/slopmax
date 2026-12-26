@@ -741,6 +741,7 @@ impl Index {
             totals: Totals,
             work: Totals,
             tokens: Vec<u64>,
+            costs: Vec<f64>,
             rescued: u64,
             sessions: Vec<&'a [u64]>,
             waits: Vec<&'a Hist>,
@@ -751,6 +752,7 @@ impl Index {
                 totals: Totals::default(),
                 work: Totals::default(),
                 tokens: vec![0; providers.len()],
+                costs: vec![0.; providers.len()],
                 rescued: 0,
                 sessions: Vec::new(),
                 waits: Vec::new(),
@@ -762,6 +764,7 @@ impl Index {
         let (mut rescued, mut unplaced) = (0, 0);
         let mut billed = Totals::default();
         let mut cache_saved = 0.;
+        let mut token_costs = slopmax_api::ledger::TokenCosts::default();
         // Across the range: the days before today as one, then today's
         // hours.
         let mut sessions: Vec<&[u64]> = Vec::new();
@@ -822,10 +825,17 @@ impl Index {
                 }
                 if let Some(i) = providers.iter().position(|p| *p == cell.provider) {
                     bucket.tokens[i] += tokens(&answers);
+                    bucket.costs[i] += answers.cost;
                 }
                 bucket.rescued += sums.rescued;
                 rescued += sums.rescued;
                 if let Some(price) = price {
+                    // Each cell already has the right tier for its prompt
+                    // length, including custom prices and long prompts.
+                    token_costs.input += sums.input as f64 * price.input / 1e6;
+                    token_costs.cache_read += sums.cache_read as f64 * price.cache_read / 1e6;
+                    token_costs.cache_write += sums.cache_write as f64 * price.cache_write / 1e6;
+                    token_costs.output += sums.output as f64 * price.output / 1e6;
                     cache_saved += sums.cache_read as f64 * (price.input - price.cache_read) / 1e6;
                 }
                 let key = (cell.model.clone(), cell.provider);
@@ -859,6 +869,8 @@ impl Index {
                     cached: cached(&b.work),
                     first_byte,
                     tokens: b.tokens,
+                    costs: b.costs,
+                    unpriced: b.totals.unpriced,
                 }
             })
             .collect();
@@ -897,6 +909,34 @@ impl Index {
                 .or_default()
                 .merge(&totals);
         }
+        // Match by stable ID before grouping display names. Include idle
+        // subscriptions, since they still contribute to the current fee.
+        let mut plans = Vec::new();
+        if range == Range::Month {
+            for account in prices
+                .accounts
+                .iter()
+                .filter(|a| a.provider.spec().is_subscription())
+            {
+                let key = (Arc::from(account.id.as_str()), account.provider);
+                let totals = accounts
+                    .get(&key)
+                    .map(crate::api::totals)
+                    .unwrap_or_default();
+                let monthly_fee = account
+                    .plan
+                    .as_deref()
+                    .and_then(|plan| pricing::plan_monthly(account.provider, plan, prices.plans));
+                plans.push(slopmax_api::ledger::PlanUsage {
+                    name: account.name(),
+                    provider: crate::api::provider(account.provider),
+                    plan: account.plan.clone(),
+                    monthly_fee,
+                    totals,
+                });
+            }
+            plans.sort_by(|a, b| b.totals.cost.total_cmp(&a.totals.cost));
+        }
         let mut by_account: BTreeMap<(String, ProviderId), Totals> = BTreeMap::new();
         for ((account, provider), totals) in accounts {
             let name = names
@@ -921,6 +961,8 @@ impl Index {
             rescued,
             unplaced,
             billed: billed.cost,
+            plans,
+            token_costs,
             left: crate::waste::Left::default(),
             cache_saved,
             cached: cached(&work),
@@ -1302,6 +1344,7 @@ mod tests {
         let prices = Prices {
             models: &models,
             plans: &plans,
+            accounts: &[],
         };
         let read = |index: &mut Index, range| {
             let history = index.history(range, now, &prices, &HashMap::new());
@@ -1406,6 +1449,7 @@ mod tests {
         let prices = Prices {
             models: &models,
             plans: &plans,
+            accounts: &[],
         };
         kept.history(Range::Month, now, &prices, &HashMap::new())
             .unwrap()
@@ -1724,6 +1768,7 @@ mod timing {
         let prices = Prices {
             models: &models,
             plans: &plans,
+            accounts: &[],
         };
         // The first read rolls the days up; the next are what a dashboard
         // waits for.

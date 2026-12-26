@@ -1,6 +1,5 @@
 // The pieces every page is built from, each a composition of shadcn/ui
-// components: a tone's dot and label, meters (Progress), the pool's
-// segmented bar, panels (Card), sections, rows (Item), figures (Card, with
+// components: a tone's dot and label, meters (Progress), panels (Card), sections, rows (Item), figures (Card, with
 // a trend line),
 // empty states (Empty), placeholders (Skeleton) and failures (Alert).
 import type { Tone } from "@slopmax/client"
@@ -12,8 +11,9 @@ import { CircleAlert } from "lucide-react"
 import { type ReactNode, useId } from "react"
 import mark from "../logo.svg"
 import type { Overview } from "../view/groups.ts"
+import { quotaLeft } from "../view/quota.ts"
 import type { Change, Stat as StatView } from "../view/usage.ts"
-import { failureText, poolBarTip, segmentsShown, sentence, sentenceCase } from "../view/words.ts"
+import { failureText, sentence, sentenceCase } from "../view/words.ts"
 import { Spark } from "./charts.tsx"
 import { Tip } from "./tip.tsx"
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert.tsx"
@@ -101,7 +101,6 @@ export function RemainingMeter({
   return (
     <Progress
       aria-hidden
-      dither={tone === "warn" || tone === "bad"}
       value={Math.min(100, Math.max(0, (1 - used) * 100))}
       tone={meterTone(tone)}
       marker={elapsed === undefined ? undefined : (1 - elapsed) * 100}
@@ -110,67 +109,38 @@ export function RemainingMeter({
   )
 }
 
-const segmentVariants = cva("min-w-1 grow-(--weight) basis-0", {
-  variants: { idle: { true: "opacity-40", false: "" } },
-})
-
-/**
- * The pool's bar: one segment per account, as wide as its share, each filled
- * to its balance. An account without the window keeps its place, marked n/a. Past {@link segmentsShown} accounts it shows the whole pool's balance.
- */
-export function SegmentedBar({ window, weighted }: { readonly window: Overview; readonly weighted: boolean }) {
-  const segments = window.shares
-  const label = poolBarTip(segments.length, weighted)
-  if (segments.length > segmentsShown) {
-    return (
-      <div role="img" aria-label={label} className="w-full py-1">
-        <RemainingMeter used={window.gauge.fraction} tone={window.gauge.tone} />
+/** Use the agent-visible total for the entire bar, including heterogeneous plans. */
+export function PoolBalance({ window }: { readonly window: Overview }) {
+  const { gauge } = window
+  const balance = quotaLeft(gauge.fraction)
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5 tabular-nums">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">{window.title}</span>
+        {gauge.resetsIn !== undefined && <span title={gauge.resetsAt}>Next reset in {gauge.resetsIn}</span>}
       </div>
-    )
-  }
-  const total = segments.reduce((sum, s) => sum + s.weight, 0)
-  return (
-    <div role="img" aria-label={label} className="flex w-full items-center gap-1 py-1">
-      {segments.map((segment) => (
-        <div
-          key={segment.id}
-          className={segmentVariants({ idle: segment.idle })}
-          style={{
-            "--weight": String(total > 0 ? Math.max(0.0001, segment.weight / total) : 1),
-          }}
-        >
-          {segment.held ? (
-            <RemainingMeter used={segment.fraction} tone={segment.tone} />
-          ) : (
-            <span className="block text-center text-xs leading-none text-muted-foreground">n/a</span>
-          )}
-        </div>
-      ))}
+      {window.pending ? (
+        <span className="text-sm text-muted-foreground">Awaiting updated quota</span>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+            <strong
+              data-tone={gauge.tone}
+              className="text-3xl leading-tight font-semibold tracking-tight text-foreground data-[tone=bad]:text-destructive data-[tone=warn]:text-warning"
+            >
+              {balance}
+            </strong>
+            <span className="text-sm font-medium text-foreground">left</span>
+          </div>
+          <div className="pool-meter">
+            <RemainingMeter used={gauge.fraction} tone={gauge.tone} />
+          </div>
+        </>
+      )}
     </div>
   )
 }
 
-/** The meanings of the pool's usage colors, limited to the ones on screen. */
-export function PoolUsageLegend({ windows }: { readonly windows: ReadonlyArray<Overview> }) {
-  const tones = windows.flatMap((window) =>
-    window.shares.length > segmentsShown
-      ? [window.gauge.tone]
-      : window.shares.filter((share) => share.held && !share.idle).map((share) => share.tone),
-  )
-  const faded = windows.some(
-    (window) => window.shares.length <= segmentsShown && window.shares.some((share) => share.held && share.idle),
-  )
-  if (!tones.includes("warn") && !tones.includes("bad") && !faded) return null
-  return (
-    <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-      {tones.includes("warn") && <Label tone="warn" text="Over 10% to 30% left" raw />}
-      {tones.includes("bad") && <Label tone="bad" text="10% or less left" raw />}
-      {faded && <span>Faded segments are out of rotation</span>}
-    </div>
-  )
-}
-
-/** A Card that holds rows edge to edge. */
 export function Panel({ children }: { readonly children: ReactNode }) {
   return <Card size="flush">{children}</Card>
 }

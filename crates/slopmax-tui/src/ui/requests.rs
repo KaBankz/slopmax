@@ -55,7 +55,19 @@ fn pad(text: &str, width: usize) -> String {
 }
 
 /// The feed's column titles.
-fn heading(width: u16, detailed: bool, now: &Now) -> String {
+pub(super) fn heading(width: u16, detailed: bool, now: &Now) -> String {
+    if !detailed {
+        let (time, model, account) = compact_columns(width, now);
+        return format!(
+            " {:<time$}  {}{}{:>7}{:>8}{:>7}",
+            "Time",
+            pad("Model", model),
+            pad("Account", account),
+            "Tokens",
+            "Value",
+            "Total"
+        );
+    }
     let c = columns(width, detailed, now);
     let mut out = format!(
         " {:<w$}{:<7}{}{}",
@@ -68,16 +80,20 @@ fn heading(width: u16, detailed: bool, now: &Now) -> String {
     if c.agent > 0 {
         out.push_str(&pad("Agent", c.agent));
     }
-    out.push_str(&format!("{:>8}{:>9}{:>8}", "Tokens", "Value", "Took"));
+    out.push_str(&format!("{:>8}{:>9}{:>8}", "Tokens", "Value", "Total"));
     if c.first_byte {
-        out.push_str(&format!("{:>8}", "1st byte"));
+        out.push_str(&format!("{:>8}", "First"));
     }
     out
 }
 
-/// Narrower than this, a row of the overview's latest requests leaves out
-/// the status and the account, so its tokens, value and time still show.
-const COMPACT_BELOW: u16 = 60;
+/// Leave room for legible names before adding an account to the summary.
+fn compact_columns(width: u16, now: &Now) -> (usize, usize, usize) {
+    let time = now.clock.hm_width() + 1;
+    let rest = (width as usize).saturating_sub(time + 25);
+    let account = if rest >= 38 { rest / 2 } else { 0 };
+    (time, rest - account, account)
+}
 
 /// One request as a row of the feed.
 pub fn feed_row(
@@ -120,28 +136,25 @@ pub fn feed_row(
         None if !failed && tokens > 0 => Span::styled(format!("{:>w$}", "…"), theme.muted()),
         None => Span::styled(format!("{:>w$}", "—"), theme.muted()),
     };
-    if !detailed && width < COMPACT_BELOW {
-        // The time, how it went, the model, and the figures.
-        let time_w = now.clock.hm_width() + 1;
-        let model_w = (width as usize)
-            .saturating_sub(1 + time_w + 2 + 7 + 8 + 7)
-            .max(8);
+    let account = match r.account.as_deref() {
+        Some("") | None => "—",
+        Some(id) => app.data.account_name(id),
+    };
+    if !detailed {
+        let (time_w, model_w, account_w) = compact_columns(width, now);
         return Line::from(vec![
             marker,
             Span::styled(format!("{:<time_w$}", now.hm(r.at)), theme.muted()),
             Span::styled(mark, theme.tone(tone)),
             Span::raw(" "),
             Span::styled(pad(model, model_w), model_style),
+            Span::styled(pad(account, account_w), theme.muted()),
             Span::raw(format!("{tokens_text:>7}")),
             cost(8),
             Span::raw(format!("{:>7}", short_ms(r.ms))),
         ]);
     }
     let c = columns(width, detailed, now);
-    let account = match r.account.as_deref() {
-        Some("") | None => "—".to_owned(),
-        Some(id) => app.data.account_name(id).to_owned(),
-    };
     let mut spans = vec![
         marker,
         Span::styled(
@@ -158,7 +171,7 @@ pub fn feed_row(
             },
         ),
         Span::styled(pad(model, c.model), model_style),
-        Span::raw(pad(&account, c.account)),
+        Span::raw(pad(account, c.account)),
     ];
     if c.agent > 0 {
         spans.push(Span::styled(
@@ -194,8 +207,25 @@ pub fn draw(app: &App, flow: &mut Flow<'_>, now: &Now) {
         let x = flow.x + 1;
         let end = tabs(flow, x, y, &ranges, query.range, Hit::Range);
         let outcomes: Vec<_> = OUTCOMES.iter().map(|o| (*o, outcome_title(*o))).collect();
-        let x = (end + 6).max(flow.x + flow.width / 2);
-        tabs(flow, x, y, &outcomes, query.outcome, Hit::Outcome);
+        let size = outcomes
+            .iter()
+            .map(|(_, text)| text.len() as u16 + 3)
+            .sum::<u16>()
+            - 3;
+        let x = flow.x + flow.width.saturating_sub(size);
+        if x < end + 3 {
+            flow.gap();
+        }
+        if flow.y < flow.buf.area.bottom() {
+            tabs(
+                flow,
+                if flow.y == y { x } else { flow.x + 1 },
+                flow.y,
+                &outcomes,
+                query.outcome,
+                Hit::Outcome,
+            );
+        }
     }
     flow.gap();
     let filter = if app.filtering {
@@ -234,7 +264,13 @@ pub fn draw(app: &App, flow: &mut Flow<'_>, now: &Now) {
         parts.push(format::dollars(page.cost));
         Line::from(Span::styled(parts.join(" · "), theme.muted()))
     });
-    flow.split_line(filter, summary.unwrap_or_default());
+    if let Some(summary) = summary
+        && filter.width() + summary.width() + 2 <= flow.width as usize
+    {
+        flow.split_line(filter, summary);
+    } else {
+        flow.line(filter);
+    }
     flow.gap();
     let slot = &app.data.requests;
     if slot.value.is_none() {
@@ -294,12 +330,267 @@ pub fn draw(app: &App, flow: &mut Flow<'_>, now: &Now) {
     }
 }
 
+/// Compact measurements share column starts. When values outgrow a cell,
+/// use labelled rows so even an unusually large count remains exact.
+fn measures(
+    lines: &mut Vec<Line<'static>>,
+    theme: &Theme,
+    width: usize,
+    items: &[(&'static str, String)],
+) {
+    // Missing timing samples leave their columns empty instead of moving
+    // the remaining values away from the token rows below.
+    let step = width / 4;
+    if step < 16
+        || items
+            .iter()
+            .any(|(key, value)| key.len().max(value.len()) + 2 > step)
+    {
+        for (name, value) in items {
+            field(lines, theme, width, name, value);
+        }
+        return;
+    }
+    let mut labels = Line::default();
+    let mut values = Line::default();
+    for (label, value) in items {
+        labels
+            .spans
+            .push(Span::styled(format!("{label:<step$}"), theme.muted()));
+        values
+            .spans
+            .push(Span::styled(format!("{value:<step$}"), theme.strong()));
+    }
+    lines.extend([labels, values]);
+}
+
+fn field(lines: &mut Vec<Line<'static>>, theme: &Theme, width: usize, key: &str, text: &str) {
+    let indent = (width / 4).max(16);
+    for (i, part) in super::widgets::wrap_hard(text, width.saturating_sub(indent))
+        .into_iter()
+        .enumerate()
+    {
+        let label = if i == 0 { key } else { "" };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{label:<indent$}"), theme.muted()),
+            Span::raw(part),
+        ]));
+    }
+}
+
+/// Only quantities measured by the ledger or derived from the same
+/// request. In particular, total latency isn't the output interval.
+pub(super) fn details(
+    data: &data::Data,
+    row: &RequestRow,
+    now: &Now,
+    theme: &Theme,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let LedgerRecord::Request(r) = &row.record;
+    let (result, tone) = if data::failed(row) {
+        ("Failed", Tone::Bad)
+    } else if row.end == Some(RequestEnd::ClientGone) {
+        ("Interrupted", Tone::Warn)
+    } else if data::rescued(row) {
+        ("Rescued", Tone::Warn)
+    } else {
+        ("Answered", Tone::Good)
+    };
+    let mut status = Line::from(vec![
+        Span::styled(
+            format!("● {}  {result}", r.status),
+            theme.strong().patch(theme.tone(tone)),
+        ),
+        Span::styled(
+            format!("  ·  {}", format::count(r.attempts.into(), "attempt")),
+            theme.muted(),
+        ),
+    ]);
+    let stamp = format!(
+        "{} {} · {}",
+        now.month_day(r.at),
+        now.hms(r.at),
+        now.ago(r.at)
+    );
+    let mut lines = Vec::new();
+    if status.width() + stamp.len() + 2 > width {
+        lines.push(std::mem::take(&mut status));
+    } else {
+        status
+            .spans
+            .push(Span::raw(" ".repeat(width - status.width() - stamp.len())));
+    }
+    status.spans.push(Span::styled(stamp, theme.muted()));
+    lines.push(status);
+    if let Some(end) = row.end {
+        field(&mut lines, theme, width, "Ended", end_words(end));
+    }
+    lines.push(Line::default());
+    field(
+        &mut lines,
+        theme,
+        width,
+        "Model",
+        r.model.as_deref().unwrap_or("—"),
+    );
+    let account = r
+        .account
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map_or("No account", |id| data.account_name(id));
+    field(
+        &mut lines,
+        theme,
+        width,
+        "Account",
+        &format!("{account} · {}", r.provider.title()),
+    );
+
+    lines.push(Line::default());
+    let mut timing = vec![("Total time", format::millis(r.ms as f64))];
+    if let Some(first) = r.first_byte_ms {
+        timing.push(("First byte", format::millis(first as f64)));
+        if let Some(ms) = r.ms.checked_sub(first) {
+            timing.push(("After 1st byte", format::millis(ms as f64)));
+            // Match the minimum sample in slopmax_core::history::speed.
+            if ms > 0 && r.usage.output >= 64 && !data::failed(row) && row.end.is_none() {
+                let rate = r.usage.output as f64 * 1000.0 / ms as f64;
+                timing.push(("Output speed", format!("{rate:.1} tok/s")));
+            }
+        }
+    }
+    measures(&mut lines, theme, width, &timing);
+
+    lines.push(Line::default());
+    let usage = r.usage;
+    let input = usage
+        .input
+        .saturating_add(usage.cache_read)
+        .saturating_add(usage.cache_write);
+    let cached = if input == 0 {
+        "—".to_owned()
+    } else {
+        format::percent(100.0 * usage.cache_read as f64 / input as f64)
+    };
+    let price = row.cost.map_or_else(|| "—".to_owned(), format::dollars);
+    measures(
+        &mut lines,
+        theme,
+        width,
+        &[
+            ("Total tokens", format::grouped(usage.tokens())),
+            ("Total input", format::grouped(input)),
+            ("Input cached", cached),
+            ("API value", price),
+        ],
+    );
+    if usage.tokens() > 0 {
+        lines.push(Line::default());
+        measures(
+            &mut lines,
+            theme,
+            width,
+            &[
+                ("Fresh input", format::grouped(usage.input)),
+                ("Cache read", format::grouped(usage.cache_read)),
+                ("Cache write", format::grouped(usage.cache_write)),
+                ("Output", format::grouped(usage.output)),
+            ],
+        );
+    }
+    if r.agent.is_some() || r.machine.is_some() || r.session.is_some() {
+        lines.push(Line::default());
+    }
+    if let Some(agent) = r.agent {
+        field(&mut lines, theme, width, "Agent", agent_title(agent));
+    }
+    if let Some(machine) = &r.machine {
+        field(&mut lines, theme, width, "Machine", machine);
+    }
+    if let Some(session) = &r.session {
+        field(&mut lines, theme, width, "Session", session);
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use crate::app::Page;
     use crate::ui::tests::{app, now};
+
+    #[test]
+    fn request_details_keep_the_same_columns_with_or_without_speed() {
+        let app = app(Page::Requests);
+        let mut row = app.feed()[0].clone();
+        row.cost = Some(0.06);
+        for width in [40, 64, 72, 74] {
+            for output in [640, 10] {
+                let LedgerRecord::Request(r) = &mut row.record;
+                r.usage.output = output;
+                let lines = details(&app.data, &row, &now(), &Theme::plain(), width);
+                assert!(lines.iter().all(|line| line.width() <= width));
+                let column = |text: &str| {
+                    lines
+                        .iter()
+                        .find_map(|line| {
+                            let s = line.to_string();
+                            s.find(text).map(|i| Line::from(&s[..i]).width())
+                        })
+                        .unwrap_or_else(|| panic!("missing {text}"))
+                };
+                if width < 64 {
+                    assert_eq!(column("$0.06"), column("96%"));
+                    assert_eq!(column("$0.06"), column("3.3 s"));
+                } else {
+                    assert_eq!(column("API value"), column("$0.06"));
+                    assert_eq!(column("API value"), 3 * (width / 4));
+                    assert_eq!(column("Input cached"), column("After 1st byte"));
+                    assert_eq!(column("First byte"), column("Cache read"));
+                    assert_eq!(column("Total input"), column("First byte"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn detail_uses_cache_reads_over_all_input_and_time_after_first_byte() {
+        let app = app(Page::Requests);
+        let mut row = app.feed()[0].clone();
+        let read = |row: &RequestRow| {
+            details(&app.data, row, &now(), &Theme::plain(), 72)
+                .iter()
+                .map(Line::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = read(&row);
+        assert!(
+            text.contains("50,740") && text.contains("50,100") && text.contains("96%"),
+            "{text}"
+        );
+        assert!(
+            text.contains("3.3 s") && text.contains("193.9 tok/s"),
+            "{text}"
+        );
+        row.end = Some(RequestEnd::Stalled);
+        let text = read(&row);
+        assert!(text.contains("Failed") && text.contains("went quiet") && !text.contains("tok/s"));
+        row.end = None;
+        for (first, output) in [
+            (None, 640),
+            (Some(4200), 640),
+            (Some(4300), 640),
+            (Some(10), 12),
+        ] {
+            let LedgerRecord::Request(r) = &mut row.record;
+            r.first_byte_ms = first;
+            r.usage.output = output;
+            assert!(!read(&row).contains("tok/s"));
+        }
+    }
 
     /// The mark a row of the feed leads with.
     fn mark(row: &RequestRow) -> String {

@@ -4,7 +4,7 @@
 // and the Performance page (reliability, cache, speed, first byte).
 import { useAtomRefresh, useAtomSet, useAtomValue } from "@effect/atom-react"
 import type { History, HistoryRange } from "@slopmax/client"
-import { compact, fixed, grouped, providerTitle } from "@slopmax/client/format"
+import { compact, grouped, providerTitle } from "@slopmax/client/format"
 import { Option } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight } from "lucide-react"
@@ -42,7 +42,6 @@ import {
 import {
   cacheAxis,
   cacheTip,
-  costTip,
   countTick,
   firstByteTip,
   labelEvery,
@@ -51,7 +50,7 @@ import {
   reliabilityTip,
   secondsTick,
   tokensTick,
-  tokensTip,
+  usageTip,
   zeroAxis,
 } from "../view/charts.ts"
 import { Pages } from "../view/pages.ts"
@@ -59,13 +58,17 @@ import { pageSize } from "../view/requests.ts"
 import {
   accountRows,
   agentRows,
-  type BarRow,
+  type MachineRow,
   isQuiet,
   leftAccountValue,
   machineRows,
   modelRows,
   perRequest,
   performanceStats,
+  planComparison,
+  planMultiple,
+  routeValues,
+  shareLabel,
   previousMetric,
   speedRows,
   type Stat,
@@ -74,7 +77,7 @@ import {
   usageMetrics,
   usageStats,
 } from "../view/usage.ts"
-import { dollars, leftLine } from "../view/words.ts"
+import { dollars, leftLine, priced } from "../view/words.ts"
 
 // Alternate shades so adjacent token segments stay distinguishable.
 const mixInks: ReadonlyArray<Ink> = ["chart-1", "chart-4", "chart-3", "chart-2"]
@@ -147,44 +150,18 @@ function WithHistory({
   )
 }
 
-function Bars({
-  rows,
-  mono = false,
-  requests = false,
-}: {
-  readonly rows: ReadonlyArray<BarRow>
-  readonly mono?: boolean
-  readonly requests?: boolean
-}) {
-  const hasProviderMarks = rows.some((row) => row.provider !== undefined)
+function MachineBars({ rows }: { readonly rows: ReadonlyArray<MachineRow> }) {
   return (
     <div className="@container flex flex-col gap-2.5">
       {rows.map((row) => (
         // In a narrow card the bar takes a line of its own under the figures, so they stay inside it.
-        <div key={row.key} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs @md:flex-nowrap">
-          {hasProviderMarks &&
-            (row.provider === undefined ? (
-              <span aria-hidden className="size-4 shrink-0" />
-            ) : (
-              <ProviderMark provider={row.provider} />
-            ))}
-          <span
-            className={
-              mono ? "min-w-0 flex-1 @md:w-40 @md:flex-none" : "min-w-0 flex-1 truncate @md:w-28 @md:flex-none"
-            }
-          >
-            {mono ? <span className="block truncate font-mono">{row.name}</span> : row.name}
-            {mono && row.provider !== undefined && (
-              <span className="block truncate text-muted-foreground">{providerTitle(row.provider)}</span>
-            )}
-          </span>
+        <div key={row.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs @md:flex-nowrap">
+          <span className="min-w-0 flex-1 truncate @md:w-28 @md:flex-none">{row.name}</span>
           <span className="order-last basis-full @md:order-none @md:min-w-0 @md:flex-1 @md:basis-auto">
-            <Share fraction={row.fraction} ink={providerInk(row.provider)} />
+            <Share fraction={row.fraction} ink={providerInk(undefined)} />
           </span>
           <span className="w-14 shrink-0 text-right tabular-nums">{row.tokens}</span>
-          {requests && (
-            <span className="w-28 shrink-0 text-right text-muted-foreground tabular-nums">{row.requests}</span>
-          )}
+          <span className="w-28 shrink-0 text-right text-muted-foreground tabular-nums">{row.requests}</span>
           <span className="w-16 shrink-0 text-right text-muted-foreground tabular-nums">{row.value}</span>
         </div>
       ))}
@@ -192,26 +169,216 @@ function Bars({
   )
 }
 
+function Distribution({
+  title,
+  rows,
+  metric,
+}: {
+  readonly title: string
+  readonly rows: ReturnType<typeof modelRows>
+  readonly metric: UsageMetric
+}) {
+  const by = metric === "tokens" ? "tokens" : metric === "requests" ? "answered requests" : "API value"
+  return (
+    <ChartPanel title={title} legend={<span className="text-xs text-muted-foreground">By {by}</span>}>
+      <Table aria-label={title + " by " + by}>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{title === "Models" ? "Model" : "Agent"}</TableHead>
+            <TableHead className="hidden text-right @2xl:table-cell">Answered</TableHead>
+            {["Tokens", "API value"].map((label) => (
+              <TableHead key={label}>
+                <span className="flex justify-end @lg:justify-between">
+                  {label}
+                  <span className="hidden @lg:inline">Share</span>
+                </span>
+              </TableHead>
+            ))}
+            <TableHead className="hidden text-right @2xl:table-cell">$ / 1M</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow key={row.key}>
+              <TableCell className="w-2/5">
+                <div className="flex items-center gap-2">
+                  {row.provider !== undefined && (
+                    <span className="hidden @md:inline-flex">
+                      <ProviderMark provider={row.provider} />
+                    </span>
+                  )}
+                  <div className="min-w-0">
+                    <span className="block whitespace-normal wrap-anywhere">{row.name}</span>
+                    {title === "Models" && row.provider !== undefined && (
+                      <span className="block text-xs text-muted-foreground">{providerTitle(row.provider)}</span>
+                    )}
+                    <span className="block text-xs text-muted-foreground @2xl:hidden">{row.requests} answered</span>
+                  </div>
+                </div>
+              </TableCell>
+              <TableCell className="hidden @2xl:table-cell">
+                <TableNumber>{row.requests}</TableNumber>
+              </TableCell>
+              {(
+                [
+                  ["tokens", row.tokens, row.tokenShare, row.fraction],
+                  ["value", row.value, row.valueShare, row.costFraction],
+                ] as const
+              ).map(([key, amount, share, fraction]) => (
+                <TableCell key={key}>
+                  <div className="flex min-w-14 flex-col gap-1 @lg:min-w-32">
+                    <span className="flex flex-col items-end justify-between gap-x-2 tabular-nums @lg:flex-row @lg:items-baseline">
+                      <span className={metric === key ? "font-medium" : undefined}>{amount}</span>
+                      <span className="text-xs text-muted-foreground">{share}</span>
+                    </span>
+                    <Share fraction={fraction} ink={providerInk(row.provider)} />
+                  </div>
+                </TableCell>
+              ))}
+              <TableCell className="hidden @2xl:table-cell">
+                <TableNumber muted>{row.rate}</TableNumber>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </ChartPanel>
+  )
+}
+
+function PlanComparison({ history }: { readonly history: History }) {
+  const { accounts, fee, value, multiple } = planComparison(history)
+  if (accounts.length === 0) return null
+  return (
+    <ChartPanel
+      title="30 days vs. current plans"
+      legend={
+        <span className="text-sm font-medium tabular-nums">
+          {value} at API prices / {fee} in fees {multiple !== "—" && <strong className="ms-2">{multiple}</strong>}
+        </span>
+      }
+    >
+      <Table aria-label="Subscription value over 30 days">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Account</TableHead>
+            <TableHead className="hidden text-right @lg:table-cell">Tokens</TableHead>
+            <TableHead className="text-right">Fee / mo</TableHead>
+            <TableHead className="text-right">API value</TableHead>
+            <TableHead className="text-right">Value / fee</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {accounts.map((p, i) => (
+            <TableRow key={[p.provider, p.name, i].join("/")}>
+              <TableCell className="w-full whitespace-normal wrap-anywhere">
+                {p.name}
+                <span className="block text-xs text-muted-foreground">
+                  {providerTitle(p.provider)} {p.plan}
+                </span>
+              </TableCell>
+              <TableCell className="hidden @lg:table-cell">
+                <TableNumber>{compact(p.totals.tokens)}</TableNumber>
+              </TableCell>
+              <TableCell>
+                <TableNumber>{p.monthlyFee === undefined ? "—" : dollars(p.monthlyFee)}</TableNumber>
+              </TableCell>
+              <TableCell>
+                <TableNumber>{priced(p.totals.cost, p.totals.unpriced, p.totals.requests)}</TableNumber>
+              </TableCell>
+              <TableCell>
+                <TableNumber>{planMultiple(p.totals.cost, p.monthlyFee, p.totals.unpriced)}</TableNumber>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <p className="mt-3 text-xs text-muted-foreground">
+        Observed usage through Slopmax at API prices, compared with current monthly fees. Fees exclude paid extras and
+        past plan changes.
+      </p>
+    </ChartPanel>
+  )
+}
+
+function RouteValues({ history }: { readonly history: History }) {
+  const values = routeValues(history)
+  const range = useAtomSet(rangeAtom)
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">At API prices</h3>
+        {history.range !== "30d" && (
+          <Button size="sm" variant="ghost" onClick={() => range("30d")}>
+            Compare plans over 30 days <ChevronRight aria-hidden data-icon="inline-end" />
+          </Button>
+        )}
+      </div>
+      <dl className="grid grid-cols-2 gap-x-5 gap-y-3 @2xl:grid-cols-4">
+        {[
+          ["Subscription routes", values.subscriptions],
+          ["Direct API", values.direct],
+          ["Per 1M tokens", values.rate],
+          ["Cache read discount", values.cache],
+        ].map(([name, amount]) => (
+          <div key={name}>
+            <dt className="text-xs text-muted-foreground">{name}</dt>
+            <dd className="mt-1 text-lg font-medium tabular-nums">{amount}</dd>
+          </div>
+        ))}
+      </dl>
+      {history.total.unpriced > 0 && (
+        <span className="text-xs text-muted-foreground">
+          {grouped(history.total.unpriced)} unpriced. A + marks partial estimates. Value shares use known prices.
+        </span>
+      )}
+    </div>
+  )
+}
+
 function TokenMix({ history }: { readonly history: History }) {
-  const mix = tokenMix(history.total)
+  const costs = history.tokenCosts
+  const amounts = costs === undefined ? [] : [costs.input, costs.cacheRead, costs.cacheWrite, costs.output]
+  const mix = tokenMix(history.total).map((part, i) => ({ ...part, cost: amounts[i] }))
   const per = perRequest(history.total)
   return (
     <div className="flex flex-col gap-3.5">
-      <SplitBar
-        parts={mix.map((part) => ({
-          share: part.share,
-          ink: mixInks[part.series - 1] ?? "meter",
-          title: part.title,
-        }))}
-      />
-      <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs @2xl:grid-cols-4">
+      <div className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+        <span>Tokens</span>
+        <SplitBar
+          parts={mix.map((part) => ({
+            share: part.share,
+            ink: mixInks[part.series - 1] ?? "meter",
+            title: part.title,
+          }))}
+        />
+        {costs !== undefined && history.total.cost > 0 && (
+          <>
+            <span>API value</span>
+            <SplitBar
+              parts={mix.map((part) => ({
+                share: (part.cost ?? 0) / history.total.cost,
+                ink: mixInks[part.series - 1] ?? "meter",
+                title: part.title,
+              }))}
+            />
+          </>
+        )}
+      </div>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs @3xl:grid-cols-4">
         {mix.map((part) => (
           <span key={part.title} className="flex items-center gap-2">
             <Swatch ink={mixInks[part.series - 1] ?? "meter"} solid />
             <span className="flex-1 text-muted-foreground">{part.title}</span>
             <span className="text-right tabular-nums">
               {compact(part.tokens)}
-              <span className="block text-muted-foreground">{fixed(part.share * 100, 1)}%</span>
+              <span className="text-muted-foreground"> · {shareLabel(part.tokens, history.total.tokens)}</span>
+              {part.cost !== undefined && (
+                <span className="block">
+                  {priced(part.cost, history.total.unpriced, history.total.requests)}
+                  <span className="text-muted-foreground"> · {shareLabel(part.cost, history.total.cost)}</span>
+                </span>
+              )}
             </span>
           </span>
         ))}
@@ -416,7 +583,7 @@ function Machines({ range }: { readonly range: HistoryRange }) {
   if (rows.length === 0) return null
   return (
     <ChartPanel title="Machines">
-      <Bars rows={rows} requests />
+      <MachineBars rows={rows} />
     </ChartPanel>
   )
 }
@@ -431,35 +598,40 @@ function MetricReadout({ stat }: { readonly stat: Stat }) {
   )
 }
 
-function ProviderTotals({ history }: { readonly history: History }) {
+function ProviderTotals({ history, value }: { readonly history: History; readonly value: boolean }) {
   const rows = history.providers
     .map((provider, index) => ({
       provider,
-      tokens: history.buckets.reduce((sum, bucket) => sum + (bucket.tokens[index] ?? 0), 0),
+      amount: history.buckets.reduce((sum, bucket) => sum + ((value ? bucket.costs : bucket.tokens)?.[index] ?? 0), 0),
+      accounts: history.accounts.filter((a) => a.provider === provider),
     }))
-    .toSorted((a, b) => b.tokens - a.tokens)
-  const total = rows.reduce((sum, row) => sum + row.tokens, 0)
+    .toSorted((a, b) => b.amount - a.amount)
+  const total = rows.reduce((sum, row) => sum + row.amount, 0)
   return (
     <div className="min-w-0 @3xl:col-start-1 @3xl:row-start-2">
-      <h3 className="mb-1 text-sm font-medium">Tokens by provider</h3>
+      <h3 className="mb-1 text-sm font-medium">{value ? "API value" : "Tokens"} by provider</h3>
       <dl>
-        {rows.map(({ provider, tokens }) => (
-          <div key={provider} className="flex items-baseline justify-between gap-2 border-t py-2 first:border-t-0">
-            <dt className="flex min-w-0 items-center gap-2 text-sm">
-              <span className="hidden @3xl:inline-flex">
-                <Swatch ink={providerInk(provider)} />
-              </span>
-              <ProviderMark provider={provider} />
-              <span className="wrap-anywhere">{providerTitle(provider)}</span>
-            </dt>
-            <dd className="shrink-0 text-right text-sm font-medium tabular-nums">
-              {compact(tokens)}
-              <span className="block text-xs font-normal text-muted-foreground">
-                {total === 0 ? "—" : `${fixed((tokens / total) * 100, 1)}%`}
-              </span>
-            </dd>
-          </div>
-        ))}
+        {rows.map(({ provider, amount, accounts }) => {
+          const unpriced = accounts.reduce((n, a) => n + a.totals.unpriced, 0)
+          const answers = accounts.reduce((n, a) => n + a.totals.requests, 0)
+          return (
+            <div key={provider} className="flex items-baseline justify-between gap-2 border-t py-2 first:border-t-0">
+              <dt className="flex min-w-0 items-center gap-2 text-sm">
+                <span className="hidden @3xl:inline-flex">
+                  <Swatch ink={providerInk(provider)} />
+                </span>
+                <ProviderMark provider={provider} />
+                <span className="wrap-anywhere">{providerTitle(provider)}</span>
+              </dt>
+              <dd className="shrink-0 text-right text-sm font-medium tabular-nums">
+                {value ? priced(amount, unpriced, answers) : compact(amount)}
+                <span className="block text-xs font-normal text-muted-foreground">
+                  {value && unpriced > 0 && unpriced === answers ? "—" : shareLabel(amount, total)}
+                </span>
+              </dd>
+            </div>
+          )
+        })}
       </dl>
     </div>
   )
@@ -483,7 +655,8 @@ function UsageTrend({
   const selected = figures[metric]
   const comparison = previousMetric(history, metric)
   const partialPeriod = range === "today" ? "Current hour in progress" : "Today in progress"
-  const providersShown = metric === "tokens" && history.providers.length > 0
+  const providersShown =
+    (metric === "tokens" || (metric === "value" && hasCostSeries(history))) && history.providers.length > 0
   const chartTitle =
     metric === "tokens"
       ? range === "today"
@@ -491,7 +664,9 @@ function UsageTrend({
         : "Daily tokens"
       : metric === "requests"
         ? "Request outcomes"
-        : "Value over time"
+        : history.total.unpriced > 0
+          ? "Value of priced answers"
+          : "Value over time"
 
   return (
     <section aria-labelledby="usage-heading" className="flex min-w-0 flex-col gap-5 sm:gap-6">
@@ -573,7 +748,7 @@ function UsageTrend({
           )}
           <UsagePlot history={history} metric={metric} />
         </figure>
-        {providersShown && <ProviderTotals history={history} />}
+        {providersShown && <ProviderTotals history={history} value={metric === "value"} />}
       </section>
       <dl className="grid grid-cols-2 gap-px border-y bg-border @2xl:grid-cols-3">
         {[...usageMetrics.filter((key) => key !== metric).map((key) => figures[key]), pace].map((stat) => (
@@ -584,9 +759,18 @@ function UsageTrend({
   )
 }
 
+const hasCostSeries = (history: History) =>
+  history.providers.length > 0 && history.buckets.every((b) => b.costs?.length === history.providers.length)
 function UsagePlot({ history, metric }: { readonly history: History; readonly metric: UsageMetric }) {
   if (metric === "requests") return <RequestColumns history={history} size="lg" />
   if (metric === "value") {
+    if (history.total.requests > 0 && history.total.unpriced === history.total.requests)
+      return (
+        <p className="py-8 text-sm text-muted-foreground">
+          No prices for these models. Switch to Tokens to see volume.
+        </p>
+      )
+    const split = hasCostSeries(history)
     const most = Math.max(0, ...history.buckets.map((bucket) => bucket.cost))
     return (
       <Columns
@@ -596,8 +780,11 @@ function UsagePlot({ history, metric }: { readonly history: History; readonly me
         tick={moneyTick}
         buckets={history.buckets.map((bucket) => ({
           label: bucket.label,
-          tip: costTip(bucket),
-          parts: [{ value: bucket.cost, ink: valueInk }],
+          tip: usageTip(history, bucket, true),
+          parts:
+            split && bucket.costs
+              ? bucket.costs.map((value, i) => ({ value, ink: providerInk(history.providers[i]) }))
+              : [{ value: bucket.cost, ink: valueInk }],
         }))}
       />
     )
@@ -609,7 +796,7 @@ function UsagePlot({ history, metric }: { readonly history: History; readonly me
         size="lg"
         stacked
         labels={history.buckets.map((bucket) => bucket.label)}
-        tips={history.buckets.map((bucket) => tokensTip(history, bucket))}
+        tips={history.buckets.map((bucket) => usageTip(history, bucket, false))}
         series={history.providers.map((provider, i) => ({
           ink: providerInk(provider),
           values: history.buckets.map((bucket) => bucket.tokens[i] ?? 0),
@@ -628,7 +815,7 @@ function UsagePlot({ history, metric }: { readonly history: History; readonly me
       tick={tokensTick}
       buckets={history.buckets.map((bucket) => ({
         label: bucket.label,
-        tip: tokensTip(history, bucket),
+        tip: usageTip(history, bucket, false),
         parts: bucket.tokens.map((value, i) => ({
           value,
           ink: providerInk(history.providers[i]),
@@ -652,17 +839,13 @@ function UsageBody({
   return (
     <>
       <UsageTrend history={history} range={range} metric={metric} select={select} />
+      <RouteValues history={history} />
+      <PlanComparison history={history} />
+      <Distribution title="Models" rows={modelRows(history, metric)} metric={metric} />
       <ChartPanel title="Token mix">
         <TokenMix history={history} />
       </ChartPanel>
-      <Pair>
-        <ChartPanel title="Models">
-          <Bars rows={modelRows(history)} mono />
-        </ChartPanel>
-        <ChartPanel title="Agents">
-          <Bars rows={agentRows(history)} requests />
-        </ChartPanel>
-      </Pair>
+      <Distribution title="Agents" rows={agentRows(history, metric)} metric={metric} />
       <Machines range={range} />
       {range !== "today" && (
         <ChartPanel title="Answered client requests by weekday">
@@ -700,6 +883,12 @@ function PerformanceBody({ history, range }: { readonly history: History; readon
   return (
     <>
       <Stats stats={performanceStats(history)} />
+      {history.unplaced > 0 && (
+        <p className="text-sm text-warning">
+          {history.unplaced.toLocaleString()} of {history.total.failed.toLocaleString()} failures never reached an
+          account.
+        </p>
+      )}
       <Pair>
         <ChartPanel
           title="Reliability"
@@ -819,7 +1008,10 @@ export function AnalyticsPage({ performance }: { readonly performance: boolean }
           performance ? (
             <PerformanceBody history={history} range={range} />
           ) : isQuiet(history) ? (
-            <Quiet title="No requests recorded in this range" />
+            <>
+              <Quiet title="No requests recorded in this range" />
+              <PlanComparison history={history} />
+            </>
           ) : (
             <UsageBody history={history} range={range} metric={metric} select={select} />
           )

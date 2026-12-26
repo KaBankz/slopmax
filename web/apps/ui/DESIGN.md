@@ -15,12 +15,15 @@ under Activity, and Connections and Settings under Proxy. It opens as a drawer
 on small screens. Desktop width and visibility are saved in UI preferences.
 The live status in the footer opens Diagnostics.
 
-Quota has upcoming and past resets. Past resets shows the estimated unused
+Quota opens on current balances by provider, followed by upcoming resets and alerts. Past resets shows the estimated unused
 share of subscription fees. Accounts groups providers by billing type and
 owns the add-account flow. Analytics shares a date range across Usage and
 Performance. In Usage, tokens, answered requests and value at API prices
-switch the chart from a shared row of figures. The monthly pace stays visible
-as a projection. Connections brings coding agents, client keys, and other machines
+control the chart and the order of model and agent rows. Paired bars show
+each row’s share of tokens and known API value across the whole range. Each
+bar uses the same zero to 100% scale. The 30-day view compares usage on
+current subscriptions with their monthly fees, including idle accounts.
+Monthly pace stays separate as a projection. Connections brings coding agents, client keys, and other machines
 onto one page with jump links to each section. Requests keeps the date range
 and outcome visible. Account, model, and agent filters open together, and
 the request detail sheet leads with the outcome.
@@ -48,11 +51,11 @@ changes focus the destination heading, section, or linked account.
 shadcn's tokens, by shadcn's names: `background`, `foreground`, `card`,
 `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive`, `border`,
 `input`, `ring`, and `chart-1` … `chart-4`, each with its
-`-foreground` where shadcn has one. The workspace uses white, black, and
-neutral grays in both themes. Cobalt and dither mark remaining quota across
-the reset schedule, account directory and provider meters. Amber marks low
-headroom and red marks critical headroom. The active sidebar link and Analytics
-metric pick up the same texture.
+`-foreground` where shadcn has one. The workspace pairs ink and blue-gray neutrals with teal
+for remaining quota, active navigation and primary actions. The larger pool
+meters have fine diagonal stripes and the smaller account meters are solid.
+Amber marks low balances and red marks critical ones. The numbers and
+labels carry the same information in monochrome.
 The main workspace uses open edges and thin rules to group related data.
 Controls have a 7 px base radius. Raised surfaces are reserved for standalone
 flows and overlays.
@@ -60,7 +63,7 @@ flows and overlays.
 Slopmax adds `success` and `warning` tokens for green and amber status colors.
 Dedicated provider colors give the token series copper, lime, pink, teal,
 cyan, and violet, with deeper shades in light mode. Provider icons and provider-owned
-rows use the same inks across date ranges. The cobalt `activity` token marks
+rows use the same inks across date ranges. The teal `activity` token marks
 aggregate traffic. Token types and Performance summary trends use gray. Today shows
 stacked hourly areas and longer ranges show stacked daily bars. The totals
 beside the token chart sum its plotted buckets.
@@ -82,10 +85,8 @@ measurements and usage breakdowns, with matching legend swatches. The token
 mix uses solid gray shades with text shares. Status dots and the activity
 heatmap also use solid fills.
 
-Instrument Sans handles body text, small headings, tables, controls, and
-supporting figures. Use regular Newsreader for page titles and one lead
-figure per view: remaining quota, unused value, the selected usage metric,
-or request success rate. Use regular IBM Plex Mono for literal text
+Instrument Sans handles headings, figures, tables and controls.
+Use semibold for pool balances. Label the percentage left once per meter. Use regular IBM Plex Mono for literal text
 such as model IDs, commands, addresses, and file paths at every width.
 The Latin subsets and their OFL licenses ship with the app. Other scripts fall
 back to system fonts. Body text is 14 px, supporting text is 13 px, and ledger
@@ -101,11 +102,16 @@ Check both themes for contrast and focus when changing a token.
 
 ### Quota
 
-Overview presents the next eligible shared window and later resets in a
-single schedule. On wide screens the account, quota and reset columns align
-across the schedule. Keep
-weekly and monthly windows together in the long-window selection and show 5-hour
-windows separately. The pace to finish is the remaining percentage points
+Overview leads with account readiness, then a group per provider. Compare the
+5-hour, weekly and 30-day windows in separate columns. Only shared windows
+belong here. The provider page adds the model-specific limits. Keep missing
+readings empty, show the reported pool alongside its plan weighting, and
+identify temporarily limited accounts that still contribute to that pool.
+An expired first reset needs a fresh pool reading. A single reset restores
+only the affected accounts.
+
+The reset schedule below the balances combines weekly and monthly windows
+in the long-window selection and shows 5-hour windows separately. The pace to finish is the remaining percentage points
 divided by the hours until the reported reset. The gauge marks even pace,
 and matched reset reminders supply estimates of the unused plan fee. Usage shows historical subscription
 value from completed resets alongside its price basis. Provider pages show
@@ -132,7 +138,7 @@ Our customizations, each noted at the top of its file:
 | Component      | Change                                                                                                                                                                                                                                                                                                        |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `alert`        | a `warning` variant, the destructive variant's shape in the warning color                                                                                                                                                                                                                                     |
-| `progress`     | `quota` and `allowance` tones show remaining allowance with a dithered fill. `marker` shows the allowance expected at an even pace.                                                                                                                                                                           |
+| `progress`     | `quota` and `allowance` tones show remaining allowance. `marker` shows the allowance expected at an even pace.                                                                                                                                                                                                |
 | `card`         | a hairline for sections, a `flush` size for rows, and a `raised` variant for standalone forms                                                                                                                                                                                                                 |
 | `chart`        | not shadcn's Recharts chart but a hand-drawn one: `ChartFrame` (axes, grid, tooltip, arrow keys); series colors are set in its `style`, not an injected `<style>` (the CSP refuses one); `ChartArea`, `ChartLine` and `ChartBars` draw every series in the house look; `ChartMeter` is a list row's bar in it |
 | `sonner`       | the theme comes from slopmax's Appearance setting, not next-themes                                                                                                                                                                                                                                            |

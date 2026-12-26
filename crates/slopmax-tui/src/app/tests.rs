@@ -38,9 +38,7 @@ fn the_sidebar_lists_the_providers_with_accounts_between_overview_and_usage() {
             "Usage",
             "Performance",
             "Requests",
-            "Agents",
-            "Access",
-            "Diagnostics",
+            "Connections",
             "Settings"
         ]
     );
@@ -51,7 +49,13 @@ fn tab_number_keys_and_arrows_move_between_pages_fetching_what_each_shows() {
     let mut app = app(Page::Overview);
     let cmds = press(&mut app, KeyCode::Tab);
     assert_eq!(app.page, Page::Provider(Provider::Claude));
-    assert_eq!(cmds, [Cmd::Fetch(What::Pool(Provider::Claude))]);
+    assert_eq!(
+        cmds,
+        [
+            Cmd::Fetch(What::Pool(Provider::Claude)),
+            Cmd::Fetch(What::History(HistoryRange::Month))
+        ]
+    );
     press(&mut app, KeyCode::BackTab);
     assert_eq!(app.page, Page::Overview);
     // Wraps around from the first page to the last.
@@ -308,8 +312,79 @@ fn settings_switch_at_once_and_ask_for_minutes_and_strategy() {
 }
 
 #[test]
+fn connections_is_one_tab_with_agents_and_keys_in_order() {
+    let mut app = app(Page::Requests);
+    assert_eq!(
+        press(&mut app, KeyCode::Tab),
+        [
+            Cmd::Fetch(What::Agents),
+            Cmd::Fetch(What::Keys),
+            Cmd::Fetch(What::Tailnet),
+        ]
+    );
+    assert_eq!((app.page, app.cursor), (Page::Connections, 0));
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.key_index(), Some(0));
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.cursor, app.first_key() - 1);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.key_index(), Some(0));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.page, Page::Settings);
+}
+
+#[test]
+fn accounts_open_in_place_from_connections_and_do_not_take_agent_actions() {
+    let mut app = app(Page::Connections);
+    press(&mut app, KeyCode::Down);
+    let id = app.roster_account().unwrap().id.clone();
+    assert_eq!(press(&mut app, KeyCode::Char('c')), []);
+    press(&mut app, KeyCode::Char('x'));
+    assert!(app.modal.is_none());
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected_account().unwrap().id, id);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.page, Page::Connections);
+    assert_eq!(app.roster_account().unwrap().id, id);
+}
+
+#[test]
+fn new_accounts_keep_agent_and_key_selection_on_the_same_target() {
+    let mut app = app(Page::Connections);
+    app.cursor = app.first_agent() + 1;
+    let mut report = app.data.report.clone().unwrap();
+    report.accounts.remove(0);
+    app.apply(Msg::Event(Box::new(Event::Status {
+        report: Box::new(report),
+    })));
+    assert_eq!(app.connection_agent().unwrap().id, AgentId::Codex);
+    press(&mut app, KeyCode::End);
+    app.apply(Msg::Event(Box::new(Event::Status {
+        report: Box::new(fixture("system.status.ok")),
+    })));
+    assert_eq!(app.key_index(), Some(0));
+}
+
+#[test]
+fn late_agent_data_does_not_change_the_target_of_revoke() {
+    let mut app = app(Page::Overview);
+    let agents = app.data.agents.value.take().unwrap();
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.key_index(), Some(0));
+    app.apply(Msg::Fetched(Box::new(Fetched::Agents(Ok(agents)))));
+    assert_eq!(app.key_index(), Some(0));
+    press(&mut app, KeyCode::Char('x'));
+    let Some(Modal::Confirm { action, .. }) = app.modal else {
+        panic!("expected confirmation");
+    };
+    assert_eq!(action, Action::RemoveKey("laptop".into()));
+}
+
+#[test]
 fn keys_are_made_by_name_and_revoked_after_asking() {
-    let mut app = app(Page::Access);
+    let mut app = app(Page::Connections);
+    press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Char('a'));
     // An empty name is not sent.
     assert_eq!(press(&mut app, KeyCode::Enter), []);
@@ -328,7 +403,8 @@ fn keys_are_made_by_name_and_revoked_after_asking() {
 
 #[test]
 fn typing_a_name_takes_no_control_keys() {
-    let mut app = app(Page::Access);
+    let mut app = app(Page::Connections);
+    press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Char('a'));
     typed(&mut app, "ci");
     app.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
@@ -341,7 +417,8 @@ fn typing_a_name_takes_no_control_keys() {
 
 #[test]
 fn a_new_key_stays_up_until_esc_or_enter_and_c_copies_it() {
-    let mut app = app(Page::Access);
+    let mut app = app(Page::Connections);
+    press(&mut app, KeyCode::End);
     let key = NewKey {
         name: "ci".into(),
         key: "sk-slopmax-secret".into(),
@@ -366,7 +443,8 @@ fn a_new_key_stays_up_until_esc_or_enter_and_c_copies_it() {
 
 #[test]
 fn agents_connect_at_once_and_disconnect_after_asking() {
-    let mut app = app(Page::Agents);
+    let mut app = app(Page::Connections);
+    app.cursor = app.first_agent();
     // Claude Code is connected: `c` does nothing, `x` asks.
     assert_eq!(press(&mut app, KeyCode::Char('c')), []);
     press(&mut app, KeyCode::Char('x'));
@@ -423,20 +501,29 @@ fn ctrl_c_quits_from_anywhere_and_q_closes_help_first() {
 }
 
 #[test]
-fn the_overview_lists_what_wants_a_look_before_the_pools() {
+fn the_overview_puts_alerts_before_accounts_and_merges_redeem_prompts() {
     let app = app(Page::Overview);
     let items = app.attention();
-    assert_eq!(items.len(), 3);
-    assert_eq!(app.rows(), items.len() + app.data.providers().len());
+    assert_eq!(items.len(), 2);
+    assert_eq!(app.selected_attention().unwrap().account, items[0].account);
+    assert!(items[1].text.contains("expires in"));
+    assert_eq!(app.rows(), items.len() + app.roster().len());
 }
 
 #[test]
 fn enter_on_what_wants_a_look_opens_its_account() {
     let mut app = app(Page::Overview);
+    press(&mut app, KeyCode::Char('!'));
     // claude@example.com's 5-hour window runs out first.
     let cmds = press(&mut app, KeyCode::Enter);
     assert_eq!(app.page, Page::Provider(Provider::Claude));
-    assert_eq!(cmds, [Cmd::Fetch(What::Pool(Provider::Claude))]);
+    assert_eq!(
+        cmds,
+        [
+            Cmd::Fetch(What::Pool(Provider::Claude)),
+            Cmd::Fetch(What::History(HistoryRange::Month))
+        ]
+    );
     assert_eq!(
         app.selected_account().map(|a| a.name.as_str()),
         Some("claude@example.com")
@@ -446,6 +533,7 @@ fn enter_on_what_wants_a_look_opens_its_account() {
 #[test]
 fn r_on_what_wants_a_look_redeems_only_where_it_says_so() {
     let mut app = app(Page::Overview);
+    press(&mut app, KeyCode::Char('!'));
     // The first item is only to look at: R does nothing.
     assert_eq!(press(&mut app, KeyCode::Char('R')), []);
     assert!(app.modal.is_none());
@@ -463,14 +551,21 @@ fn r_on_what_wants_a_look_redeems_only_where_it_says_so() {
 }
 
 #[test]
-fn the_overview_opens_the_selected_pool_after_what_wants_a_look() {
+fn roster_opens_the_selected_account_and_escape_restores_it() {
     let mut app = app(Page::Overview);
-    let first = app.attention().len();
-    for _ in 0..first + 1 {
+    let first = app
+        .roster()
+        .iter()
+        .position(|a| a.provider == Provider::Codex)
+        .unwrap();
+    let first = first + app.attention().len();
+    for _ in 0..first {
         press(&mut app, KeyCode::Down);
     }
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.page, Page::Provider(Provider::Codex));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.cursor, first);
 }
 
 #[test]
@@ -504,7 +599,6 @@ fn reaching_slopmax_again_fetches_the_page_and_marks_the_rest_stale() {
         [
             Cmd::Fetch(What::History(HistoryRange::Today)),
             Cmd::Fetch(What::Latest),
-            Cmd::Fetch(What::Settings),
         ]
     );
     assert!(app.data.agents.stale && app.data.keys.stale);
@@ -514,8 +608,11 @@ fn reaching_slopmax_again_fetches_the_page_and_marks_the_rest_stale() {
 #[test]
 fn a_fetch_that_failed_before_the_stream_came_up_is_asked_again() {
     let mut app = App::new(None);
-    let first = app.load();
-    assert_eq!(first.len(), 3);
+    let first = app.go(Page::Settings);
+    assert_eq!(
+        first,
+        [Cmd::Fetch(What::Settings), Cmd::Fetch(What::Doctor)]
+    );
     app.apply(Msg::Fetched(Box::new(Fetched::Settings(Err(
         "refused".into()
     )))));
@@ -597,7 +694,8 @@ fn a_request_answered_on_a_second_try_counts_as_rescued() {
 
 #[test]
 fn a_new_key_comes_before_help_and_one_key_is_made_at_a_time() {
-    let mut app = app(Page::Access);
+    let mut app = app(Page::Connections);
+    press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Char('a'));
     typed(&mut app, "ci");
     assert_eq!(
@@ -774,29 +872,32 @@ fn a_long_request_scrolls_and_any_other_key_closes_it() {
 #[test]
 fn number_keys_open_the_same_pages_whatever_the_providers() {
     let mut app = app(Page::Overview);
-    press(&mut app, KeyCode::Char('8'));
+    press(&mut app, KeyCode::Char('5'));
+    assert_eq!(app.page, Page::Connections);
+    press(&mut app, KeyCode::Char('6'));
     assert_eq!(app.page, Page::Settings);
     press(&mut app, KeyCode::Char('4'));
     assert_eq!(app.page, Page::Requests);
     // Past the last numbered page, a number does nothing.
-    press(&mut app, KeyCode::Char('9'));
+    press(&mut app, KeyCode::Char('7'));
     assert_eq!(app.page, Page::Requests);
 }
 
 #[test]
 fn revoking_the_last_key_leaves_the_selection_on_a_key() {
-    let mut app = app(Page::Access);
+    let mut app = app(Page::Connections);
+    press(&mut app, KeyCode::End);
     let laptop = app.data.keys.value.as_ref().unwrap()[0].clone();
     let mut ci = laptop.clone();
     ci.name = "ci".into();
     app.data.keys.value = Some(vec![laptop.clone(), ci]);
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.cursor, 1);
+    assert_eq!(app.key_index(), Some(1));
     app.apply(Msg::Done(
         Action::RemoveKey("ci".into()),
         Ok(Outcome::Keys(vec![laptop], "Revoked the key \"ci\"".into())),
     ));
-    assert_eq!(app.cursor, 0);
+    assert_eq!(app.key_index(), Some(0));
     press(&mut app, KeyCode::Char('x'));
     let Some(Modal::Confirm { action, .. }) = &app.modal else {
         panic!("x still asks: {:?}", app.modal);

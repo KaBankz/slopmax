@@ -311,6 +311,7 @@ export const lanes = (
 
 /** What a window has served, in a line and in full. */
 export interface SpendView {
+  readonly observed: string
   /** `$412 so far`. */
   readonly line: string
   /** `$8.40 per 1%`, once enough of the window is used. */
@@ -321,11 +322,15 @@ export interface SpendView {
 export const spendView = (spend: WindowSpend): SpendView | undefined => {
   if (spend.requests === 0) return undefined
   const window = spanTitle(spend.span).toLowerCase()
-  const worth = spend.perPercent === undefined ? undefined : spend.perPercent * 100
+  // Only eight days of fine-grained observations are retained. Never
+  // extrapolate a month from an incomplete current-window sample.
+  const unitCost = spend.span === "30d" || spend.cost === 0 ? undefined : spend.perPercent
+  const worth = unitCost === undefined ? undefined : unitCost * 100
   return {
+    observed: `Observed ${grouped(spend.requests)} ${spend.requests === 1 ? "answer" : "answers"} · ${compact(spend.tokens)} tokens`,
     // Tokens and no cost: the models are not priced, not free.
     line: spend.cost === 0 && spend.tokens > 0 ? "Not priced" : `${dollars(spend.cost)} so far`,
-    ...(spend.perPercent === undefined || spend.cost === 0 ? {} : { rate: `${dollars(spend.perPercent)} per 1%` }),
+    ...(unitCost === undefined ? {} : { rate: `${dollars(unitCost)} per 1%` }),
     tip: [
       spend.cost === 0 && spend.tokens > 0
         ? `This ${window} window has answered ${grouped(spend.requests)} requests, ${compact(spend.tokens)} tokens, on models slopmax has no API prices for.`

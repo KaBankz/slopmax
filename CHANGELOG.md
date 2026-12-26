@@ -4,6 +4,16 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Added
+
+- Usage compares tokens and estimated API value by model, agent and account. Inspect an hour or day in the chart, see how much input came from cache, and compare 30 days of usage with each plan's monthly price.
+- In the terminal, open a request to see its timing, output speed, token breakdown and API value. Click outside the dialog or on **esc close** to return to the list.
+
+### Changed
+
+- The terminal and web dashboards put alerts, remaining quota, resets and the account next in line together on Overview. Provider pages show the forecast alongside account activity. Usage credits stay with each provider, separate from estimates for a selected date range.
+- In the terminal, **Connections** (`5`) brings accounts, agents and client keys together. **Settings** (`6`) now includes diagnostics. Press `d` there to jump to the report.
+
 ## [0.28.1] - 2026-12-25
 
 ### Fixed

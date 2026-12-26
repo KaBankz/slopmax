@@ -1,0 +1,28 @@
+---
+source: crates/slopmax-tui/src/ui/tests.rs
+expression: screen
+---
+"  5  Connections                                                   ● live 09:30 "
+"  ───────────────────────────────────────────────────────────────────────────   "
+"  Provider accounts ──────────────────────────────────────────── 5 configured ┃ "
+"                                                                              ┃ "
+"  ▌Spare (spare@example.com)                                                  ┃ "
+"   Claude · Max 5x · Signed in                                          Ready ┃ "
+"   claude@example.com                                                         ┃ "
+"   Claude · Max 20x · Signed in                                         Ready ┃ "
+"   codex@example.com                                                          ┃ "
+"   ChatGPT · Pro · Signed in                                  Limited · 2h30m ┃ "
+"   Anthropic API key …ract                                                    ┃ "
+"   Anthropic API · API key                                              Ready │ "
+"   Local                                                                      │ "
+"   Compatible API · Endpoint                                            Ready │ "
+"                                                                              │ "
+"  Agents ─────────────────────────────────────────────────── 1 of 3 connected │ "
+"                                                                              │ "
+"   Claude Code  ● connected                                                   │ "
+"    ~/.claude/settings.json → http://127.0.0.1:7567 · backed up               │ "
+"                                                                              │ "
+"   Codex        ● not connected                                               │ "
+"    ~/.codex/config.toml                                                      │ "
+"                                                                              │ "
+"  ↑↓ select   ⏎ details   a add key   ⇥ pages   ? help   q quit                 "

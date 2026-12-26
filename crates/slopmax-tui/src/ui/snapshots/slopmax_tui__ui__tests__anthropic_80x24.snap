@@ -1,16 +1,16 @@
 ---
 source: crates/slopmax-tui/src/ui/tests.rs
-expression: "render(&mut app, 80, 24)"
+expression: screen
 ---
-"  ◆ 4/12 Anthropic API  1 key                                           ● 09:30 "
-" ────────────────────────────────────────────────────────────────────────────── "
-"                                                                                "
+"  ‹ Anthropic API  1 key                                           ● live 09:30 "
+"  ───────────────────────────────────────────────────────────────────────────   "
 "  Keys ──────────────────────────────────────────────────────────────────────   "
 "                                                                                "
-"  ▌Anthropic API key …ract                                          per token   "
-"    ● ready                                                                     "
-"    https://api.anthropic.com                                                   "
-"    claude-*                                                                    "
+"  ▌ Anthropic API key …ract                                         ● Ready     "
+"      https://api.anthropic.com                                                 "
+"      Per token · claude-*                                                      "
+"                                                                                "
+"                                                                                "
 "                                                                                "
 "                                                                                "
 "                                                                                "

@@ -232,7 +232,7 @@ pub fn record(e: &Entry) -> api::ledger::RequestRecord {
     }
 }
 
-fn totals(t: &crate::summary::Totals) -> api::ledger::Totals {
+pub(crate) fn totals(t: &crate::summary::Totals) -> api::ledger::Totals {
     api::ledger::Totals {
         requests: t.requests,
         input: t.input,
@@ -291,6 +291,8 @@ pub fn history(
             .map(|b| HistoryBucket {
                 label: b.label.clone(),
                 tokens: b.tokens.iter().map(|t| *t as f64).collect(),
+                costs: Some(b.costs.clone()),
+                unpriced: Some(b.unpriced),
                 requests: b.requests,
                 failed: b.failed,
                 rescued: b.rescued,
@@ -302,6 +304,8 @@ pub fn history(
             .collect(),
         providers: h.providers.iter().copied().map(provider).collect(),
         total: totals(&h.total),
+        token_costs: Some(h.token_costs),
+        plans: h.plans.clone(),
         rescued: h.rescued,
         unplaced: h.unplaced,
         billed: h.billed,

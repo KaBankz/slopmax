@@ -1,9 +1,8 @@
-//! Colors, drawn from the user's own terminal palette.
+//! Colors adapted to the terminal foreground and background.
 //!
-//! Text is drawn in the terminal's default colors and its 16 named ANSI
-//! colors, with bold, dim and italic for hierarchy, so whatever theme the
-//! terminal has shows through. The one thing read from the terminal is its
-//! background, asked once before the screen is taken over: where the
+//! Text uses the default foreground. The accents come from the named ANSI
+//! palette. The foreground and background for neutral surfaces
+//! are read once before the screen is taken over. Where the
 //! terminal draws in true color, the sidebar, the selected row and dialogs
 //! sit on surfaces a few shades off it. Where the background can't be read
 //! (tmux often won't say), surfaces stay the terminal's own background.
@@ -22,6 +21,9 @@ pub struct Theme {
     pub surface: Option<Color>,
     /// Further off: the selected row, dialogs and toasts.
     pub raised: Option<Color>,
+    /// Keep labels readable even in terminals that dim ANSI text very heavily.
+    secondary: Option<Color>,
+    track: Option<Color>,
 }
 
 impl Theme {
@@ -40,18 +42,25 @@ impl Theme {
                 terminal_colorsaurus::color_palette(options).ok()
             })
             .flatten();
-        let (surface, raised) = match &palette {
+        let (surface, raised, secondary, track) = match &palette {
             Some(p) => {
                 let bg = p.background.scale_to_8bit();
                 let fg = p.foreground.scale_to_8bit();
-                (Some(mix(bg, fg, 0.045)), Some(mix(bg, fg, 0.11)))
+                (
+                    Some(mix(bg, fg, 0.055)),
+                    Some(mix(bg, fg, 0.12)),
+                    Some(mix(bg, fg, 0.74)),
+                    Some(mix(bg, fg, 0.34)),
+                )
             }
-            None => (None, None),
+            None => (None, None, None, None),
         };
         Self {
             color,
             surface,
             raised,
+            secondary,
+            track,
         }
     }
 
@@ -62,6 +71,8 @@ impl Theme {
             color: true,
             surface: None,
             raised: None,
+            secondary: None,
+            track: None,
         }
     }
 
@@ -94,7 +105,10 @@ impl Theme {
 
     /// Secondary text: labels, units, hints.
     pub fn muted(&self) -> Style {
-        Style::new().add_modifier(Modifier::DIM)
+        match self.secondary {
+            Some(fg) => self.fg(fg),
+            None => self.rule(),
+        }
     }
 
     /// slopmax's one color: the page you're on, what is selected, links.
@@ -111,9 +125,12 @@ impl Theme {
         Style::new().add_modifier(Modifier::DIM)
     }
 
-    /// The part of a bar not yet used.
+    /// The unfilled part of a meter.
     pub fn track(&self) -> Style {
-        Style::new().add_modifier(Modifier::DIM)
+        match self.track {
+            Some(fg) => self.fg(fg),
+            None => self.rule(),
+        }
     }
 
     /// The sidebar's and panels' background, when there is one.

@@ -200,10 +200,24 @@ export const leftAccountValue = (account: LeftAccount, unpriced: number): string
   return account.unused > 0 && account.dollars === 0 && noKnownPrice ? "—" : dollars(account.dollars)
 }
 
+/** Keep cents for the range total even when individual rows use rounded dollars. */
+const rangeValue = (total: Totals): string => {
+  if (total.cost < 1000 || (total.unpriced > 0 && total.unpriced === total.requests))
+    return priced(total.cost, total.unpriced, total.requests)
+  const cents = Math.round(total.cost * 100)
+  return (
+    "$" +
+    grouped(Math.floor(cents / 100)) +
+    "." +
+    String(cents % 100).padStart(2, "0") +
+    (total.unpriced > 0 ? "+" : "")
+  )
+}
+
 /** The Usage page's figures. */
 export const usageStats = (history: History): readonly [Stat, Stat, Stat, Stat] => {
   const total = history.total
-  const value = priced(total.cost, total.unpriced, total.requests)
+  const value = rangeValue(total)
   const valueNote = history.billed > 0 ? `Estimated API-key spend ${dollars(history.billed)}` : costNote(total)
   return [
     moved(
@@ -302,7 +316,10 @@ export const performanceStats = (history: History): ReadonlyArray<Stat> => {
     {
       title: "Saved by failover",
       value: grouped(history.rescued),
-      note: "answered by another account",
+      note:
+        total.requests === 0
+          ? "No answers"
+          : `${successLabel((history.rescued * 100) / total.requests)} of answers needed a backup account`,
       trend: trend(
         history.buckets,
         3,
@@ -334,39 +351,12 @@ export const performanceStats = (history: History): ReadonlyArray<Stat> => {
 const perDay = (span: ReadonlyArray<HistoryBucket>, pick: (day: HistoryBucket) => number): number =>
   span.reduce((sum, day) => sum + pick(day), 0) / span.length
 
-/** One line in a usage breakdown, with its share and the figures beside it. */
-export interface BarRow {
-  readonly key: string
+export interface MachineRow {
   readonly name: string
-  /** Whose it is, for its color, when it is one provider's. */
-  readonly provider?: ProviderId
-  readonly detail?: string
   readonly fraction: number
   readonly tokens: string
   readonly requests: string
   readonly value: string
-}
-
-const bars = (
-  rows: ReadonlyArray<{
-    readonly key?: string
-    readonly name: string
-    readonly provider?: ProviderId | undefined
-    readonly detail?: string
-    readonly totals: Totals
-  }>,
-): ReadonlyArray<BarRow> => {
-  const most = Math.max(1, ...rows.map((row) => row.totals.tokens))
-  return rows.map((row) => ({
-    key: row.key ?? `${row.provider ?? ""}:${row.name}`,
-    name: row.name,
-    ...(row.provider === undefined ? {} : { provider: row.provider }),
-    ...(row.detail === undefined ? {} : { detail: row.detail }),
-    fraction: row.totals.tokens / most,
-    tokens: compact(row.totals.tokens),
-    requests: count(row.totals.requests, "request"),
-    value: priced(row.totals.cost, row.totals.unpriced, row.totals.requests),
-  }))
 }
 
 /** Infer a provider for older reports only when the model matches one provider's patterns. */
@@ -380,42 +370,106 @@ export const modelProvider = (providers: ReadonlyArray<ProviderId>, model: strin
 export const agentProvider = (name: string): ProviderId | undefined =>
   Object.values(agentFacts).find((agent) => agent.title === name)?.provider
 
-/** How many models are named before the rest are summed as Other. */
-export const topModels = 5
-
-/** The models by tokens: the top five by name, then the rest as `Other` when it has tokens. */
-export const modelRows = (history: History): ReadonlyArray<BarRow> => {
-  const ranked = history.models.toSorted((a, b) => b.totals.tokens - a.totals.tokens)
-  const named = ranked.slice(0, topModels)
-  const rest = ranked.slice(topModels)
-  const other = rest.reduce(
-    (sum, row) =>
-      new Totals({
-        requests: sum.requests + row.totals.requests,
-        input: sum.input + row.totals.input,
-        output: sum.output + row.totals.output,
-        cacheRead: sum.cacheRead + row.totals.cacheRead,
-        cacheWrite: sum.cacheWrite + row.totals.cacheWrite,
-        cost: sum.cost + row.totals.cost,
-        unpriced: sum.unpriced + row.totals.unpriced,
-        failed: sum.failed + row.totals.failed,
-      }),
-    Totals.zero,
-  )
-  return bars([
-    ...named.map((row, index) => ({
-      key: row.provider === undefined ? `legacy:${row.name}:${index}` : `model:${row.provider}:${row.name}`,
-      name: row.name,
-      provider: row.provider ?? modelProvider(history.providers, row.name),
-      totals: row.totals,
-    })),
-    ...(other.tokens > 0 ? [{ key: "other", name: "Other", totals: other }] : []),
-  ])
+/** A share keeps small but nonzero contributors visible. */
+export const shareLabel = (part: number, total: number): string => {
+  if (total <= 0) return "—"
+  const percent = (part / total) * 100
+  if (percent > 0 && percent < 0.1) return "<0.1%"
+  if (percent > 99.9 && percent < 99.999999) return ">99.9%"
+  return fixed(percent, 1) + "%"
 }
 
-/** The agents by tokens. */
-export const agentRows = (history: History): ReadonlyArray<BarRow> =>
-  bars(history.agents.map((row) => ({ name: row.name, provider: agentProvider(row.name), totals: row.totals })))
+export const perMillion = (t: Totals): string => {
+  if (t.tokens === 0 || t.unpriced > 0) return "—"
+  const value = (t.cost * 1e6) / t.tokens
+  return value > 0 && value < 0.005 ? "<$0.01" : dollars(value)
+}
+
+/** The current fee is a benchmark, not historical billing data. */
+export const planMultiple = (value: number, fee: number | undefined, unpriced: number) =>
+  fee === undefined || fee <= 0 || unpriced > 0 ? "—" : fixed(value / fee, 2) + "×"
+
+export const planComparison = (history: History) => {
+  const accounts = history.plans ?? []
+  const fees = accounts.every((p) => p.monthlyFee !== undefined)
+    ? accounts.reduce((n, p) => n + (p.monthlyFee ?? 0), 0)
+    : undefined
+  const cost = accounts.reduce((n, p) => n + p.totals.cost, 0)
+  const unknown = accounts.reduce((n, p) => n + p.totals.unpriced, 0)
+  const requests = accounts.reduce((n, p) => n + p.totals.requests, 0)
+  return {
+    accounts,
+    value: priced(cost, unknown, requests),
+    fee: fees === undefined ? "—" : dollars(fees),
+    multiple: planMultiple(cost, fees, unknown),
+  }
+}
+
+export const routeValues = (history: History) => {
+  const { total, billed, cacheSaved } = history
+  const direct = history.accounts.filter((a) => providerFacts[a.provider].billing !== "subscription")
+  const requests = direct.reduce((n, a) => n + a.totals.requests, 0)
+  const unknown = direct.reduce((n, a) => n + a.totals.unpriced, 0)
+  return {
+    subscriptions: priced(
+      Math.max(0, total.cost - billed),
+      Math.max(0, total.unpriced - unknown),
+      Math.max(0, total.requests - requests),
+    ),
+    direct: priced(billed, unknown, requests),
+    cache: priced(cacheSaved, total.unpriced, total.requests),
+    rate: perMillion(total),
+  }
+}
+
+/** Rank by the chart's metric. Shares always include the complete tail. */
+const distribution = (
+  items: ReadonlyArray<{
+    readonly name: string
+    readonly provider?: ProviderId | undefined
+    readonly totals: Totals
+  }>,
+  metric: UsageMetric,
+) => {
+  const tokens = items.reduce((s, r) => s + r.totals.tokens, 0)
+  const cost = items.reduce((s, r) => s + r.totals.cost, 0)
+  const score = (t: Totals) => (metric === "value" ? t.cost : metric === "requests" ? t.requests : t.tokens)
+  return items
+    .map(({ name, provider, totals: t }, i) => {
+      const unknown = t.requests > 0 && t.unpriced === t.requests
+      return {
+        key: [provider, name, i].join("/"),
+        name,
+        provider,
+        score: score(t),
+        tokens: compact(t.tokens),
+        requests: grouped(t.requests),
+        value: priced(t.cost, t.unpriced, t.requests),
+        rate: perMillion(t),
+        fraction: tokens === 0 ? 0 : t.tokens / tokens,
+        costFraction: cost === 0 ? 0 : t.cost / cost,
+        tokenShare: shareLabel(t.tokens, tokens),
+        valueShare: unknown ? "—" : shareLabel(t.cost, cost),
+      }
+    })
+    .toSorted((a, b) => b.score - a.score)
+}
+
+export const modelRows = (history: History, metric: UsageMetric = "tokens") =>
+  distribution(
+    history.models.map((r) => ({
+      name: r.name,
+      provider: r.provider ?? modelProvider(history.providers, r.name),
+      totals: r.totals,
+    })),
+    metric,
+  )
+
+export const agentRows = (history: History, metric: UsageMetric = "tokens") =>
+  distribution(
+    history.agents.map((r) => ({ name: r.name, provider: agentProvider(r.name), totals: r.totals })),
+    metric,
+  )
 
 /** What the summary calls requests sent with slopmax's own key: here, or the hub read from another machine. */
 const ownKey: ReadonlyArray<string> = ["this machine", "hub"]
@@ -424,14 +478,19 @@ const ownKey: ReadonlyArray<string> = ["this machine", "hub"]
  * The machines that sent requests, most tokens first: none when only this
  * slopmax's own key did, as on a machine no other uses.
  */
-export const machineRows = (summary: Summary): ReadonlyArray<BarRow> => {
+export const machineRows = (summary: Summary): ReadonlyArray<MachineRow> => {
   if (summary.rows.every((row) => ownKey.includes(row.key))) return []
-  return bars(
-    summary.rows
-      .filter((row) => row.totals.requests > 0 || row.totals.failed > 0)
-      .toSorted((a, b) => b.totals.tokens - a.totals.tokens || a.key.localeCompare(b.key))
-      .map((row) => ({ name: row.key, totals: row.totals })),
-  )
+  const rows = summary.rows
+    .filter((row) => row.totals.requests > 0 || row.totals.failed > 0)
+    .toSorted((a, b) => b.totals.tokens - a.totals.tokens || a.key.localeCompare(b.key))
+  const most = Math.max(1, rows[0]?.totals.tokens ?? 0)
+  return rows.map(({ key, totals }) => ({
+    name: key,
+    fraction: totals.tokens / most,
+    tokens: compact(totals.tokens),
+    requests: count(totals.requests, "request"),
+    value: priced(totals.cost, totals.unpriced, totals.requests),
+  }))
 }
 
 /** One part of the token mix. */
@@ -482,13 +541,12 @@ export const accountRows = (
   history: History,
 ): { readonly rows: ReadonlyArray<AccountRow>; readonly unplaced: number; readonly total: AccountRow } => {
   const sum = history.accounts.reduce((s, row) => s + row.totals.tokens, 0)
-  const most = Math.max(1, ...history.accounts.map((row) => row.totals.tokens))
   const shareOf = (tokens: number) => (sum === 0 ? 0 : (tokens / sum) * 100)
   const rows = history.accounts.map((row) => ({
     name: row.name,
     provider: providerFacts[row.provider].title,
     providerId: row.provider,
-    fraction: row.totals.tokens / most,
+    fraction: sum === 0 ? 0 : row.totals.tokens / sum,
     share: `${fixed(shareOf(row.totals.tokens), 0)}%`,
     tokens: compact(row.totals.tokens),
     requests: grouped(row.totals.requests),

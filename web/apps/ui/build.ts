@@ -17,8 +17,6 @@ const root = import.meta.dir
 const fontAssets = [
   "instrument-sans-latin.woff2",
   "instrument-sans-OFL.txt",
-  "newsreader-latin.woff2",
-  "newsreader-OFL.txt",
   "ibm-plex-mono-latin.woff2",
   "ibm-plex-mono-OFL.txt",
 ] as const

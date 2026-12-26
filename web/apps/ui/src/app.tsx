@@ -44,7 +44,7 @@ import { AddAccountPage } from "./pages/add-account.tsx"
 import { ConnectionsPage } from "./pages/connections.tsx"
 import { DiagnosticsPage, DiagnosticsTools } from "./pages/diagnostics.tsx"
 import { Gate } from "./pages/gate.tsx"
-import { OverviewPage } from "./pages/overview.tsx"
+import { AlertJump, OverviewPage } from "./pages/overview.tsx"
 import { ProviderPage } from "./pages/provider.tsx"
 import { RequestsPage } from "./pages/requests.tsx"
 import { SettingsPage } from "./pages/settings.tsx"
@@ -105,10 +105,11 @@ function Tools({ page }: { readonly page: Page }) {
         return null
       return (
         <>
+          {page._tag === "Overview" && <AlertJump />}
           <RefreshButton />
-          <ButtonLink variant="secondary" size="pageAction" href={pageHash(Pages.addAccount)}>
+          <ButtonLink size="pageAction" href={pageHash(Pages.addAccount)} aria-label="Add account">
             <Plus aria-hidden />
-            Add account
+            <span className="hidden sm:inline">Add account</span>
           </ButtonLink>
         </>
       )
@@ -247,20 +248,20 @@ function Window() {
       <SidebarInset className="min-h-0 min-w-0" aria-labelledby="dashboard-title">
         <SidebarBrandBar />
         <header className="shrink-0 border-b">
-          <div className="workspace-width flex flex-col gap-3 pt-5 pb-3.5 sm:py-4">
+          <div className="workspace-width flex flex-col gap-2 pt-4 pb-3 has-[>nav]:pb-0 sm:pt-5">
             <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-3 sm:gap-x-5">
               <div className="min-w-0">
                 <h1
                   ref={heading}
                   id="dashboard-title"
                   tabIndex={-1}
-                  className="w-fit rounded-sm font-display text-display font-normal tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                  className="w-fit rounded-sm font-display text-display font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                 >
                   {pageTitle(page)}
                 </h1>
                 <p
                   data-compact={page._tag === "Overview" || undefined}
-                  className="mt-1.5 max-w-prose text-sm text-muted-foreground data-compact:hidden sm:data-compact:block"
+                  className="mt-1 hidden max-w-prose text-sm text-muted-foreground sm:block sm:data-compact:hidden"
                 >
                   {pageDescription(page)}
                 </p>

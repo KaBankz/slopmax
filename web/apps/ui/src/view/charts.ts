@@ -3,7 +3,7 @@
 // axis label and tooltip. The SVG itself is in components/charts.tsx.
 import type { History, HistoryBucket, HistoryRange } from "@slopmax/client"
 import { compact, fixed, grouped, hourOfDay, providerTitle } from "@slopmax/client/format"
-import { count, dollars } from "./words.ts"
+import { count, dollars, priced } from "./words.ts"
 
 /** A point on a figure's trend line: its bucket's label, its tooltip, and its value, if it has one. */
 export interface SparkPoint {
@@ -100,7 +100,18 @@ export const tokensTip = (history: Pick<History, "providers">, bucket: HistoryBu
 export const requestsTip = (bucket: HistoryBucket): string =>
   [bucket.label, `${grouped(bucket.requests)} answered`, `${grouped(bucket.failed)} failed`].join("\n")
 
-export const costTip = (bucket: HistoryBucket): string => `${bucket.label}\n${dollars(bucket.cost)} at API prices`
+/** Keep token and value totals together when inspecting either chart. */
+export const usageTip = (history: History, bucket: HistoryBucket, byValue: boolean): string => {
+  const value = priced(bucket.cost, bucket.unpriced ?? 0, bucket.requests)
+  const total = compact(bucket.tokens.reduce((n, t) => n + t, 0))
+  const details = [count(bucket.requests, "answer"), count(bucket.sessions, "session")].join(" · ")
+  if (!byValue) return [tokensTip(history, bucket), value + " at API prices", details].join("\n")
+  const providers =
+    (bucket.unpriced ?? 0) === 0 && bucket.costs?.length === history.providers.length
+      ? history.providers.map((provider, i) => providerTitle(provider) + " " + dollars(bucket.costs?.[i] ?? 0))
+      : []
+  return [bucket.label, ...providers, value + " at API prices", total + " tokens", details].join("\n")
+}
 
 export const reliabilityTip = (bucket: HistoryBucket): string =>
   `${bucket.label}\n${grouped(bucket.rescued)} saved by failover\n${grouped(bucket.failed)} failed`

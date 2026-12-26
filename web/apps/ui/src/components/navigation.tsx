@@ -255,7 +255,7 @@ export function SectionNavigation({ page }: { readonly page: Page }) {
   const links =
     destination === "quota"
       ? [
-          { page: Pages.overview, label: "Upcoming resets" },
+          { page: Pages.overview, label: "Current quota" },
           { page: Pages.quotaHistory, label: "Past resets" },
         ]
       : destination === "analytics"

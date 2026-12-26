@@ -126,7 +126,7 @@ export const pageTitle = (page: Page): string => {
 export const pageDescription = (page: Page): string => {
   switch (page._tag) {
     case "Overview":
-      return "Find quota you can use before it resets."
+      return "Compare your subscription pools and account balances."
     case "QuotaHistory":
       return "See unused allowance and its estimated share of subscription fees."
     case "Accounts":

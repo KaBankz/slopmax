@@ -23,7 +23,11 @@ strategy reset-first · proxy running
 
 The CLI, terminal UI, and dashboard show [usage credits](how-it-works.md#usage-credits) beside the account's condition. “Using paid credits” on the Claude overview means the next route has exhausted its included window and can use paid credits. “Paid credits on standby” means another account is next. These labels describe routing. The provider records the actual charges.
 
-In the JSON report, `usageCredits.available` tells you whether the account can spend credits. Claude's `enabled` setting can stay on even at a zero cap. When available, `balance` is the prepaid amount left and `granted` is the original total of the grants behind it. Their difference is the amount spent from those grants. Claude's `used` and `limit` are monthly spend and the monthly cap. T3 Code uses this pair for its **Monthly spend** bar, so 99% left means 99% of the monthly cap remains. Currency amounts are in major units, such as dollars. Codex reports credits. Limit resets are listed separately.
+On **Overview**, **Usage credits** appears alongside each provider’s included limits. The meter compares the prepaid balance with the original amount of the current grants. When only the balance is available, Slopmax shows the amount in the provider’s units. Claude and Grok can report currency amounts. Codex reports credits and can hide the balance. Slopmax keeps wallets separate because two accounts can share funds. A $0 spending cap prevents extra spending even when a wallet has funds.
+
+On each provider’s account page, **This month** shows spending against the monthly cap when both readings are available. **Prepaid used** measures consumption of Claude’s current non-promotional grants when the provider supplies a matching breakdown. These figures can overlap and include activity outside Slopmax. The **Usage** date range applies to recorded requests. It has no effect on current balances or the provider’s billing period. The request ledger has no per-request charge or invoice data.
+
+In the JSON report, `usageCredits.available` tells you whether the account can spend credits. Claude's `enabled` setting can stay on even at a zero cap. When available, `balance` is the prepaid amount left and `granted` is the original total of the grants behind it. Their difference includes promotional usage. `nonPromoUsed` excludes promotional grants and is omitted when a split cannot be verified. Claude's `used` and `limit` are monthly spend and the monthly cap. T3 Code uses this pair for its **Monthly spend** bar, so 99% left means 99% of the monthly cap remains. Currency amounts are in major units, such as dollars. Codex reports credits. Its optional `approxLocalMessages` and `approxCloudMessages` ranges estimate how many messages the same balance could fund in either mode. Limit resets are listed separately.
 
 ## Usage and cost
 
@@ -41,6 +45,16 @@ total                 508    398.3k    229.7k      114.4M         2.9M    $39.98
 
 On a [hub](hub.md), `--by machine` shows which of your machines sent what. A machine is named by its client key, or by its name on your tailnet. The hub's own agents show as `this machine`, or as `hub` when another machine asks.
 
+### Reading the Usage dashboard
+
+In the TUI, press `2` for Usage and `r` to change the range. Press `m` to switch between tokens and API value. The chart highlights the busiest hour or day for that metric. Click a column or use `[` and `]` to inspect another one. In the web dashboard, open **Analytics → Usage** and select a metric above the chart.
+
+The two shares beside each model show how much of your token volume and estimated API value it accounts for. Both use the entire range. Processed tokens include fresh input, cache reads, cache writes and output. The rate per million blends those categories. A `+` marks a partial estimate. Value shares use known prices, and a dash marks unavailable rates.
+
+The cache read discount compares cached reads with fresh input at the same model and prompt tier. It excludes the extra cost of cache writes. API value already uses the discounted read price.
+
+Select **30 days** to compare each current subscription’s API value with its monthly fee. A ratio of **2.00×** means the same usage at API prices would cost twice the current fee. This benchmark includes idle accounts and only counts usage Slopmax observed on current subscriptions. It excludes direct API keys, paid extras, removed accounts and historical fee changes. Use `[plan_prices]` to set the fees you pay. Missing prices or a zero denominator leave the ratio unavailable.
+
 ### Left on the table
 
 A subscription's weekly quota that goes unused is lost at the reset, and with it that part of the fee. slopmax notes each window that resets with how much of it was used (in the usage ledger), and values the unused part of each week at the plan's monthly price: Claude Pro $20, Max $100, Ultra $200, Team $30; ChatGPT Plus $20, Pro $200 (ChatGPT reports every Pro tier as `pro`), Team and Business $30; SuperGrok Lite $10, SuperGrok $30, Plus $100, Heavy $300. Set what you really pay under `[plan_prices]`.
@@ -57,11 +71,33 @@ Left on the table: $39.74, 20% unused on average, across 16 weekly windows
 
 `slopmax` at a terminal (or `slopmax tui`) opens the dashboard's pages in the terminal: the overview, each provider's pool with its forecast and every account's windows, usage and performance over a day, a week or a month, the requests as they are answered, and the agents, keys, diagnostics and settings. It keeps itself up to date from the proxy's event stream, like the dashboard, and works against this machine's proxy (starting it if needed) or the hub this machine uses.
 
-Move between pages with Tab, the arrow keys, the number keys, or the mouse; `?` lists the keys. On a provider's page, Space turns the selected account on or off, `p` prefers it for new sessions, `c` checks it, and `R` redeems one of its limit resets; Agents connects and disconnects them, Access makes and revokes client keys, and Settings changes the live settings. Whatever can't be taken back asks first. It draws in your terminal's own colors and honors `NO_COLOR`.
+**Overview** groups accounts by provider. The meters show how much of each limit the provider’s accounts have left together. The first reset frees capacity only on accounts due then. Below the meters, each account has its own row showing the plan, status and remaining allowances. A dash means there is no current reading for that account and limit. Select a row to open the account and its forecast.
+
+Only accounts with that limit contribute. For example, if one account has a weekly limit only, the five-hour row reflects the other accounts. When Slopmax knows the relative sizes of every plan, a plan with twice the allowance counts twice as much. Otherwise each account counts equally. Accounts that are off or need sign-in are excluded. A limited account can still count toward the total, so check the ready count before starting work.
+
+Select an account with ↑ or ↓, press Enter for its windows and forecast, and Esc to return to the same row. The highlighted row is your selection. **→ Next session** marks where new work will go. Moving the selection does not change routing. Alerts appear above the accounts. Press `!` to return to the first one. Overview always shows the hourly chart and latest requests below today’s totals. Click a recent request to inspect it in place. Page shortcuts 1–6 stay the same as you add providers. Click a footer shortcut to run it or drag the scrollbar to move through a long page.
+
+**Forecast** plots the quota left across the provider’s accounts. The line to the right of **Now** projects recent usage through scheduled resets. A rise of 10 points means the reset returns 10% of the combined allowance. Each chart has its own time scale. The activity table and last-day chart below the forecast follow the selected account.
+
+**Last 30 days** covers all requests Slopmax recorded for the provider. Each model’s share uses that provider’s token total. An active day is a day with recorded tokens. API value estimates what those tokens would cost at API prices. Only provider billing records can confirm an actual charge.
+
+In **Requests**, press Enter to inspect a request. Scroll the details with the mouse wheel. Click **esc close** or anywhere outside the dialog to return to the same row. Cache share divides cache reads by total input, including fresh input and cache writes. Output speed uses the time from the first response byte to the last. It appears for completed responses with at least 64 output tokens and a measurable interval. The usage ledger stores request metadata and token counts without prompt or response bodies.
+
+The TUI uses your terminal’s foreground, background and ANSI palette. In Overview and Usage, neutral arrows show whether activity rose (▲) or fell (▼) compared with the previous period. Green indicates ready accounts, amber marks temporary limits or holds, and red flags failures. True-color terminals that report their colors also get subtle shading for groups and selection. Set `NO_COLOR=1` to rely on labels and text weight alone.
+
+**Observed** counts the answers and tokens the proxy saw in the current window. Its dollar value uses API prices. Slopmax retains eight days of detailed observations, so a monthly window can show only part of its activity. In Performance, answers saved by failover are part of successful traffic. Failures that reached no account are counted separately within failures.
+
+Move between pages with Tab, the arrow keys, the number keys or the mouse. Press `?` for shortcuts. On a provider’s page, Space turns the selected account on or off, `p` prefers it for new sessions, `c` checks it and `R` redeems a limit reset.
+
+**Connections** (`5`) lists provider accounts, agents, client keys and access from other machines. Each account shows its sign-in method and current availability separately. A signed-in account can still be limited. Use ↑ and ↓ to select an account, Enter to see its quota and Esc to return.
+
+The agent count includes agents configured to use this proxy. Running an agent once with `slopmax run` leaves its configuration unchanged. Press `c` to connect the selected agent or `a` to create a key. Pressing `x` asks you to confirm disconnecting the selected agent or revoking the selected key.
+
+**Settings** (`6`) includes the full diagnostics report beneath the proxy settings. Press `d` to jump to the report, `F5` to check again and `g` to return to the top.
 
 Each [notice](#notifications) the proxy tells shows as a toast. While the terminal doesn't have focus, the terminal also posts the kinds in `events` as desktop notifications. It speaks the protocol your terminal knows: OSC 99 in kitty, OSC 777 in Rex, Ghostty, WezTerm, foot, rxvt-unicode and GNOME Terminal and other VTE terminals, and OSC 9 in iTerm2 and terminals it doesn't recognize, which ignore it if they don't take it. The terminal is told by the variables it sets and, where those don't reach (over SSH), by the name it gives when asked (XTVERSION). `SLOPMAX_TUI_NOTIFY` names the protocol (`osc9`, `osc777`, `osc99`, or `bell` for the terminal bell) or turns the notifications `off`.
 
-In a terminal that keeps program status (the Program Status Protocol, OSC 7501, which Rex made), it also keeps a status for each provider held up: an error while all its accounts are limited and a sign-in while one needs signing in, so the tab and the Dock show it until it is fixed, and a provider serving again stays marked done until you have seen it. The terminal notifies of those by itself, so they aren't posted twice. It is asked whether it speaks the protocol, so this works over SSH too.
+In a terminal that keeps program status (the Program Status Protocol, OSC 7501, which Rex made), it also keeps a status for each provider held up: an error while all its accounts are limited and a sign-in while one needs signing in, so the tab and the Dock show it until it is fixed, and a provider serving again stays marked done until you have seen it. A confirmation left open when you switch away also gets a status. It contains no account details and clears on return. The terminal notifies of these statuses by itself, so they are posted only once. It is asked whether it speaks the protocol, so this works over SSH too.
 
 Around the screen:
 

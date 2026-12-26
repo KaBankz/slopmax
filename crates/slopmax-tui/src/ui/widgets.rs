@@ -69,31 +69,31 @@ impl<'a> Flow<'a> {
         self.hits.push((rect, hit));
     }
 
-    /// A section's heading: its title, a rule to the edge, and what is said
-    /// of it at the end.
+    /// A divider between regions, with optional controls on the right.
     pub fn section(&mut self, title: &str, trailing: Option<Line<'_>>) {
-        if self.y >= self.bottom() {
-            self.y += 2;
-            return;
+        let label = Line::from(Span::styled(title, self.theme.strong()));
+        self.divider(label, trailing.unwrap_or_default());
+        self.gap();
+    }
+
+    pub fn divider(&mut self, label: Line<'_>, right: Line<'_>) {
+        let available = (self.width as usize).saturating_sub(label.width() + 1);
+        if right.width() > available {
+            self.line(label);
+            self.line(right);
+        } else {
+            let len = available.saturating_sub(right.width() + usize::from(right.width() > 0));
+            let mut line = label;
+            line.spans.push(Span::styled(
+                format!(" {}", "─".repeat(len)),
+                self.theme.track(),
+            ));
+            if right.width() > 0 {
+                line.spans.push(Span::raw(" "));
+                line.spans.extend(right.spans);
+            }
+            self.line(line);
         }
-        let theme = self.theme;
-        let title = Span::styled(title.to_owned(), theme.strong());
-        let tw = title.width() as u16;
-        let trailing = trailing.unwrap_or_default();
-        let rw = trailing.width() as u16;
-        self.buf.set_span(self.x, self.y, &title, self.width);
-        let rule_from = self.x + tw + 1;
-        let rule_to = (self.x + self.width).saturating_sub(if rw > 0 { rw + 1 } else { 0 });
-        for x in rule_from..rule_to {
-            self.buf[(x, self.y)]
-                .set_symbol("─")
-                .set_style(theme.rule());
-        }
-        if rw > 0 && rw + tw + 2 <= self.width {
-            self.buf
-                .set_line(self.x + self.width - rw, self.y, &trailing, rw);
-        }
-        self.y += 2;
     }
 
     /// Lays out side by side: each of `widths` (in columns) gets a flow of
@@ -195,7 +195,7 @@ pub fn dot(theme: &Theme, tone: Tone) -> Span<'static> {
     Span::styled("●", theme.tone(tone))
 }
 
-/// A usage bar `width` columns wide: the used part a heavy line in its
+/// A bar `width` columns wide: the measured part a heavy line in its
 /// tone, the rest a light one, in half-column steps.
 pub fn bar(
     theme: &Theme,
@@ -205,7 +205,10 @@ pub fn bar(
     faded: bool,
 ) -> Vec<Span<'static>> {
     let width = width as usize;
-    let halves = (fraction.clamp(0.0, 1.0) * width as f64 * 2.0).round() as usize;
+    let mut halves = (fraction.clamp(0.0, 1.0) * width as f64 * 2.0).round() as usize;
+    if width > 0 && fraction > 0.0 && fraction < 1.0 {
+        halves = halves.clamp(1, width * 2 - 1);
+    }
     let (full, half) = (halves / 2, halves % 2);
     let mut style = theme.tone(tone);
     if faded {
@@ -220,91 +223,15 @@ pub fn bar(
     spans
 }
 
-/// A usage bar in the tone its use calls for.
-pub fn usage_bar(theme: &Theme, used: f64, width: u16, faded: bool) -> Vec<Span<'static>> {
-    bar(theme, used / 100.0, width, tone_of_use(used), faded)
-}
-
-/// One account's part of a pool's bar.
-pub struct Segment {
-    /// Its share of the pool.
-    pub weight: f64,
-    /// How far it is used; `None` when its plan has no such window, so it
-    /// has no part in the pool's.
-    pub used: Option<f64>,
-    /// Not serving: turned off or signed out.
-    pub idle: bool,
-}
-
-/// A pool's bar: one segment per account, as wide as its share and filled
-/// as far as it is used, a column apart. An account without the window
-/// keeps its place, marked `n/a`, so the accounts line up from window to
-/// window.
-pub fn segmented_bar(theme: &Theme, segments: &[Segment], width: u16) -> Vec<Span<'static>> {
-    if segments.len() <= 1 {
-        let used = segments.first().and_then(|s| s.used).unwrap_or(0.0);
-        return usage_bar(theme, used, width, false);
-    }
-    // Too many to give each a column and a gap: one bar, filled as far as
-    // the pool is used.
-    if segments.len() * 2 > usize::from(width) {
-        let held: Vec<(f64, f64)> = segments
-            .iter()
-            .filter_map(|s| Some((s.weight.max(0.0), s.used?)))
-            .collect();
-        let weight: f64 = held.iter().map(|h| h.0).sum();
-        let used = if weight > 0.0 {
-            held.iter().map(|(w, u)| w * u).sum::<f64>() / weight
-        } else {
-            held.iter().map(|h| h.1).sum::<f64>() / held.len().max(1) as f64
-        };
-        return usage_bar(theme, used, width, false);
-    }
-    let gaps = segments.len() as u16 - 1;
-    let room = width.saturating_sub(gaps);
-    let total: f64 = segments
-        .iter()
-        .map(|s| s.weight.max(0.0))
-        .sum::<f64>()
-        .max(f64::EPSILON);
-    let mut spans = Vec::new();
-    let mut given = 0u16;
-    for (i, segment) in segments.iter().enumerate() {
-        let last = i + 1 == segments.len();
-        // What is left, less a column for each segment still to come:
-        // rounding never takes the bar past its width.
-        let budget = room
-            .saturating_sub(given)
-            .saturating_sub((segments.len() - i - 1) as u16);
-        let w = if last {
-            budget
-        } else {
-            let share = (segment.weight.max(0.0) / total) * f64::from(room);
-            (share.round().max(1.0) as u16).min(budget.max(1))
-        };
-        given += w;
-        match segment.used {
-            None => spans.push(Span::styled(not_held(w as usize), theme.muted())),
-            Some(_) if segment.idle => {
-                spans.push(Span::styled("┄".repeat(w as usize), theme.track()));
-            }
-            Some(used) => spans.extend(usage_bar(theme, used, w, false)),
-        }
-        if !last {
-            spans.push(Span::raw(" "));
-        }
-    }
-    spans
-}
-
-/// A segment `width` columns wide whose account has no such window:
-/// `n/a` in its middle, where it fits.
-fn not_held(width: usize) -> String {
-    if width < 3 {
-        return " ".repeat(width);
-    }
-    let left = (width - 3) / 2;
-    format!("{}n/a{}", " ".repeat(left), " ".repeat(width - 3 - left))
+/// Keep the fill and health colors consistent across all quota meters.
+pub fn remaining(theme: &Theme, used: f64, width: u16, faded: bool) -> Vec<Span<'static>> {
+    bar(
+        theme,
+        (100.0 - used) / 100.0,
+        width,
+        tone_of_use(used),
+        faded,
+    )
 }
 
 const EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -335,10 +262,7 @@ pub fn scaled_columns(
     if values.is_empty() || area.width == 0 || area.height == 0 {
         return;
     }
-    let n = values.len() as u16;
-    let step = (area.width / n).max(1);
-    let bar_w = if gap && step >= 3 { step - 1 } else { step };
-    let left = area.x + (area.width.saturating_sub(step * n)) / 2;
+    let (left, step, bar_w) = column_layout(area, values.len(), gap);
     for (i, value) in values.iter().enumerate() {
         let x = left + i as u16 * step;
         if x + bar_w > area.right() {
@@ -372,6 +296,18 @@ pub fn scaled_columns(
     }
 }
 
+/// The left edge, stride and painted width shared by bars and their hit areas.
+pub fn column_layout(area: Rect, count: usize, gap: bool) -> (u16, u16, u16) {
+    let n = (count as u16).max(1);
+    let step = (area.width / n).max(1);
+    let width = if gap && step >= 3 { step - 1 } else { step };
+    (
+        area.x + area.width.saturating_sub(step * n) / 2,
+        step,
+        width,
+    )
+}
+
 /// Columns of parts stacked bottom up, one style per part, scaled to the
 /// tallest stack: each cell takes the style of the part that fills most
 /// of it, so a part too thin for a cell of its own folds into its
@@ -388,10 +324,7 @@ pub fn stacked_columns(
     }
     let totals: Vec<f64> = stacks.iter().map(|s| s.iter().sum()).collect();
     let most = totals.iter().copied().fold(0.0, f64::max);
-    let n = stacks.len() as u16;
-    let step = (area.width / n).max(1);
-    let bar_w = if gap && step >= 3 { step - 1 } else { step };
-    let left = area.x + (area.width.saturating_sub(step * n)) / 2;
+    let (left, step, bar_w) = column_layout(area, stacks.len(), gap);
     let per = |v: f64| {
         if most > 0.0 {
             v / most * f64::from(area.height) * 8.0
@@ -565,68 +498,77 @@ pub fn panel(buf: &mut Buffer, theme: &Theme, area: Rect, title: Option<Line<'_>
     inner
 }
 
-/// A figure: its title, the figure in bold, and a note under it, in a panel.
+/// A figure: its title, the figure in bold, and a note under it.
 pub struct Stat {
     pub title: String,
     pub value: String,
     pub note: String,
-    /// A change against the span before: `▲ 12%`, in its tone.
-    pub change: Option<(String, Tone)>,
+    pub note_tone: Tone,
+    /// Activity can move in either direction on a healthy system.
+    pub change: Option<String>,
 }
 
-/// The narrowest a figure's panel is drawn; narrower, they go two across.
-const CARD: u16 = 22;
-
-/// Figures side by side in panels, four rows tall with their borders: all
-/// in a row where each gets `CARD` columns, else two across. What doesn't
-/// fit a panel is cut with an ellipsis, never past its border.
+/// Give each figure its own panel when all four can fit comfortably.
 pub fn stats(flow: &mut Flow<'_>, stats: &[Stat]) {
-    if stats.is_empty() {
+    let n = stats.len() as u16;
+    if n == 0 {
         return;
     }
-    let n = stats.len() as u16;
-    let across = if flow.width + 1 >= n * (CARD + 1) {
+    let across = if flow.width + 2 >= 19 * n {
         n
     } else {
         n.min(2)
     };
-    for chunk in stats.chunks(across as usize) {
-        let widths = flow.even(across, 1);
+    let framed = flow.width + 2 >= 23 * n;
+    for (row, chunk) in stats.chunks(across as usize).enumerate() {
+        if row > 0 {
+            flow.gap();
+        }
+        let widths = flow.even(across, 2);
         let theme = flow.theme;
-        flow.columns(&widths, 1, |i, column| {
-            let Some(stat) = chunk.get(i) else {
-                return;
-            };
-            let area = column.take(5);
-            let inner = panel(column.buf, theme, area, None);
-            let inner = Rect {
-                x: inner.x + 1,
-                width: inner.width.saturating_sub(2),
-                ..inner
-            };
-            let room = inner.width as usize;
+        flow.columns(&widths, 2, |i, column| {
+            let Some(stat) = chunk.get(i) else { return };
+            let room = if framed {
+                column.width - 4
+            } else {
+                column.width
+            } as usize;
             let fit = |text: &str| crate::format::fit(text, room);
             let value = {
                 let mut spans = vec![Span::styled(fit(&stat.value), theme.strong())];
                 // The change goes where it fits beside the figure.
-                if let Some((change, tone)) = &stat.change
+                if let Some(change) = &stat.change
                     && Line::from(format!("{}  {change}", stat.value)).width() <= room
                 {
                     spans.push(Span::raw("  "));
-                    spans.push(Span::styled(change.clone(), theme.tone(*tone)));
+                    spans.push(Span::styled(change.as_str(), theme.muted()));
                 }
                 Line::from(spans)
             };
             let rows = [
                 Line::from(Span::styled(fit(&stat.title), theme.muted())),
                 value,
-                Line::from(Span::styled(fit(&stat.note), theme.muted())),
+                Line::from(Span::styled(fit(&stat.note), theme.tone(stat.note_tone))),
             ];
-            for (dy, line) in rows.iter().enumerate() {
-                if (dy as u16) < inner.height {
+            if framed {
+                let area = column.take(5);
+                if i > 0 && theme.surface.is_some() {
                     column
                         .buf
-                        .set_line(inner.x, inner.y + dy as u16, line, inner.width);
+                        .set_style(Rect::new(area.x - 2, area.y, 2, area.height), theme.track());
+                }
+                let inner = if theme.surface.is_some() {
+                    column.buf.set_style(area, theme.surface());
+                    area.inner(ratatui::layout::Margin::new(1, 1))
+                } else {
+                    panel(column.buf, theme, area, None)
+                };
+                for (line, y) in rows.iter().zip(inner.y..inner.bottom()) {
+                    column.buf.set_line(inner.x + 1, y, line, room as u16);
+                }
+            } else {
+                for line in rows {
+                    column.line(line);
                 }
             }
         });
@@ -634,68 +576,88 @@ pub fn stats(flow: &mut Flow<'_>, stats: &[Stat]) {
 }
 
 /// `▲ 12%` or `▼ 4%` against the span before; nothing without one.
-pub fn change(now: f64, then: f64, up_is_good: bool) -> Option<(String, Tone)> {
-    if then <= 0.0 || !now.is_finite() {
+pub fn change(now: f64, then: f64) -> Option<String> {
+    if then <= 0.0 || !then.is_finite() || !now.is_finite() {
         return None;
     }
     let by = (now - then) / then * 100.0;
     if by.abs() < 0.5 {
-        return Some(("±0%".into(), Tone::Muted));
+        return Some("±0%".into());
     }
-    let tone = match (by > 0.0, up_is_good) {
-        (true, true) | (false, false) => Tone::Good,
-        _ => Tone::Muted,
-    };
     let arrow = if by > 0.0 { "▲" } else { "▼" };
-    Some((format!("{arrow} {:.0}%", by.abs()), tone))
+    Some(format!("{arrow} {:.0}%", by.abs()))
 }
 
-/// A row of a bar list: its name, a bar as long as its share of the most,
-/// and its figures to the right.
-pub fn bar_row(
-    flow: &mut Flow<'_>,
-    name: &str,
-    fraction: f64,
-    figures: &[String],
-    name_width: u16,
-    ink: Style,
-) {
+/// Values share a right edge within each column. A provider name, when
+/// present, starts at a common left edge after the last number.
+pub struct BarRow<'a, const N: usize> {
+    pub name: &'a str,
+    pub fraction: f64,
+    pub values: [String; N],
+    pub provider: Option<&'a str>,
+    pub ink: Style,
+}
+
+/// Measure the whole list first so equal values always draw equal bars.
+/// Use terminal cells throughout, including for double-width names.
+pub fn bar_list<const N: usize>(flow: &mut Flow<'_>, rows: &[BarRow<'_, N>]) {
     let theme = flow.theme;
-    let figure_widths: u16 = figures.iter().map(|f| f.chars().count() as u16 + 2).sum();
-    let bar_width = flow
-        .width
-        .saturating_sub(name_width + 1 + figure_widths)
-        .max(4);
-    let mut spans = vec![Span::raw(crate::format::fit_name(
-        name,
-        name_width as usize,
-    ))];
-    let pad = name_width as usize
-        - Line::from(spans[0].content.to_string())
-            .width()
-            .min(name_width as usize);
-    spans.push(Span::raw(" ".repeat(pad + 1)));
-    spans.extend(
-        bar(theme, fraction, bar_width, Tone::Muted, false)
-            .into_iter()
-            .map(|s| {
-                if s.content.starts_with('━') || s.content.starts_with('╸') {
-                    s.style(ink)
-                } else {
-                    s
-                }
-            }),
-    );
-    for (i, figure) in figures.iter().enumerate() {
-        let style = if i == 0 {
-            theme.strong()
-        } else {
-            theme.muted()
-        };
-        spans.push(Span::raw("  "));
-        spans.push(Span::styled(figure.clone(), style));
+    let width = flow.width as usize;
+    let cells = |s: &str| Line::from(s).width();
+    let mut columns = [0; N];
+    let mut provider = 0;
+    let mut longest = 0;
+    for row in rows {
+        longest = longest.max(cells(row.name));
+        provider = provider.max(cells(row.provider.unwrap_or_default()));
+        for (slot, value) in columns.iter_mut().zip(&row.values) {
+            *slot = (*slot).max(cells(value));
+        }
     }
-    flow.line(Line::from(spans));
+    let figures =
+        columns.iter().sum::<usize>() + 2 * N + if provider > 0 { provider + 2 } else { 0 };
+    let cap = (width / 4).max((width * 2 / 5).min(18)).max(8);
+    let stacked = figures + 8 + 2 + 5 > width;
+    let room = if stacked { width } else { width - figures };
+    let name = longest.clamp(8, cap).min(room.saturating_sub(7));
+    let bar_width = room.saturating_sub(name + 2) as u16;
+    for row in rows {
+        let label = crate::format::fit_name(row.name, name);
+        let mut line = Line::from(vec![
+            Span::raw(label.as_str()),
+            Span::raw(" ".repeat(name + 2 - cells(&label))),
+        ]);
+        let mut meter = bar(theme, row.fraction, bar_width, Tone::Muted, false);
+        // The last span is always the unfilled track.
+        for span in meter.iter_mut().rev().skip(1) {
+            span.style = row.ink;
+        }
+        line.spans.extend(meter);
+        if stacked {
+            flow.line(std::mem::take(&mut line));
+        }
+        for (i, (value, col)) in row.values.iter().zip(columns).enumerate() {
+            if stacked && line.width() + 2 + col > width && !line.spans.is_empty() {
+                flow.line(std::mem::take(&mut line));
+            }
+            line.spans
+                .push(Span::raw(" ".repeat(2 + col - cells(value))));
+            let style = if i == 0 {
+                theme.strong()
+            } else {
+                theme.muted()
+            };
+            line.spans.push(Span::styled(value.as_str(), style));
+        }
+        if let Some(label) = row.provider {
+            if stacked && line.width() + 2 + provider > width {
+                flow.line(std::mem::take(&mut line));
+            }
+            line.spans
+                .push(Span::styled(format!("  {label}"), theme.muted()));
+        }
+        flow.line(line);
+    }
 }
 
 /// Tabs to pick from, the current one bold and marked; each clickable.
@@ -719,14 +681,19 @@ pub fn tabs<T: Copy + PartialEq>(
         };
         let w = title.chars().count() as u16;
         let sep = if i > 0 { 3 } else { 0 };
-        // A title that doesn't fit whole is left out, and so is the dot
-        // before it.
+        // Leave out a title that doesn't fit in full.
         if at + sep + w > flow.x + flow.width {
             break;
         }
         if i > 0 {
-            flow.buf.set_string(at, y, " · ", theme.muted());
+            flow.buf.set_string(at, y, "   ", theme.muted());
             at += 3;
+        }
+        if *item == current && theme.surface.is_some() && at > flow.x {
+            let start = at - 1;
+            let room = (flow.x + flow.width).saturating_sub(start);
+            flow.buf
+                .set_style(Rect::new(start, y, (w + 2).min(room), 1), theme.raised());
         }
         flow.buf.set_string(at, y, *title, style);
         flow.hits.push((Rect::new(at, y, w, 1), hit(*item)));
@@ -744,6 +711,61 @@ mod tests {
     }
 
     #[test]
+    fn bar_lists_align_meters_numbers_and_provider_names_across_rows() {
+        let theme = Theme::plain();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 92, 2));
+        let rows = [
+            BarRow {
+                name: "短",
+                fraction: 0.5,
+                values: ["140".into(), "18".into(), "$0.00".into()],
+                provider: Some("Claude"),
+                ink: theme.ink(),
+            },
+            BarRow {
+                name: "longer label",
+                fraction: 0.5,
+                values: ["76.8M".into(), "1,234".into(), "$415.21".into()],
+                provider: Some("ChatGPT"),
+                ink: theme.ink(),
+            },
+        ];
+        let mut hits = Vec::new();
+        let mut flow = Flow {
+            buf: &mut buf,
+            theme: &theme,
+            hits: &mut hits,
+            x: 0,
+            width: 92,
+            y: 0,
+        };
+        bar_list(&mut flow, &rows);
+        let cells = |y: u16| {
+            (0..92)
+                .map(|x| buf[(x, y)].symbol().chars().next().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let a = cells(0);
+        let b = cells(1);
+        for marker in ['━', '─', 'C'] {
+            assert_eq!(
+                a.iter().position(|c| *c == marker).unwrap(),
+                b.iter().position(|c| *c == marker).unwrap()
+            );
+        }
+        for value in ['0', '8'] {
+            let i = a.iter().position(|c| *c == value).unwrap();
+            assert_eq!(a[i + 1], ' ');
+            assert_eq!(b[i + 1], ' ');
+            assert!(b[i].is_ascii_alphanumeric());
+        }
+        assert_eq!(
+            a.iter().rposition(|c| *c == '.'),
+            b.iter().rposition(|c| *c == '.')
+        );
+    }
+
+    #[test]
     fn bars_fill_in_half_columns() {
         let theme = Theme::plain();
         assert_eq!(text(&bar(&theme, 0.5, 10, Tone::Good, false)), "━━━━━─────");
@@ -756,80 +778,17 @@ mod tests {
     }
 
     #[test]
-    fn a_pool_bar_gives_each_account_its_share() {
+    fn only_the_endpoints_look_empty_or_full() {
         let theme = Theme::plain();
-        let segments = [
-            Segment {
-                weight: 3.0,
-                used: Some(100.0),
-                idle: false,
-            },
-            Segment {
-                weight: 1.0,
-                used: Some(0.0),
-                idle: false,
-            },
-        ];
-        assert_eq!(text(&segmented_bar(&theme, &segments, 13)), "━━━━━━━━━ ───");
-        let off = [
-            Segment {
-                weight: 1.0,
-                used: Some(50.0),
-                idle: false,
-            },
-            Segment {
-                weight: 1.0,
-                used: Some(0.0),
-                idle: true,
-            },
-        ];
-        assert_eq!(text(&segmented_bar(&theme, &off, 9)), "━━── ┄┄┄┄");
-        // A plan without the window keeps its place, marked as such, and
-        // the one beside it shows its own use, not the pool's.
-        let weekly_only = [
-            Segment {
-                weight: 1.0,
-                used: None,
-                idle: false,
-            },
-            Segment {
-                weight: 1.0,
-                used: Some(50.0),
-                idle: false,
-            },
-        ];
-        assert_eq!(
-            text(&segmented_bar(&theme, &weekly_only, 13)),
-            " n/a   ━━━───"
-        );
-        // Merged into one bar, it is left out of the mean.
-        assert_eq!(
-            text(&segmented_bar(&theme, &weekly_only, 3)),
-            text(&usage_bar(&theme, 50.0, 3, false))
-        );
-    }
-
-    #[test]
-    fn a_pool_bar_never_runs_past_its_width() {
-        let theme = Theme::plain();
-        let width = |weights: &[f64], w: u16| {
-            let segments: Vec<Segment> = weights
-                .iter()
-                .map(|weight| Segment {
-                    weight: *weight,
-                    used: Some(50.0),
-                    idle: false,
-                })
-                .collect();
-            Line::from(segmented_bar(&theme, &segments, w)).width()
-        };
-        assert_eq!(width(&[1000.0, 0.0, 0.0, 0.0], 10), 10);
-        assert_eq!(width(&[0.0, 0.0, 0.0, 1000.0], 10), 10);
-        assert_eq!(width(&[0.0, 0.0, 0.0], 9), 9);
-        assert_eq!(width(&[1.0, 1.0, 1.0], 8), 8);
-        assert_eq!(width(&[5.0, 0.0, 5.0, 0.0, 5.0], 13), 13);
-        for w in 8..40 {
-            assert_eq!(width(&[0.6, 0.6, 0.6, 0.1], w), usize::from(w), "{w}");
+        for w in 1..40 {
+            let meter = |used| text(&remaining(&theme, used, w, false));
+            assert_eq!(meter(100.0), "─".repeat(w as usize));
+            assert_eq!(meter(0.0), "━".repeat(w as usize));
+            for used in [0.01, 50.0, 99.99] {
+                assert_eq!(meter(used).chars().count(), w as usize);
+                assert_ne!(meter(used), meter(0.0));
+                assert_ne!(meter(used), meter(100.0));
+            }
         }
     }
 

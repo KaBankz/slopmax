@@ -24,11 +24,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx"
 import { Progress } from "./ui/progress.tsx"
 
-const scopes: ReadonlyArray<{ value: QuotaScope; title: string }> = [
-  { value: "long", title: "Weekly & monthly" },
-  { value: "5h", title: "5-hour" },
-]
-
 const queueSize = 3
 
 function ResetLead({
@@ -168,7 +163,23 @@ export function QuotaBoard({ report }: { readonly report: Report }) {
   const [selected, select] = useState<QuotaScope | undefined>(undefined)
   const long = resetOpportunities(report, now, "long")
   const short = resetOpportunities(report, now, "5h")
-  const scope = selected ?? (long.length === 0 && short.length > 0 ? "5h" : "long")
+  const spans = new Set(
+    report.accounts.flatMap((a) => a.windows.filter((w) => w.model === undefined).map((w) => w.span)),
+  )
+  const scopes: Array<{ value: QuotaScope; title: string }> = []
+  if (spans.has("7d") || spans.has("30d")) {
+    scopes.push({
+      value: "long",
+      title: spans.has("7d") ? (spans.has("30d") ? "Weekly & monthly" : "Weekly") : "Monthly",
+    })
+  }
+  if (spans.has("5h")) scopes.push({ value: "5h", title: "5-hour" })
+  const scope =
+    selected !== undefined && scopes.some((s) => s.value === selected)
+      ? selected
+      : long.length === 0 && short.length > 0
+        ? "5h"
+        : (scopes[0]?.value ?? "long")
   const queue = scope === "long" ? long : short
   const [next, ...rest] = queue
   const current = report.live && !offline
@@ -192,7 +203,9 @@ export function QuotaBoard({ report }: { readonly report: Report }) {
         <h2 id="quota-heading" className="font-heading text-xl font-semibold tracking-tight">
           Reset opportunities
         </h2>
-        <Segmented label="Quota window" value={scope} onChange={select} options={scopeOptions} />
+        {scopeOptions.length > 1 && (
+          <Segmented label="Quota window" value={scope} onChange={select} options={scopeOptions} />
+        )}
       </div>
       {next === undefined ? (
         <Card size="sm">

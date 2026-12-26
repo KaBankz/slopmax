@@ -103,9 +103,19 @@ pub struct UsageCredits {
     pub unlimited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<f64>,
+    /// Codex estimates for spending this balance locally or in the cloud.
+    /// These are alternatives using the same funds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approx_local_messages: Option<[u64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approx_cloud_messages: Option<[u64; 2]>,
     /// Original total of the current grants, in the same units as their balance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted: Option<f64>,
+    /// Consumption of the current non-promotional prepaid grants. Can
+    /// overlap the provider's monthly `used` counter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub non_promo_used: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,6 +297,8 @@ fn used_at(used: f64, resets_at: Option<Instant>, now: Instant) -> f64 {
 /// Keep the prepaid balance and its original grant together, apart from
 /// the monthly spending cap, which may be much larger.
 pub struct CreditSummary {
+    /// Routing state alone, for views that lay out amounts separately.
+    pub status: &'static str,
     pub paid: bool,
     pub text: String,
     pub monthly: Option<String>,
@@ -374,6 +386,7 @@ impl AccountView {
             }
         }
         Some(CreditSummary {
+            status,
             paid,
             text: parts.join(" · "),
             monthly: (!monthly.is_empty()).then(|| monthly.join(" · ")),

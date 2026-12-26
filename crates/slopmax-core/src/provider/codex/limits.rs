@@ -127,6 +127,19 @@ fn credits_from_json(body: &Value) -> Option<UsageCredits> {
             || control["reached"] == true
             || workspace_limit(body["rate_limit_reached_type"]["type"].as_str()),
     )?;
+    // The provider estimates two alternative uses of the same balance.
+    // Malformed estimates must not affect the balance or routing.
+    let messages = |value: &Value| {
+        let [low, high] = value.as_array()?.as_slice() else {
+            return None;
+        };
+        let (low, high) = (low.as_u64()?, high.as_u64()?);
+        (low <= high && high > 0).then_some([low, high])
+    };
+    if reading.available && !reading.unlimited && balance.is_some_and(|b| b > 0.) {
+        reading.approx_local_messages = messages(&status["approx_local_messages"]);
+        reading.approx_cloud_messages = messages(&status["approx_cloud_messages"]);
+    }
     // The account's monthly cap and the workspace's balance are separate.
     // Only show the cap when it uses the same credit units as the balance.
     let cap = &control["individual_limit"];
@@ -591,6 +604,38 @@ mod tests {
             assert!(reading.windows.is_empty());
             assert_eq!(reading.usage_credits.as_ref(), Some(&expected));
         }
+    }
+
+    #[test]
+    fn approximate_messages_follow_the_balance_and_never_become_a_grant() {
+        let mut body = json!({"credits": {"has_credits": true, "balance": "400",
+            "approx_local_messages": [100, 520], "approx_cloud_messages": [16, 100]}});
+        let (mut limits, _) = from_usage(&body, ts(0));
+        let c = limits.usage_credits.as_ref().unwrap();
+        assert_eq!(c.approx_local_messages, Some([100, 520]));
+        assert_eq!(c.approx_cloud_messages, Some([16, 100]));
+        assert_eq!(c.granted, None);
+        assert!(credit_json(c).get("approx_local_messages").is_none());
+
+        for (balance, expected) in [("400", Some([100, 520])), ("398", None)] {
+            let h = headers(&[
+                ("x-codex-credits-has-credits", "1"),
+                ("x-codex-credits-balance", balance),
+            ]);
+            limits.merge(from_headers(&h, ts(1)).unwrap());
+            assert_eq!(
+                limits.usage_credits.as_ref().unwrap().approx_local_messages,
+                expected
+            );
+        }
+        body["credits"]["approx_local_messages"] = json!([42, 2]);
+        body["credits"]["approx_cloud_messages"] = json!([1, 3, 7]);
+        let c = from_usage(&body, ts(2)).0.usage_credits.unwrap();
+        assert!(c.available);
+        assert_eq!(
+            (c.approx_local_messages, c.approx_cloud_messages),
+            (None, None)
+        );
     }
 
     #[test]
