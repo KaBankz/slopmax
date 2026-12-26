@@ -105,6 +105,7 @@ const markVariants = cva(
 
 /** Every account's resets over the next week, a lane each, with the days marked. */
 export function ResetLanes({ lanes }: { readonly lanes: Lanes }) {
+  const spans = new Set(lanes.lanes.flatMap((lane) => lane.marks.map((mark) => mark.span)))
   return (
     <Card>
       <CardHeader>
@@ -155,14 +156,18 @@ export function ResetLanes({ lanes }: { readonly lanes: Lanes }) {
           <div className="flex gap-3 pt-1 text-xs text-muted-foreground">
             <span className="w-(--names) shrink-0" />
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span aria-hidden className="size-2.5 rounded-full bg-primary" />
-                Weekly or monthly reset
-              </span>
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span aria-hidden className="size-2 rounded-full bg-muted-foreground" />
-                5-hour reset
-              </span>
+              {(spans.has("7d") || spans.has("30d")) && (
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span aria-hidden className="size-2.5 rounded-full bg-primary" />
+                  {spans.has("7d") ? (spans.has("30d") ? "Weekly or monthly" : "Weekly") : "Monthly"} reset
+                </span>
+              )}
+              {spans.has("5h") && (
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span aria-hidden className="size-2 rounded-full bg-muted-foreground" />
+                  5-hour reset
+                </span>
+              )}
             </div>
           </div>
         </div>

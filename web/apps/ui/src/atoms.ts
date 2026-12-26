@@ -38,7 +38,7 @@ import { AsyncResult, Atom, AtomRegistry, Reactivity } from "effect/reactivity"
 import { accessAtom, Api, appRuntime, hostAtom, keyCheckRuntime, machineAtom, ownerKeyAtom } from "./api.ts"
 import { Host, UiPrefs } from "./host.ts"
 import { attention, type Attention } from "./view/attention.ts"
-import { type Group, groups } from "./view/groups.ts"
+import { type Group, groups, reportAt } from "./view/groups.ts"
 import {
   type FeedEntry,
   type Live,
@@ -373,8 +373,12 @@ export const proxyStatusAtom = Atom.make((get) => shownProxy(get(liveAtom)))
 export const unansweredAtom = Atom.make((get): boolean => get(liveAtom)._tag === "Reconnecting")
 
 /** The report to show, its email addresses masked when the preferences say so. */
-export const shownReportAtom = Atom.make((get): Option.Option<Report> =>
+const maskedReportAtom = Atom.make((get) =>
   get(prefsAtom).hideEmails ? Option.map(get(reportAtom), maskReport) : get(reportAtom),
+)
+
+export const shownReportAtom = Atom.make((get): Option.Option<Report> =>
+  Option.map(get(maskedReportAtom), (report) => reportAt(report, get(nowAtom))),
 )
 
 /**

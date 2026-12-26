@@ -186,13 +186,24 @@ impl Limits {
                 {
                     credits.available = false;
                 }
+                // Response headers omit message estimates. They remain
+                // meaningful only for the balance that produced them.
+                if credits.available && !credits.unlimited && credits.balance == old.balance {
+                    credits.approx_local_messages =
+                        credits.approx_local_messages.or(old.approx_local_messages);
+                    credits.approx_cloud_messages =
+                        credits.approx_cloud_messages.or(old.approx_cloud_messages);
+                }
                 credits.used = credits.used.or(old.used);
                 credits.limit = credits.limit.or(old.limit);
                 credits.enabled = credits.enabled.or(old.enabled);
                 if old.currency.is_some() && credits.currency.is_none() {
                     credits.currency = old.currency;
-                    credits.balance = credits.balance.or(old.balance);
-                    credits.granted = credits.granted.or(old.granted);
+                    if credits.balance.is_none() {
+                        credits.balance = old.balance;
+                        credits.granted = old.granted;
+                        credits.non_promo_used = old.non_promo_used;
+                    }
                     // An overage status alone cannot replenish a known
                     // empty balance or reset an exhausted monthly cap.
                     credits.available &= credits.enabled != Some(false)

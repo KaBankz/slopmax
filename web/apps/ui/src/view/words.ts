@@ -251,25 +251,8 @@ export const leftLine = (windows: number, unused: number): string =>
       : `${windows} recorded resets · ${fixed(unused, 0)}% unused on average across them`
 
 /** How a pool reads its accounts as one. */
-export const poolBasis = (weighted: boolean): string => (weighted ? "weighted by plan" : "averaged")
-
-/** What a pool's segmented bar shows. */
-const segmentsTip = (weighted: boolean): string =>
-  weighted
-    ? "One segment per account, as wide as its plan's share of the pool"
-    : "One segment per account; the pool reads as their average"
-
-/**
- * The most accounts the pool's bar draws a segment for. Past it the segments
- * would shrink to dots, so the bar reads as the whole pool's balance.
- */
-export const segmentsShown = 12
-
-/** What the pool's bar shows on hover, when it draws one segment per account or the pool as one. */
-export const poolBarTip = (accounts: number, weighted: boolean): string =>
-  accounts > segmentsShown
-    ? `Quota remaining across ${accounts} accounts${weighted ? ", weighted by plan" : ""}`
-    : segmentsTip(weighted)
+export const poolBasis = (weighted: boolean): string =>
+  weighted ? "Larger plans count more" : "Each account counts equally"
 
 const levelTones: { readonly [K in Level]: Tone } = {
   ok: "good",

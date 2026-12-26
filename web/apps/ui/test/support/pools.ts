@@ -55,7 +55,7 @@ const specs: { readonly [K in SubscriptionId]?: ReadonlyArray<AccountSpec> } = {
       share: 0.25,
       windows: [
         { span: "5h", used: 18, resetsIn: 230, perPercent: 0.36 },
-        { span: "7d", used: 81, resetsIn: 1_560, perPercent: 8.5 },
+        { span: "7d", used: 81, resetsIn: 1_320, perPercent: 8.5 },
       ],
       failures: { 31: 1 },
     },

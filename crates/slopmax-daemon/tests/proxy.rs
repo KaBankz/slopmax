@@ -1060,6 +1060,7 @@ async fn personal_top_up_covers_a_full_claude_pool_until_work_recovers() {
     assert!(credits.available);
     assert_eq!(credits.balance, Some(93.75));
     assert_eq!(credits.granted, Some(100.0));
+    assert_eq!(credits.non_promo_used, Some(6.25));
     assert_eq!((credits.used, credits.limit), (Some(5.0), Some(300.0)));
     assert_eq!(h.app.pool.state(personal).blocked_until, None);
 

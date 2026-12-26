@@ -13,7 +13,7 @@ import { Item, ItemActions, ItemContent, ItemTitle } from "../components/ui/item
 import { worstTone } from "../view/attention.ts"
 import { type Group, type Row, spanTitle } from "../view/groups.ts"
 import { pageHash, Pages } from "../view/pages.ts"
-import { quotaPercent } from "../view/quota.ts"
+import { quotaLeft } from "../view/quota.ts"
 
 function AccountRow({
   row,
@@ -45,7 +45,10 @@ function AccountRow({
     <div className="border-t">
       <Item variant="directory" render={<a href={pageHash(Pages.provider(row.account.provider, row.id))} />}>
         <ItemContent className="min-w-0">
-          <ItemTitle className="wrap-anywhere">{row.name}</ItemTitle>
+          <ItemTitle className="flex-wrap wrap-anywhere">
+            {row.name}
+            {row.next && <span className="ml-2 text-xs font-medium text-primary">→ Next</span>}
+          </ItemTitle>
           <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
             <Label tone={row.status.tone} text={row.status.text} wrap />
             {row.plan !== "" && <span className="text-muted-foreground">{row.plan}</span>}
@@ -59,7 +62,7 @@ function AccountRow({
                 data-tone={tone}
                 className="font-medium data-[tone=warn]:text-warning data-[tone=bad]:text-destructive"
               >
-                {quotaPercent(100 - window.used)} left
+                {quotaLeft(window.used / 100)} left
                 <span className="whitespace-nowrap @max-xs:block">
                   <span className="@max-xs:hidden"> · </span>
                   {spanTitle(window.span)}

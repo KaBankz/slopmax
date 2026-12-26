@@ -3,7 +3,8 @@
 // limit resets each account holds, and where a new session would go. Pure:
 // the report, `now` and the zone to show times in come in as arguments.
 import {
-  type AccountView,
+  AccountView,
+  Condition,
   conditionTone,
   type LimitReset,
   noteTone,
@@ -12,7 +13,7 @@ import {
   providerFacts,
   providerOrder,
   type ProviderId,
-  type Report,
+  Report,
   type Span,
   type Tone,
   toneOfUse,
@@ -62,25 +63,12 @@ export interface Gauge {
   readonly pace?: PaceView
 }
 
-/** One account's use of a window, as a segment of the pool's bar. */
-export interface Share {
-  readonly id: string
-  readonly name: string
-  /** Its part of the pool: its plan's share where every plan's size is known, else an even part. */
-  readonly weight: number
-  readonly fraction: number
-  readonly tone: Tone
-  /** Not serving: turned off, or its sign-in failed. */
-  readonly idle: boolean
-  /** Its plan has the window. One without (Claude's Ultra has no 5-hour window) has no part in the pool's. */
-  readonly held: boolean
-}
-
 /** One usage window across a provider's accounts. */
 export interface Overview {
   readonly title: string
   readonly gauge: Gauge
-  readonly shares: ReadonlyArray<Share>
+  readonly pending: boolean
+  readonly slot: Slot
 }
 
 /** One limit reset an account holds. */
@@ -115,6 +103,8 @@ export interface Credits {
 }
 
 export interface Row {
+  /** The daemon's relative plan capacity when the whole pool can be weighted. */
+  readonly planShare?: number
   readonly id: string
   readonly account: AccountView
   readonly name: string
@@ -151,7 +141,7 @@ export interface Group {
   /** A subscription none of whose accounts has had a window read yet, so there are no columns. */
   readonly unread: boolean
   readonly rows: ReadonlyArray<Row>
-  /** Each window across the working accounts, with every account's share. */
+  /** Each window across the working accounts, with each model cap separate. */
   readonly overview: ReadonlyArray<Overview>
   /** How many working accounts the overview reads as one. */
   readonly working: number
@@ -366,19 +356,25 @@ const row = (
   next: string | undefined,
   now: DateTime.Utc,
   zone: DateTime.TimeZone,
+  planShare: number | undefined,
 ): Row => {
   const windows = columns.map((slot) => account.windows.find((window) => holds(slot, window)))
   const full = windows.map((window) => window !== undefined && usedAt(window, now) >= 100)
-  const anyFull = full.some(Boolean)
+  const anyFull = full.some((isFull, i) => isFull && columns[i]?.model === undefined)
   const keyed = account.provider !== "compat" && providerFacts[account.provider].billing === "metered"
   const accountCredits = credits(account, now, zone)
   return {
     id: account.id,
+    ...(planShare === undefined ? {} : { planShare }),
     account,
     name: account.name,
     plan: account.plan !== undefined ? titleCase(account.plan) : keyed ? "Billed per token" : "",
     gauges: windows.map((window) => (window === undefined ? undefined : gauge(window, now, zone))),
-    faded: full.map((isFull) => account.disabled || (anyFull && !isFull)),
+    faded: full.map(
+      (isFull) =>
+        !serving(account) ||
+        ((anyFull || account.condition._tag === "Limited" || account.condition._tag === "Throttled") && !isFull),
+    ),
     status: status(account, now, next),
     notes: notes(account),
     pinned: account.pinned,
@@ -414,6 +410,9 @@ const nextLine = (
           : next.why
     return { text: `New sessions go to ${name} · ${reason}`, tone: "muted" }
   }
+  if (pool === undefined && accounts.some((account) => !account.disabled && isReady(account))) {
+    return { text: "Waiting for the next routing decision", tone: "muted" }
+  }
   let back: { readonly until: DateTime.Utc; readonly name: string } | undefined
   for (const account of accounts) {
     if (account.disabled || account.condition._tag !== "Limited") continue
@@ -429,43 +428,51 @@ const nextLine = (
   }
 }
 
+/** Apply timed holds between reports in the same way as the terminal.
+ * Keep routing and pool weights exactly as the daemon reported them. */
+export const reportAt = (report: Report, now: DateTime.Utc): Report => {
+  const expired = ({ condition }: AccountView) =>
+    (condition._tag === "Limited" || condition._tag === "Throttled") &&
+    condition.until !== undefined &&
+    !DateTime.isGreaterThan(condition.until, now)
+  if (!report.accounts.some(expired)) return report
+  return new Report({
+    ...report,
+    accounts: report.accounts.map((account) =>
+      expired(account) ? new AccountView({ ...account, condition: Condition.cases.Ready.make({}) }) : account,
+    ),
+  })
+}
+
 /** The accounts grouped by provider, in the order requests try them. */
 export const groups = (report: Report, now: DateTime.Utc, zone: DateTime.TimeZone): ReadonlyArray<Group> =>
   providerOrder.flatMap((provider): ReadonlyArray<Group> => {
     const accounts = report.accounts.filter((account) => account.provider === provider)
     if (accounts.length === 0) return []
     const columns = slots(accounts)
+    const title = (slot: Slot) =>
+      provider === "claude" && slot.span === "5h" && slot.model === undefined ? "5-hour session" : windowTitle(slot)
     const pool = report.pools.find((p) => p.provider === provider)
-    const weighted = pool !== undefined && Object.keys(pool.shares).length > 0
-    const weight = (account: AccountView) => (weighted ? (pool.shares[account.id] ?? 0) : 1)
+    const weighted = pool !== undefined && new Set(Object.values(pool.shares)).size > 1
     const overview = columns.flatMap((slot): ReadonlyArray<Overview> => {
       const window =
         pool !== undefined
           ? slot.model === undefined
             ? Option.fromUndefinedOr(pool.windows.find((w) => w.span === slot.span)).pipe(Option.map(asWindow))
             : Option.fromUndefinedOr(pool.scoped.find((w) => holds(slot, w)))
-          : accounts.length === 1
+          : accounts.length === 1 && accounts[0] !== undefined && serving(accounts[0])
             ? Option.fromUndefinedOr(accounts[0]?.windows.find((w) => holds(slot, w)))
             : Option.none()
       if (Option.isNone(window)) return []
       return [
         {
-          title: windowTitle(slot),
+          title: title(slot),
           // Pooled accounts reset at staggered times, so an even spend of the pool means nothing.
           gauge: gauge(window.value, now, zone, false),
-          shares: accounts.map((account) => {
-            const own = account.windows.find((w) => holds(slot, w))
-            const used = own === undefined ? 0 : usedAt(own, now)
-            return {
-              id: account.id,
-              name: account.name,
-              weight: weight(account),
-              fraction: Math.min(1, Math.max(0, used / 100)),
-              tone: toneOfUse(used),
-              idle: !serving(account),
-              held: own !== undefined,
-            }
-          }),
+          // The next reset only returns one account’s share. A stale pool
+          // cannot be assumed to have its whole allowance back.
+          pending: window.value.resetsAt !== undefined && !DateTime.isGreaterThan(window.value.resetsAt, now),
+          slot,
         },
       ]
     })
@@ -475,10 +482,12 @@ export const groups = (report: Report, now: DateTime.Utc, zone: DateTime.TimeZon
         provider,
         title: providerFacts[provider].title,
         subscription: providerFacts[provider].billing === "subscription",
-        columns: columns.map(windowTitle),
+        columns: columns.map(title),
         slots: columns,
         unread: providerFacts[provider].billing === "subscription" && columns.length === 0,
-        rows: accounts.map((account) => row(account, columns, pool?.next?.account, now, zone)),
+        rows: accounts.map((account) =>
+          row(account, columns, pool?.next?.account, now, zone, pool?.shares[account.id]),
+        ),
         overview,
         working: pool?.accounts ?? accounts.filter(serving).length,
         enabled: enabled.length,
@@ -493,15 +502,11 @@ export const groups = (report: Report, now: DateTime.Utc, zone: DateTime.TimeZon
     ]
   })
 
-/**
- * What a pool reads as one: `Across 3 accounts, weighted by plan`, saying
- * when some are out of service; `One account` when there is nothing to pool.
- */
+/** Explain how the displayed accounts contribute to a combined limit. */
 export const across = (group: Group): string => {
   const all = group.rows.length
-  const basis = poolBasis(group.weighted)
   if (all === 1) return group.working >= 1 ? "One account" : "One account, out of service"
-  return group.working >= all
-    ? `Across ${count(all, "account")}, ${basis}`
-    : `Across ${group.working} of ${count(all, "account")}, ${basis}; the rest are out of service`
+  const included =
+    group.working >= all ? count(all, "account") : `${group.working} of ${count(all, "account")} included`
+  return group.working > 1 ? `${included} · ${poolBasis(group.weighted)}` : included
 }

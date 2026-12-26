@@ -3,7 +3,7 @@
 // serves, the add-account form's errors, and the keyboard.
 import { useBrowser } from "./support/dom.ts"
 import { afterEach, describe, expect, test } from "bun:test"
-import { Event, LedgerRecord, Report, UpstreamFailed, Usage, Window } from "@slopmax/client"
+import { AccountView, Event, LedgerRecord, Report, UpstreamFailed, Usage, UsageCredits, Window } from "@slopmax/client"
 import { DateTime } from "effect"
 import { act } from "react"
 import { account, emptyReport, ownerKey } from "./support/fixtures.ts"
@@ -26,6 +26,8 @@ const web = async (at?: string) => {
   await showsSoon("Running 0.4.0")
   return drawn
 }
+
+const creditText = () => document.querySelector('section[aria-label="Claude usage credits"]')?.textContent
 
 describe("the web dashboard", () => {
   test("asks for the owner key first, and opens once it is given", async () => {
@@ -66,6 +68,12 @@ describe("the web dashboard", () => {
     expect(shows("lab@studio.dev needs signing in again")).toBe(true)
     expect(shows("A limit reset on ana@studio.dev expires in")).toBe(true)
     expect(shows("Subscription limits")).toBe(true)
+    const pool = document.querySelector('section[aria-label="Claude quota"]')
+    expect(pool?.querySelectorAll(".quota-account").length).toBe(3)
+    expect(pool?.querySelector(".quota-pool")?.textContent).toContain("46%left")
+    expect(pool?.textContent).not.toContain("% used")
+    expect(pool?.querySelector(".quota-account")?.textContent).toContain("38% left")
+    expect(pool?.querySelector(".quota-pool")?.textContent).toContain("Includes 1 limited")
     expect(
       shows("New sessions go to ben@studio.dev · a weekly or monthly limit resets within a day with quota left"),
     ).toBe(true)
@@ -86,6 +94,65 @@ describe("the web dashboard", () => {
     expect(control("5-hour").getAttribute("aria-pressed")).toBe("true")
   })
 
+  test("balances stay on Quota and account spending stays with its provider across date ranges", async () => {
+    const { stub } = await web()
+    const a = new AccountView({
+      ...account({ id: "claude-00000009", name: "work", provider: "claude" }),
+      windows: [Window.of("5h", 30), Window.of("7d", 45)],
+      usageCredits: new UsageCredits({
+        available: true,
+        unlimited: false,
+        currency: "USD",
+        limit: 100,
+        used: 4,
+        balance: 23.5,
+        granted: 50,
+        nonPromoUsed: 8.35,
+      }),
+    })
+    const b = new AccountView({
+      ...account({ id: "codex-00000001", name: "personal", provider: "codex" }),
+      windows: [Window.of("7d", 65)],
+      usageCredits: new UsageCredits({
+        available: true,
+        unlimited: false,
+        balance: 52,
+        approxLocalMessages: [13, 68],
+        approxCloudMessages: [2, 13],
+      }),
+    })
+    await act(async () => {
+      stub.setReport(new Report({ ...emptyReport(DateTime.nowUnsafe()), accounts: [a, b] }))
+    })
+    await showsSoon("47% left")
+    expect(creditText()).not.toContain("$100.00")
+    for (const text of ["47% left", "$23.50 / $50.00"]) expect(creditText()).toContain(text)
+    expect(creditText()).not.toContain("52 credits")
+    expect(
+      document.querySelector('section[aria-label="ChatGPT quota"] section[aria-label="ChatGPT usage credits"]')
+        ?.textContent,
+    ).toContain("52 credits")
+    expect(document.querySelector('section[aria-label="Claude quota"]')?.textContent).toContain("5-hour session")
+    const chatgpt = document.querySelector('section[aria-label="ChatGPT quota"]')?.textContent
+    expect(chatgpt).toContain("Weekly")
+    expect(chatgpt).toContain("≈ 13–68 local or 2–13 cloud messages")
+    expect(chatgpt).not.toContain("5-hour")
+    expect(document.querySelectorAll('section[aria-label="ChatGPT quota"] .quota-cell').length).toBe(0)
+    expect(document.querySelector('section[aria-label="ChatGPT quota"] .quota-pool')?.textContent).toContain("personal")
+    await act(async () => {
+      location.hash = "#/claude"
+    })
+    await showsSoon("Prepaid used")
+    expect(creditText()).toContain("Prepaid used $8.35")
+    expect(creditText()).toContain("This month $4.00 / $100.00")
+    await press("Analytics")
+    await showsSoon("Usage over time")
+    expect(document.querySelector('section[aria-label$="usage credits"]')).toBeNull()
+    await press("Today")
+    await showsSoon("yesterday by this hour")
+    expect(document.querySelector('section[aria-label$="usage credits"]')).toBeNull()
+  })
+
   test("usage figures switch a single chart and keep their selection across ranges", async () => {
     await web("#/usage")
     await showsSoon("Usage over time")
@@ -97,6 +164,11 @@ describe("the web dashboard", () => {
     await act(async () => value?.click())
     expect(value?.getAttribute("aria-pressed")).toBe("true")
     expect(document.getElementById("usage-trend")?.getAttribute("aria-label")).toBe("Value at API prices")
+    expect(document.querySelector('table[aria-label="Models by API value"]')).not.toBeNull()
+    await press("Compare plans over 30 days")
+    expect(control("30 days").getAttribute("aria-pressed")).toBe("true")
+    await showsSoon("Value over time")
+    expect(shows("Compare plans over 30 days")).toBe(false)
     await press("Today")
     await showsSoon("yesterday by this hour")
     expect(document.getElementById("usage-trend")?.getAttribute("aria-label")).toBe("Value at API prices")
@@ -135,7 +207,7 @@ describe("the web dashboard", () => {
 
   test("a provider page lists its accounts, and the account menu pins one", async () => {
     await web("#/claude")
-    await showsSoon("Across 3 accounts, weighted by plan")
+    await showsSoon("3 accounts · Larger plans count more")
     await press("More for ana@studio.dev")
     await settle(() => document.querySelector("[role=menuitem]") !== null, "the menu")
     await press("Use for new sessions")
@@ -150,6 +222,8 @@ describe("the web dashboard", () => {
     expect(shows("Resets ahead")).toBe(true)
     expect(shows("Runs dry")).toBe(true)
     expect(shows("$1,622 so far")).toBe(true)
+    expect(shows("66% of pool capacity")).toBe(true)
+    expect(shows("Observed 5,029 answers")).toBe(true)
     expect(document.querySelectorAll('[role=img][aria-label*="in the last day"]').length).toBe(3)
     await press("5-hour")
     await showsSoon("5-hour pool")
@@ -516,6 +590,10 @@ describe("what the dashboard says while waiting, failing or quiet", () => {
     })
     await showsSoon("Limits not read yet: slopmax reads them on the first request, or press Refresh.")
     expect(shows("Subscription limits")).toBe(true)
+    const pool = document.querySelector('section[aria-label="Claude quota"]')
+    expect(pool?.querySelectorAll(".quota-account").length).toBe(1)
+    expect(pool?.querySelector(".quota-account")?.textContent).toContain("new@studio.dev")
+    expect(pool?.querySelector(".pool-meter")).toBeNull()
     await act(async () => {
       location.hash = "#/claude"
     })
@@ -577,7 +655,7 @@ describe("what the dashboard says while waiting, failing or quiet", () => {
 
   test("a priority that is not a whole number keeps the dialog open and says what it takes", async () => {
     await web("#/claude")
-    await showsSoon("Across 3 accounts, weighted by plan")
+    await showsSoon("3 accounts · Larger plans count more")
     await press("More for ana@studio.dev")
     await settle(() => document.querySelector("[role=menuitem]") !== null, "the menu")
     await press("Priority (0)…")

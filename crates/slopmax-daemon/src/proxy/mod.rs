@@ -487,14 +487,11 @@ impl App {
     ) -> crate::history::History {
         let app = Arc::clone(self);
         crate::blocking::run(move || {
-            let names: HashMap<String, String> = app
-                .pool
-                .accounts()
-                .iter()
-                .map(|a| (a.id.clone(), a.name()))
-                .collect();
+            let accounts = app.pool.accounts();
+            let names: HashMap<String, String> =
+                accounts.iter().map(|a| (a.id.clone(), a.name())).collect();
             let config = app.config();
-            let prices = crate::history::Prices::of(&config);
+            let prices = crate::history::Prices::of(&config, &accounts);
             let now = Timestamp::now();
             app.keep_up();
             if let Some(history) = app.hours.history(range, now, &prices, &names) {

@@ -91,7 +91,7 @@ describe("opened over the tailnet without a key", () => {
     location.hash = "#/diagnostics"
     await showsSoon("Run slopmax doctor on the hub")
     location.hash = "#/claude"
-    await showsSoon("Across 3 accounts, weighted by plan")
+    await showsSoon("3 accounts · Larger plans count more")
     expect(control("More for ana@studio.dev").hasAttribute("disabled")).toBe(true)
     expect(page.stub.calls.some((call) => adminCalls.includes(call.endpoint))).toBe(false)
   })

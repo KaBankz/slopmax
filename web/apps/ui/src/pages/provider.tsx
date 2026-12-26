@@ -28,16 +28,8 @@ import {
 } from "../atoms.ts"
 import { useAsk } from "../components/ask.tsx"
 import { HealthStrip, PoolForecast, ResetLanes, usePoolDetail } from "../components/forecast.tsx"
-import {
-  Dot,
-  Empty,
-  Label,
-  Panel,
-  PoolUsageLegend,
-  RemainingMeter,
-  Section,
-  SegmentedBar,
-} from "../components/parts.tsx"
+import { CreditPool } from "../components/credit-pool.tsx"
+import { Dot, Empty, Label, Panel, PoolBalance, RemainingMeter, Section } from "../components/parts.tsx"
 import { ProviderMark } from "../components/provider-mark.tsx"
 import { Badge } from "../components/ui/badge.tsx"
 import { Button, ButtonLink } from "../components/ui/button.tsx"
@@ -57,7 +49,7 @@ import { health, lanes, type SpendView, spendView } from "../view/forecast.ts"
 import { across, type Gauge, type Group, type Row } from "../view/groups.ts"
 import { cannotChange } from "../view/live.ts"
 import { pageHash, Pages } from "../view/pages.ts"
-import { quotaPercent } from "../view/quota.ts"
+import { quotaLeft, quotaPercent } from "../view/quota.ts"
 import { autoRedeem, limitsNotRead, resetsLine, resetsUnlisted } from "../view/words.ts"
 
 function PoolCells({ group }: { readonly group: Group }) {
@@ -66,25 +58,15 @@ function PoolCells({ group }: { readonly group: Group }) {
       <div className="pool-columns grid gap-px bg-border">
         {group.overview.map((window) => (
           <div key={window.title} className="flex min-w-0 flex-col gap-2 bg-card p-5">
-            <span className="text-xs text-muted-foreground">{window.title}</span>
-            <span className="flex items-baseline gap-1.5">
-              <span className="text-2xl tabular-nums">{quotaPercent((1 - window.gauge.fraction) * 100)}</span>
-              <span className="text-xs text-muted-foreground">left</span>
-            </span>
-            <SegmentedBar window={window} weighted={group.weighted} />
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {resetsLine(window.gauge.resetsIn, window.gauge.resetsAt)}
-            </span>
+            <PoolBalance window={window} />
           </div>
         ))}
       </div>
+      <CreditPool group={group} details />
       <CardFooter density="compact">
         <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted-foreground">
-          <span>{across(group)}. Each bar segment shows one account when space allows.</span>
+          <span>{across(group)}. The first reset restores only the accounts due then.</span>
           {group.credits !== undefined && <span>{group.credits}</span>}
-          <div className="basis-full empty:hidden">
-            <PoolUsageLegend windows={group.overview} />
-          </div>
         </div>
       </CardFooter>
     </Panel>
@@ -119,6 +101,7 @@ function WindowCell({
       </div>
     )
   }
+  const balance = quotaLeft(gauge.fraction)
   return (
     <div className={cellVariants({ faded })}>
       <CellTitle title={title} />
@@ -126,7 +109,7 @@ function WindowCell({
         data-tone={gauge.tone}
         className="font-medium tabular-nums data-[tone=bad]:text-destructive data-[tone=warn]:text-warning"
       >
-        {quotaPercent((1 - gauge.fraction) * 100)} left
+        {balance} left
       </span>
       <RemainingMeter
         used={gauge.fraction}
@@ -134,13 +117,19 @@ function WindowCell({
         {...(gauge.pace === undefined ? {} : { elapsed: gauge.pace.elapsed })}
       />
       <span className="flex min-w-0 flex-wrap gap-x-2 text-xs">
-        <span className="text-muted-foreground tabular-nums">{resetsLine(gauge.resetsIn, gauge.resetsAt)}</span>
+        <span className="text-muted-foreground tabular-nums">
+          {gauge.resetsIn === undefined && gauge.fraction > 0
+            ? "Reset time unavailable"
+            : resetsLine(gauge.resetsIn, gauge.resetsAt)}
+        </span>
         {gauge.pace !== undefined && <Label tone={gauge.pace.label.tone} text={gauge.pace.label.text} raw />}
       </span>
       {spend !== undefined && (
         <p className="text-xs text-muted-foreground tabular-nums">
           {spend.line}
           {spend.line === "Not priced" ? "" : " at API prices"}
+          {spend.rate !== undefined && <span> · {spend.rate}</span>}
+          <span className="block">{spend.observed}</span>
         </p>
       )}
     </div>
@@ -359,9 +348,15 @@ const isSubscription = Schema.is(SubscriptionId)
 const spendOf = (
   detail: AccountDetail | undefined,
   slot: Group["slots"][number] | undefined,
+  row: Row,
+  now: number,
 ): SpendView | undefined => {
   if (detail === undefined || slot === undefined || slot.model !== undefined) return undefined
-  const spend = detail.windows.find((window) => window.span === slot.span)
+  const reset = row.account.windows.find((w) => w.span === slot.span && w.model === undefined)?.resetsAt
+  if (reset === undefined || reset.epochMilliseconds <= now) return undefined
+  const spend = detail.windows.find(
+    (window) => window.span === slot.span && window.resetsAt.epochMilliseconds === reset.epochMilliseconds,
+  )
   return spend === undefined ? undefined : spendView(spend)
 }
 
@@ -407,6 +402,7 @@ function AccountRow({
   readonly pool: PoolDetail | undefined
   readonly target: boolean
 }) {
+  const now = useAtomValue(nowAtom)
   const detail: AccountDetail | undefined = pool?.accounts.find((account) => account.id === row.id)
   const [open, setOpen] = useAtom(openCreditsAtom)
   const isOpen = Option.isSome(open) && open.value === row.id
@@ -451,6 +447,11 @@ function AccountRow({
               {row.plan !== "" && <span className="text-muted-foreground">{row.plan}</span>}
               {row.next && <Badge>Next</Badge>}
             </span>
+            {group.working > 1 && row.planShare !== undefined && (
+              <span className="text-xs text-muted-foreground">
+                {quotaPercent(row.planShare * 100)} of pool capacity
+              </span>
+            )}
             {warnings.map((note) => (
               <Label key={note.text} tone={note.tone} text={note.text} wrap />
             ))}
@@ -483,14 +484,14 @@ function AccountRow({
           ) : group.unread ? (
             <UnreadCell />
           ) : (
-            <div className="flex flex-wrap gap-x-4 gap-y-3 @3xl:contents">
+            <div className="flex flex-col gap-x-4 gap-y-4 @md:flex-row @md:flex-wrap @3xl:contents">
               {row.gauges.map((gauge, i) => (
                 <WindowCell
                   key={group.columns[i] ?? i}
                   title={group.columns[i] ?? ""}
-                  gauge={gauge}
+                  gauge={row.signedOut || row.disabled ? undefined : gauge}
                   faded={row.faded[i] ?? false}
-                  spend={spendOf(detail, group.slots[i])}
+                  spend={spendOf(detail, group.slots[i], row, now.epochMilliseconds)}
                 />
               ))}
             </div>
@@ -617,6 +618,7 @@ function Accounts({ provider, account, pool }: ProviderProps & { readonly pool?:
           <PoolCells group={g} />
         </Section>
       )}
+      {g.subscription && g.overview.length === 0 && <CreditPool group={g} details />}
       <Section
         title="Accounts"
         trailing={

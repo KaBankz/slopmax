@@ -4,7 +4,7 @@
 
 use slopmax_client::api::ledger::Sender;
 use slopmax_client::api::report::Window;
-use slopmax_client::api::{Instant, Span, Tone};
+use slopmax_client::api::{Instant, Provider, Span, Tone};
 use slopmax_common::clock::Clock;
 use slopmax_common::human;
 use slopmax_common::time::SignedDuration;
@@ -162,6 +162,16 @@ impl Now {
         human::until(at, self.at)
     }
 
+    /// Keep dashboard countdowns stable until the final minute.
+    pub fn countdown(&self, at: Instant) -> String {
+        let seconds = at.duration_since(self.at).as_secs();
+        if (60..3600).contains(&seconds) {
+            format!("{}m", seconds / 60)
+        } else {
+            self.until(at)
+        }
+    }
+
     /// How long ago `at` was, coarsely: `just now`, `3m ago`, `2h ago`.
     pub fn ago(&self, at: Instant) -> String {
         let secs = self.at.duration_since(at).as_secs().max(0);
@@ -240,7 +250,23 @@ pub fn priced(cost: f64, unpriced: u64, requests: u64) -> String {
 
 /// `42%`.
 pub fn percent(used: f64) -> String {
-    format!("{used:.0}%")
+    if used > 0.0 && used < 1.0 {
+        "<1%".into()
+    } else if used > 99.0 && used < 100.0 {
+        ">99%".into()
+    } else {
+        format!("{:.0}%", used.clamp(0.0, 100.0))
+    }
+}
+
+/// Keep the same rounding as reported usage, including half points.
+pub fn quota_left(used: f64) -> String {
+    let displayed = if (1.0..=99.0).contains(&used) {
+        used.round()
+    } else {
+        used
+    };
+    percent(100.0 - displayed)
 }
 
 /// `1 request`, `1,204 requests`.
@@ -271,8 +297,9 @@ pub fn span_title(span: Span) -> &'static str {
 }
 
 /// `Weekly`, or `Weekly · Fable` for a window on one model.
-pub fn window_title(span: Span, model: Option<&str>) -> String {
+pub fn window_title(provider: Provider, span: Span, model: Option<&str>) -> String {
     match model {
+        None if provider == Provider::Claude && span == Span::FiveHours => "5-hour session".into(),
         Some(model) => format!("{} · {model}", span_title(span)),
         None => span_title(span).into(),
     }
@@ -311,7 +338,7 @@ fn span_seconds(span: Span) -> i64 {
 }
 
 /// A window's use against spending it evenly until it resets: `Runs out
-/// ~Wed 14:20 at the pace so far` when ahead of an even spend, else how
+/// ~Wed 14:20` when ahead of an even spend, else how
 /// much is in reserve. The pool's forecast measures the recent pace instead.
 pub fn pace(window: &Window, now: &Now) -> Option<(String, Tone)> {
     let used = window.used_at(now.at);
@@ -329,10 +356,7 @@ pub fn pace(window: &Window, now: &Now) -> Option<(String, Tone)> {
     if ahead > 0.0 {
         let rate = used / passed as f64;
         let out = now.at + SignedDuration::from_secs(((100.0 - used) / rate) as i64);
-        return Some((
-            format!("Runs out ~{} at the pace so far", now.clock(out)),
-            Tone::Warn,
-        ));
+        return Some((format!("Runs out ~{}", now.clock(out)), Tone::Warn));
     }
     Some((format!("{:.0}% in reserve", -ahead), Tone::Muted))
 }
@@ -432,6 +456,14 @@ pub fn tail(text: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quota_balances_keep_the_last_fraction_visible() {
+        assert_eq!(quota_left(62.5), "37%");
+        assert_eq!(quota_left(99.9), "<1%");
+        assert_eq!(quota_left(0.1), ">99%");
+        assert_eq!(quota_left(100.0), "0%");
+    }
+
     #[test]
     fn a_name_keeps_its_label_as_it_is_cut() {
         assert_eq!(fit_name("a@b.dev (Work)", 20), "a@b.dev (Work)");
@@ -556,7 +588,7 @@ mod tests {
         };
         assert_eq!(
             pace(&window, &now),
-            Some(("Runs out ~12:37 at the pace so far".into(), Tone::Warn))
+            Some(("Runs out ~12:37".into(), Tone::Warn))
         );
         let easy = Window {
             used: 20.0,

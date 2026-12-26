@@ -2,7 +2,7 @@
 //! provider's mark in the sidebar takes its worst tone.
 
 use slopmax_client::api::report::{Condition, Report};
-use slopmax_client::api::{NoticeKind, Provider, Span, Tone};
+use slopmax_client::api::{NoticeKind, Provider, Tone};
 use slopmax_common::time::SignedDuration;
 
 use crate::app::held_resets;
@@ -14,6 +14,7 @@ pub struct Attention {
     pub provider: Provider,
     /// The account it is about, by id.
     pub account: String,
+    pub account_name: String,
     pub text: String,
     pub tone: Tone,
     pub remedy: Remedy,
@@ -43,26 +44,18 @@ pub fn attention(report: &Report, now: &Now) -> Vec<Attention> {
         let item = |text: String, tone: Tone, remedy| Attention {
             provider: account.provider,
             account: account.id.clone(),
+            account_name: account.name.clone(),
             text,
             tone,
             remedy,
         };
         match account.condition.at(now.at) {
             Condition::SignInNeeded { .. } => {
-                found.push(item(
-                    format!("{} needs signing in again", account.name),
-                    Tone::Bad,
-                    Remedy::SignIn,
-                ));
+                found.push(item("Sign in again".into(), Tone::Bad, Remedy::SignIn));
                 continue;
             }
-            Condition::Limited { until } if held > 0 => found.push(item(
-                format!(
-                    "{} is limited until {}, and holds {}",
-                    account.name,
-                    now.clock(until),
-                    format::count(held, "limit reset")
-                ),
+            Condition::Limited { .. } if held > 0 => found.push(item(
+                format::count(held, "limit reset"),
                 Tone::Warn,
                 Remedy::Redeem,
             )),
@@ -70,27 +63,30 @@ pub fn attention(report: &Report, now: &Now) -> Vec<Attention> {
         }
         for window in account.windows.iter().filter(|w| w.model.is_none()) {
             if let Some((text, Tone::Warn)) = format::pace(window, now) {
-                let title = format::span_title(window.span).to_lowercase();
-                found.push(item(
-                    format!(
-                        "{}'s {title} window {}",
-                        account.name,
-                        lowercase_first(&text)
-                    ),
-                    Tone::Warn,
-                    Remedy::Show,
-                ));
+                let title = format::span_title(window.span);
+                found.push(item(format!("{title} · {text}"), Tone::Warn, Remedy::Show));
             }
         }
         let expiring = account
             .unexpired_resets(now.at)
             .filter_map(|r| r.expires_at)
-            .find(|at| at.duration_since(now.at) < three_days);
+            .filter(|at| at.duration_since(now.at) < three_days)
+            .min();
         if let Some(at) = expiring {
+            if let Some(alert) = found
+                .iter_mut()
+                .find(|alert| alert.account == account.id && alert.remedy == Remedy::Redeem)
+            {
+                alert.text.push_str(&format!(
+                    " · {}expires in {}",
+                    if held > 1 { "next " } else { "" },
+                    now.until(at)
+                ));
+                continue;
+            }
             found.push(item(
                 format!(
-                    "A limit reset on {} expires in {} · {}",
-                    account.name,
+                    "Limit reset expires in {} · {}",
                     now.until(at),
                     now.clock(at)
                 ),
@@ -113,35 +109,29 @@ pub fn attention(report: &Report, now: &Now) -> Vec<Attention> {
             NoticeKind::ResetExpiring if !already => found.push(Attention {
                 provider: account.provider,
                 account: account.id.clone(),
+                account_name: account.name.clone(),
                 text: first_sentence(&now.retimed(&nudge.message, nudge.until)),
                 tone: Tone::Warn,
                 remedy: Remedy::Redeem,
             }),
             NoticeKind::QuotaUnused => {
                 let at = nudge.until.unwrap_or(now.at);
-                let (period, unused) = match account.long_window() {
-                    Some(w) => (
-                        if w.span == Span::Month {
-                            "month"
-                        } else {
-                            "week"
-                        },
-                        100.0 - w.used_at(now.at).clamp(0.0, 100.0),
-                    ),
-                    None => ("week", 0.0),
+                let Some(window) = account.long_window() else {
+                    continue;
                 };
+                let period = format::span_title(window.span);
+                let unused = format::quota_left(window.used_at(now.at));
                 let worth = match nudge.worth {
-                    Some(worth) if worth >= 0.5 => format!(", about ${worth:.0} of its plan"),
+                    Some(worth) if worth >= 0.5 => format!(" (~${worth:.0})"),
                     _ => String::new(),
                 };
                 found.push(Attention {
                     provider: account.provider,
                     account: account.id.clone(),
+                    account_name: account.name.clone(),
                     text: format!(
-                        "{}'s {period} resets in {} · {} with {unused:.0}% of it unused{worth}",
-                        account.name,
-                        now.until(at),
-                        now.clock(at)
+                        "{period} · {unused} unused{worth} · resets in {}",
+                        now.until(at)
                     ),
                     tone: Tone::Warn,
                     remedy: Remedy::Show,
@@ -152,14 +142,6 @@ pub fn attention(report: &Report, now: &Now) -> Vec<Attention> {
     }
     found.sort_by_key(|f| f.tone != Tone::Bad);
     found
-}
-
-fn lowercase_first(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_lowercase().chain(chars).collect(),
-        None => String::new(),
-    }
 }
 
 /// A notice's first sentence, without its full stop or the marks around a

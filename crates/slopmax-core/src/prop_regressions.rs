@@ -158,6 +158,7 @@ fn history_of(entries: &[Entry]) -> crate::history::History {
     let prices = crate::history::Prices {
         models: &none,
         plans: &plans,
+        accounts: &[],
     };
     crate::history::index::Index::of(entries).history(
         crate::history::Range::Today,

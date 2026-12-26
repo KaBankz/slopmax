@@ -140,7 +140,9 @@ export const makeStub = (options: StubOptions = {}): Stub => {
   const now = options.now ?? DateTime.nowUnsafe
   const scenario = options.scenario ?? "full"
   const latency = Effect.sleep(options.latency ?? Duration.zero)
-  let report = scenario === "full" ? fixtureReport(now()) : emptyReport(now())
+  // Status and spend refer to the same reset instants, even on later requests.
+  const sampledAt = now()
+  let report = scenario === "full" ? fixtureReport(sampledAt) : emptyReport(sampledAt)
   let settings = new Settings({ ...defaultSettings(ownerKey), strategy: report.strategy })
   let keys: ReadonlyArray<KeyInfo> = scenario === "full" ? fixtureKeys() : []
   let agents: ReadonlyArray<AgentWiring> = fixtureAgents()
@@ -608,7 +610,7 @@ export const makeStub = (options: StubOptions = {}): Stub => {
           "pool",
           params,
           Effect.suspend(() => {
-            const pool = scenario === "full" ? fixturePool(params.provider, now()) : undefined
+            const pool = scenario === "full" ? fixturePool(params.provider, sampledAt) : undefined
             return pool === undefined
               ? Effect.fail(NotFound.of({ what: `pool ${params.provider}` }))
               : Effect.succeed(pool)

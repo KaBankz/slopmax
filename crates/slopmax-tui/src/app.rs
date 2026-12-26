@@ -13,7 +13,7 @@ use slopmax_client::api::events::Event;
 use slopmax_client::api::ledger::{
     HistoryRange, LedgerRecord, RequestOutcome, RequestRecord, RequestRow,
 };
-use slopmax_client::api::report::{AccountView, Condition, Note};
+use slopmax_client::api::report::{AccountView, AgentWiring, Condition, Note};
 use slopmax_client::api::settings::{LIVE, LiveKind, LivePatch, LiveValue};
 use slopmax_client::api::{Instant, Provider, Strategy, Tone};
 use slopmax_common::time::SignedDuration;
@@ -31,13 +31,28 @@ pub enum Page {
     Usage,
     Performance,
     Requests,
-    Agents,
-    Access,
-    Diagnostics,
+    Connections,
     Settings,
 }
 
 impl Page {
+    /// One stable shortcut per page, independent of the number of providers.
+    const NUMBERED: [Self; 6] = [
+        Self::Overview,
+        Self::Usage,
+        Self::Performance,
+        Self::Requests,
+        Self::Connections,
+        Self::Settings,
+    ];
+
+    pub fn number(self) -> Option<usize> {
+        Self::NUMBERED
+            .iter()
+            .position(|&p| p == self)
+            .map(|i| i + 1)
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
@@ -45,9 +60,7 @@ impl Page {
             Self::Usage => "Usage",
             Self::Performance => "Performance",
             Self::Requests => "Requests",
-            Self::Agents => "Agents",
-            Self::Access => "Access",
-            Self::Diagnostics => "Diagnostics",
+            Self::Connections => "Connections",
             Self::Settings => "Settings",
         }
     }
@@ -110,13 +123,60 @@ pub struct Toast {
     pub until: Clock,
 }
 
+/// Only the raised dialog receives clicks while it's open.
+#[derive(Debug, Clone, Copy)]
+pub struct DialogAreas {
+    pub outer: Rect,
+    pub dismiss: Rect,
+}
+
 /// Where the mouse can click, as the last frame drew it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Page(usize),
+    Key(KeyCode),
     Row(usize),
+    Latest(usize),
+    CreditAccount(usize),
+    /// The quota labels above a provider’s selectable account rows.
+    AccountHeader {
+        provider: Provider,
+        title_width: u16,
+    },
+    /// Last valid scroll offset for the track.
+    Scroll(u16),
     Range(HistoryRange),
+    Metric(UsageMetric),
+    Bucket(usize),
     Outcome(RequestOutcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UsageMetric {
+    #[default]
+    Tokens,
+    Value,
+}
+
+impl UsageMetric {
+    pub fn peak(self, history: &slopmax_client::api::ledger::History) -> Option<usize> {
+        if self == Self::Value
+            && history.total.unpriced > 0
+            && history.total.unpriced == history.total.requests
+        {
+            return None;
+        }
+        let value = |b: &slopmax_client::api::ledger::HistoryBucket| match self {
+            Self::Tokens => b.tokens.iter().sum::<f64>(),
+            Self::Value => b.cost,
+        };
+        history
+            .buckets
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| value(a).total_cmp(&value(b)))
+            .map(|(i, _)| i)
+    }
 }
 
 pub const RANGES: [HistoryRange; 3] =
@@ -151,6 +211,8 @@ pub const SIDEBAR_FROM: u16 = 100;
 pub struct App {
     pub data: Data,
     pub page: Page,
+    /// Return to Connections after inspecting one of its accounts.
+    from_connections: bool,
     /// The selected row of the page, where it has rows.
     pub cursor: usize,
     /// How far the page is scrolled, in rows: the view, which the
@@ -165,10 +227,13 @@ pub struct App {
     pub visible: Option<std::ops::Range<usize>>,
     /// The span Usage and Performance show.
     pub range: HistoryRange,
+    pub usage_metric: UsageMetric,
+    pub usage_bucket: Option<usize>,
     /// Text the request feed is filtered by, and whether it is being typed.
     pub filter: String,
     pub filtering: bool,
     pub modal: Option<Modal>,
+    pub dialog_areas: Option<DialogAreas>,
     pub help: bool,
     pub toasts: Vec<Toast>,
     /// The sidebar shown or hidden by `b`; by the width until then.
@@ -179,6 +244,8 @@ pub struct App {
     pub hub: Option<String>,
     /// Where the mouse can click, as the last frame drew it.
     pub hits: Vec<(Rect, Hit)>,
+    /// Where the pointer grabbed the scroll thumb, relative to its top.
+    scroll_grab: Option<u16>,
     /// The page just changed: the next frame brings it in.
     pub entered: bool,
     /// Requests that arrived since the last frame, which the feed brings in.
@@ -206,14 +273,18 @@ impl App {
         Self {
             data: Data::default(),
             page: Page::Overview,
+            from_connections: false,
             cursor: 0,
             scroll: 0,
             follow: false,
             visible: None,
             range: HistoryRange::Week,
+            usage_metric: UsageMetric::Tokens,
+            usage_bucket: None,
             filter: String::new(),
             filtering: false,
             modal: None,
+            dialog_areas: None,
             help: false,
             toasts: Vec::new(),
             sidebar: None,
@@ -221,6 +292,7 @@ impl App {
             suspend: false,
             hub,
             hits: Vec::new(),
+            scroll_grab: None,
             entered: true,
             arrived: 0,
             width: 120,
@@ -240,26 +312,8 @@ impl App {
     pub fn pages(&self) -> Vec<Page> {
         let mut pages = vec![Page::Overview];
         pages.extend(self.data.providers().into_iter().map(Page::Provider));
-        pages.extend([
-            Page::Usage,
-            Page::Performance,
-            Page::Requests,
-            Page::Agents,
-            Page::Access,
-            Page::Diagnostics,
-            Page::Settings,
-        ]);
+        pages.extend_from_slice(&Page::NUMBERED[1..]);
         pages
-    }
-
-    /// The pages a number key opens, `1` first: every page but the
-    /// providers', whose count changes, so each number always opens the
-    /// same page.
-    pub fn numbered(&self) -> Vec<Page> {
-        self.pages()
-            .into_iter()
-            .filter(|p| !matches!(p, Page::Provider(_)))
-            .collect()
     }
 
     pub fn sidebar_shown(&self, width: u16) -> bool {
@@ -268,8 +322,10 @@ impl App {
 
     /// Opens `page`, fetching what it shows.
     pub fn go(&mut self, page: Page) -> Vec<Cmd> {
+        self.scroll_grab = None;
         if page != self.page {
             self.page = page;
+            self.from_connections = false;
             self.cursor = 0;
             self.scroll = 0;
             self.follow = false;
@@ -283,20 +339,16 @@ impl App {
     /// What the open page shows.
     fn wanted(&self) -> Vec<What> {
         match self.page {
-            Page::Overview => vec![
-                What::History(HistoryRange::Today),
-                What::Latest,
-                What::Settings,
-            ],
-            Page::Provider(p) if p.is_subscription() => vec![What::Pool(p)],
+            Page::Overview => vec![What::History(HistoryRange::Today), What::Latest],
+            Page::Provider(p) if p.is_subscription() => {
+                vec![What::Pool(p), What::History(HistoryRange::Month)]
+            }
             Page::Provider(_) => Vec::new(),
             Page::Usage => vec![What::History(self.range), What::Machines(self.range)],
             Page::Performance => vec![What::History(self.range)],
             Page::Requests => vec![What::Requests(self.data.query.clone())],
-            Page::Agents => vec![What::Agents],
-            Page::Access => vec![What::Keys, What::Tailnet],
-            Page::Diagnostics => vec![What::Doctor],
-            Page::Settings => vec![What::Settings],
+            Page::Connections => vec![What::Agents, What::Keys, What::Tailnet],
+            Page::Settings => vec![What::Settings, What::Doctor],
         }
     }
 
@@ -428,12 +480,8 @@ impl App {
                     {
                         slot.stale = true;
                     }
-                    // Settings shows the strategy the report just told the
-                    // header, and the overview session affinity; the rest
-                    // of the view may have moved with it.
-                    if matches!(self.page, Page::Settings | Page::Overview) {
-                        self.data.settings.stale = true;
-                    }
+                    // A change of strategy can accompany other proxy settings.
+                    self.data.settings.stale = true;
                 }
                 Event::Request { record, cost } => self.arrive(&record, cost),
                 // Every notice is toasted; the kinds `[notify] events`
@@ -453,6 +501,14 @@ impl App {
     }
 
     fn fetched(&mut self, fetched: Fetched, at: Clock) {
+        // A jump made while Settings is loading must follow the report
+        // when the controls above it arrive.
+        if self.on_diagnostics()
+            && matches!(fetched, Fetched::Settings(_) | Fetched::Doctor(_))
+            && (self.data.settings.value.is_none() || self.data.doctor.value.is_none())
+        {
+            self.follow = true;
+        }
         let data = &mut self.data;
         match fetched {
             Fetched::History(range, r) => data.history[range_index(range)].finish(r, at),
@@ -468,7 +524,19 @@ impl App {
             }
             Fetched::Latest(r) => data.latest.finish(r, at),
             Fetched::Machines(range, r) => data.machines[range_index(range)].finish(r, at),
-            Fetched::Agents(r) => data.agents.finish(r, at),
+            Fetched::Agents(r) => {
+                // The two sections load independently. A key selected before
+                // the agents arrive must stay a key, especially for the x action.
+                let first = self.first_key();
+                self.data.agents.finish(r, at);
+                if self.page == Page::Connections && self.first_key() != first {
+                    self.cursor = match self.cursor.checked_sub(first) {
+                        Some(index) => self.first_key() + index,
+                        None => self.cursor.min(self.first_key() - 1),
+                    };
+                    self.follow = true;
+                }
+            }
             Fetched::Doctor(r) => data.doctor.finish(r, at),
             Fetched::Settings(r) => data.settings.finish(r, at),
             Fetched::Keys(r) => data.keys.finish(r, at),
@@ -533,17 +601,15 @@ impl App {
     /// it on the same thing, so a key that acts at once acts on it.
     fn picked(&self) -> Option<Picked> {
         match self.page {
-            Page::Overview => {
-                let items = self.attention();
-                match items.get(self.cursor) {
-                    Some(item) => Some(Picked::Item(item.account.clone(), item.remedy)),
-                    None => self
-                        .data
-                        .providers()
-                        .get(self.cursor - items.len())
-                        .copied()
-                        .map(Picked::Pool),
-                }
+            Page::Overview => self
+                .selected_attention()
+                .map(|item| Picked::Item(item.account, item.remedy))
+                .or_else(|| self.roster_account().map(|a| Picked::Account(a.id.clone()))),
+            Page::Connections if self.cursor < self.first_agent() => {
+                self.roster_account().map(|a| Picked::Account(a.id.clone()))
+            }
+            Page::Connections if self.data.report.is_some() || self.cursor > 0 => {
+                Some(Picked::Connection(self.cursor - self.first_agent()))
             }
             Page::Provider(_) => self
                 .selected_account()
@@ -562,14 +628,13 @@ impl App {
                     .iter()
                     .position(|i| i.account == *account && i.remedy == *remedy)
                     .or_else(|| items.iter().position(|i| i.account == *account))
+                    .or_else(|| self.roster_index(account))
             }
-            Some(Picked::Pool(provider)) => {
-                let first = self.attention().len();
-                self.data
-                    .providers()
-                    .iter()
-                    .position(|p| p == provider)
-                    .map(|i| first + i)
+            Some(Picked::Connection(offset)) => Some(self.first_agent() + offset),
+            Some(Picked::Account(id))
+                if matches!(self.page, Page::Overview | Page::Connections) =>
+            {
+                self.roster_index(id)
             }
             Some(Picked::Account(id)) => self.accounts().iter().position(|a| a.id == *id),
             None => None,
@@ -672,7 +737,23 @@ impl App {
         .any(|text| text.to_lowercase().contains(needle))
     }
 
-    /// What wants a look, as the overview lists it: its first rows.
+    /// The same provider order as the sidebar, maintaining routing order within each group.
+    pub fn roster(&self) -> Vec<&AccountView> {
+        let Some(report) = &self.data.report else {
+            return Vec::new();
+        };
+        self.data
+            .providers()
+            .into_iter()
+            .flat_map(|p| report.accounts.iter().filter(move |a| a.provider == p))
+            .collect()
+    }
+
+    fn roster_len(&self) -> usize {
+        self.data.report.as_ref().map_or(0, |r| r.accounts.len())
+    }
+
+    /// Actionable alerts precede the account rows.
     pub fn attention(&self) -> Vec<Attention> {
         let Some(report) = &self.data.report else {
             return Vec::new();
@@ -695,21 +776,65 @@ impl App {
         self.attention().into_iter().nth(self.cursor)
     }
 
+    fn roster_start(&self) -> usize {
+        if self.page == Page::Overview {
+            self.attention().len()
+        } else {
+            0
+        }
+    }
+
+    fn roster_index(&self, id: &str) -> Option<usize> {
+        self.roster()
+            .iter()
+            .position(|a| a.id == id)
+            .map(|index| self.roster_start() + index)
+    }
+
+    pub fn roster_account(&self) -> Option<&AccountView> {
+        let index = self.cursor.checked_sub(self.roster_start())?;
+        self.roster().get(index).copied()
+    }
+
     /// The selected account of a provider page.
     pub fn selected_account(&self) -> Option<&AccountView> {
         self.accounts().get(self.cursor).copied()
     }
 
+    /// Connection rows are accounts, agents, then client keys. Keep a
+    /// focusable placeholder for the agents while their data is loading.
+    pub fn first_agent(&self) -> usize {
+        self.roster_len()
+    }
+
+    pub fn first_key(&self) -> usize {
+        self.first_agent() + self.data.agents.value.as_ref().map_or(0, Vec::len).max(1)
+    }
+
+    pub fn connection_agent(&self) -> Option<&AgentWiring> {
+        let index = self.cursor.checked_sub(self.first_agent())?;
+        self.data.agents.value.as_ref()?.get(index)
+    }
+
+    pub fn key_index(&self) -> Option<usize> {
+        self.cursor.checked_sub(self.first_key())
+    }
+
+    pub fn on_diagnostics(&self) -> bool {
+        self.page == Page::Settings && self.cursor == LIVE.len()
+    }
+
     /// How many rows the open page has to select.
     pub fn rows(&self) -> usize {
         match self.page {
-            Page::Overview => self.attention().len() + self.data.providers().len(),
+            Page::Overview => self.roster_len() + self.attention().len(),
             Page::Provider(_) => self.accounts().len(),
             Page::Requests => self.feed().len(),
-            Page::Agents => self.data.agents.value.as_ref().map_or(0, Vec::len),
-            Page::Access => self.data.keys.value.as_ref().map_or(0, Vec::len),
-            Page::Settings => LIVE.len(),
-            Page::Usage | Page::Performance | Page::Diagnostics => 0,
+            Page::Connections => {
+                self.first_key() + self.data.keys.value.as_ref().map_or(0, Vec::len).max(1)
+            }
+            Page::Settings => LIVE.len() + 1, // The diagnostics heading follows the live controls.
+            Page::Usage | Page::Performance => 0,
         }
     }
 
@@ -735,6 +860,17 @@ impl App {
     /// Moves the selection by `by` rows; past the first or last row, or on
     /// a page without rows, the view scrolls instead.
     fn step(&mut self, by: isize) {
+        if self.on_diagnostics()
+            && by < 0
+            && self.scroll > 0
+            && self
+                .visible
+                .as_ref()
+                .is_some_and(|rows| !rows.contains(&self.cursor))
+        {
+            self.scroll_by(by);
+            return;
+        }
         let rows = self.rows();
         if rows > 0 {
             let to = (self.cursor as isize + by).clamp(0, rows as isize - 1) as usize;
@@ -801,7 +937,18 @@ impl App {
                 self.filter.clear();
                 self.clamp();
             }
-            KeyCode::Esc if self.page != Page::Overview => return self.go(Page::Overview),
+            KeyCode::Esc if self.page != Page::Overview => {
+                let picked = self.picked();
+                let back = if self.from_connections {
+                    Page::Connections
+                } else {
+                    Page::Overview
+                };
+                let cmds = self.go(back);
+                self.repick(picked);
+                self.follow = self.cursor != 0;
+                return cmds;
+            }
             KeyCode::Esc => {}
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('r') if ctrl => {
@@ -813,9 +960,8 @@ impl App {
             KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => return self.step_page(1),
             KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => return self.step_page(-1),
             KeyCode::Char(c @ '1'..='9') => {
-                let pages = self.numbered();
-                if let Some(page) = pages.get(c as usize - '1' as usize) {
-                    return self.go(*page);
+                if let Some(&page) = Page::NUMBERED.get(c as usize - '1' as usize) {
+                    return self.go(page);
                 }
             }
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
@@ -837,14 +983,19 @@ impl App {
                 let shown = self.sidebar_shown(self.width);
                 self.sidebar = Some(!shown);
             }
-            _ => return self.page_key(key),
+            _ => return self.page_key(key.code),
         }
         Vec::new()
     }
 
-    fn page_key(&mut self, key: KeyEvent) -> Vec<Cmd> {
-        match (self.page, key.code) {
-            (Page::Overview, KeyCode::Enter) => return self.open_overview_row(),
+    fn page_key(&mut self, code: KeyCode) -> Vec<Cmd> {
+        match (self.page, code) {
+            (Page::Overview, KeyCode::Char('!')) if !self.attention().is_empty() => {
+                self.cursor = 0;
+                self.scroll = 0;
+                self.follow = false;
+            }
+            (Page::Overview, KeyCode::Enter) => return self.open_roster_row(),
             (Page::Overview, KeyCode::Char('R')) => {
                 if let Some(item) = self.selected_attention()
                     && item.remedy == Remedy::Redeem
@@ -858,9 +1009,27 @@ impl App {
                     self.ask_redeem(&account);
                 }
             }
-            (Page::Provider(_), _) => return self.account_key(key.code),
+            (Page::Provider(_), _) => return self.account_key(code),
+            (Page::Usage, KeyCode::Char('m')) => {
+                self.usage_metric = match self.usage_metric {
+                    UsageMetric::Tokens => UsageMetric::Value,
+                    UsageMetric::Value => UsageMetric::Tokens,
+                };
+            }
+            (Page::Usage, KeyCode::Char(key @ ('[' | ']'))) => {
+                if let Some(history) = &self.data.history(self.range).value
+                    && let Some(peak) = self.usage_metric.peak(history)
+                {
+                    let n = history.buckets.len();
+                    let index = self.usage_bucket.filter(|i| *i < n).unwrap_or(peak);
+                    self.usage_bucket = Some((index + if key == ']' { 1 } else { n - 1 }) % n);
+                    self.scroll = 0;
+                }
+            }
             (Page::Usage | Page::Performance, KeyCode::Char('r')) => {
                 self.range = next(&RANGES, self.range);
+                self.usage_bucket = None;
+                self.scroll = 0;
                 return self.load();
             }
             (Page::Requests, KeyCode::Char('r')) => {
@@ -880,11 +1049,10 @@ impl App {
                     });
                 }
             }
-            (Page::Agents, code) => return self.agent_key(code),
-            (Page::Access, KeyCode::Char('a')) if self.making_key => {
+            (Page::Connections, KeyCode::Char('a')) if self.making_key => {
                 self.toast("Still making the last key", Tone::Warn);
             }
-            (Page::Access, KeyCode::Char('a')) => {
+            (Page::Connections, KeyCode::Char('a')) => {
                 self.modal = Some(Modal::Input {
                     title: "New client key".into(),
                     hint: "A name for the machine or tool that will use it".into(),
@@ -892,13 +1060,17 @@ impl App {
                     input: Input::KeyName,
                 });
             }
-            (Page::Access, KeyCode::Char('x') | KeyCode::Delete) => {
+            (Page::Connections, KeyCode::Enter) if self.cursor < self.first_agent() => {
+                return self.open_roster_row();
+            }
+            (Page::Connections, code) if self.key_index().is_none() => return self.agent_key(code),
+            (Page::Connections, KeyCode::Char('x') | KeyCode::Delete) => {
                 let key = self
                     .data
                     .keys
                     .value
                     .as_ref()
-                    .and_then(|keys| keys.get(self.cursor));
+                    .and_then(|keys| keys.get(self.key_index()?));
                 if let Some(key) = key.cloned() {
                     if self.unseen() {
                         return Vec::new();
@@ -911,6 +1083,11 @@ impl App {
                     });
                 }
             }
+            (Page::Settings, KeyCode::Char('d')) => {
+                self.cursor = LIVE.len();
+                self.follow = true;
+            }
+            (Page::Settings, KeyCode::Enter) if self.on_diagnostics() => return self.load(),
             (Page::Settings, KeyCode::Enter | KeyCode::Char(' ')) => return self.setting_key(),
             _ => {}
         }
@@ -947,23 +1124,23 @@ impl App {
         hidden
     }
 
-    /// Opens what the overview's selected row is about: an item that wants
-    /// a look opens its provider's page with its account selected; a pool
-    /// opens its page.
-    fn open_overview_row(&mut self) -> Vec<Cmd> {
-        let items = self.attention();
-        if let Some(item) = items.get(self.cursor) {
-            let cmds = self.go(Page::Provider(item.provider));
-            if let Some(i) = self.accounts().iter().position(|a| a.id == item.account) {
-                self.cursor = i;
-                self.follow = true;
-            }
-            return cmds;
+    /// Both an alert and a roster row lead to the exact account, even with duplicate names.
+    fn open_roster_row(&mut self) -> Vec<Cmd> {
+        let target = self
+            .selected_attention()
+            .map(|item| (item.provider, item.account))
+            .or_else(|| self.roster_account().map(|a| (a.provider, a.id.clone())));
+        let Some((provider, id)) = target else {
+            return Vec::new();
+        };
+        let from_connections = self.page == Page::Connections;
+        let cmds = self.go(Page::Provider(provider));
+        self.from_connections = from_connections;
+        if let Some(i) = self.accounts().iter().position(|a| a.id == id) {
+            self.cursor = i;
+            self.follow = true;
         }
-        match self.data.providers().get(self.cursor - items.len()) {
-            Some(p) => self.go(Page::Provider(*p)),
-            None => Vec::new(),
-        }
+        cmds
     }
 
     /// Asks before redeeming one of `account`'s limit resets; says so when
@@ -1023,14 +1200,7 @@ impl App {
     }
 
     fn agent_key(&mut self, code: KeyCode) -> Vec<Cmd> {
-        let Some(agent) = self
-            .data
-            .agents
-            .value
-            .as_ref()
-            .and_then(|agents| agents.get(self.cursor))
-            .cloned()
-        else {
+        let Some(agent) = self.connection_agent().cloned() else {
             return Vec::new();
         };
         if matches!(code, KeyCode::Enter | KeyCode::Char('c' | 'x')) && self.unseen() {
@@ -1234,38 +1404,56 @@ impl App {
         }
     }
 
-    /// Whether a click at `at` would do something, so the pointer shows a
-    /// hand there: not with help or a dialog up, which take any click.
+    /// Give the close label a hand, without lighting up controls behind a dialog.
     pub fn clickable(&self, at: Position) -> bool {
-        !self.help && self.modal.is_none() && self.hits.iter().any(|(rect, _)| rect.contains(at))
+        if self.help {
+            return false;
+        }
+        if self.modal.is_some() {
+            return self
+                .dialog_areas
+                .is_some_and(|areas| areas.dismiss.contains(at));
+        }
+        self.hits.iter().any(|(rect, _)| rect.contains(at))
     }
 
     /// What the mouse does: a click opens a page or selects a row, and the
     /// wheel scrolls. With help up a click closes it, and with a dialog up
     /// the page underneath takes nothing.
     pub fn mouse(&mut self, event: MouseEvent) -> Vec<Cmd> {
+        if !matches!(event.kind, MouseEventKind::Drag(MouseButton::Left)) {
+            self.scroll_grab = None;
+        }
         if self.help {
             if matches!(event.kind, MouseEventKind::Down(_)) {
                 self.help = false;
             }
             return Vec::new();
         }
-        if let Some(Modal::Request { scroll, .. }) = &mut self.modal {
-            // The wheel scrolls a request too long for the screen; the
-            // next frame keeps it to its last field.
-            match event.kind {
-                MouseEventKind::ScrollDown => *scroll = scroll.saturating_add(3),
-                MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(3),
-                _ => {}
+        if let Some(modal) = &mut self.modal {
+            let at = Position::new(event.column, event.row);
+            if event.kind == MouseEventKind::Down(MouseButton::Left)
+                && let Some(areas) = self.dialog_areas
+                && (areas.dismiss.contains(at) || !areas.outer.contains(at))
+            {
+                // Consume the press here, even when a link is under the pointer.
+                return self.modal_key(KeyEvent::from(KeyCode::Esc));
             }
-            return Vec::new();
-        }
-        if self.modal.is_some() {
+            if let Modal::Request { scroll, .. } = modal {
+                match event.kind {
+                    MouseEventKind::ScrollDown => *scroll = scroll.saturating_add(3),
+                    MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(3),
+                    _ => {}
+                }
+            }
             return Vec::new();
         }
         match event.kind {
             MouseEventKind::ScrollDown => self.scroll_by(3),
             MouseEventKind::ScrollUp => self.scroll_by(-3),
+            MouseEventKind::Drag(MouseButton::Left) if self.scroll_grab.is_some() => {
+                self.seek_scrollbar(event.row);
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let at = Position::new(event.column, event.row);
                 let hit = self
@@ -1275,24 +1463,52 @@ impl App {
                     .find(|(rect, _)| rect.contains(at))
                     .map(|(_, hit)| *hit);
                 match hit {
+                    Some(Hit::Scroll(_)) => self.seek_scrollbar(event.row),
+                    Some(Hit::Latest(i)) => {
+                        if let Some(row) =
+                            self.data.latest.value.as_ref().and_then(|p| p.rows.get(i))
+                        {
+                            self.modal = Some(Modal::Request {
+                                row: Box::new(row.clone()),
+                                scroll: 0,
+                            });
+                        }
+                    }
+                    Some(Hit::Key(code)) => return self.key(KeyEvent::from(code)),
                     Some(Hit::Page(i)) => {
                         if let Some(page) = self.pages().get(i) {
                             return self.go(*page);
                         }
                     }
+                    Some(Hit::AccountHeader { provider, .. }) => {
+                        return self.go(Page::Provider(provider));
+                    }
+                    Some(Hit::CreditAccount(index)) => {
+                        self.cursor = index;
+                        if self.page == Page::Overview {
+                            return self.open_roster_row();
+                        }
+                        self.follow = true;
+                    }
                     Some(Hit::Row(i)) => {
-                        if self.cursor == i && matches!(self.page, Page::Overview | Page::Requests)
+                        if self.cursor == i
+                            && (matches!(self.page, Page::Overview | Page::Requests)
+                                || (self.page == Page::Connections && i < self.first_agent()))
                         {
-                            return self.page_key(KeyEvent::from(KeyCode::Enter));
+                            return self.page_key(KeyCode::Enter);
                         }
                         self.cursor = i.min(self.rows().saturating_sub(1));
                         self.follow = true;
                     }
+                    Some(Hit::Metric(metric)) => self.usage_metric = metric,
+                    Some(Hit::Bucket(index)) => self.usage_bucket = Some(index),
                     Some(Hit::Range(range)) => {
                         if self.page == Page::Requests {
                             return self.ask(|q| q.range = range);
                         }
                         self.range = range;
+                        self.usage_bucket = None;
+                        self.scroll = 0;
                         return self.load();
                     }
                     Some(Hit::Outcome(outcome)) => return self.ask(|q| q.outcome = outcome),
@@ -1303,16 +1519,45 @@ impl App {
         }
         Vec::new()
     }
+
+    /// A click beside the thumb jumps there. Grabbing the thumb itself
+    /// keeps its position under the pointer without changing selection.
+    fn seek_scrollbar(&mut self, row: u16) {
+        let Some((track, max)) = self.hits.iter().find_map(|(rect, hit)| match hit {
+            Hit::Scroll(max) => Some((*rect, *max)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let h = f64::from(track.height);
+        let total = f64::from(max) + h;
+        let thumb = ((h * h / total).round() as u16).max(1);
+        let travel = track.height.saturating_sub(thumb);
+        if travel == 0 {
+            return;
+        }
+        let at = row.saturating_sub(track.y);
+        let top = ((f64::from(self.scroll) * h / total).round() as u16).min(travel);
+        if self.scroll_grab.is_none() && (top..top + thumb).contains(&at) {
+            self.scroll_grab = Some(at - top);
+            return;
+        }
+        let offset = *self.scroll_grab.get_or_insert(thumb / 2);
+        let next = at.saturating_sub(offset).min(travel);
+        self.scroll = (f64::from(next) * f64::from(max) / f64::from(travel)).round() as u16;
+        self.follow = false;
+    }
 }
 
 /// What a selection is on, so it can be found again: an item of what
-/// wants a look (its account, and what can be done about it), a pool, or
+/// wants a look (its account, and what can be done about it), or
 /// an account.
 #[derive(Debug, Clone, PartialEq)]
 enum Picked {
     Item(String, Remedy),
-    Pool(Provider),
     Account(String),
+    /// Offset within the agents and keys when the accounts above change.
+    Connection(usize),
 }
 
 /// Whether two records are of the same request: the ledger keeps no id, so
@@ -1360,8 +1605,8 @@ pub fn setting_title(name: &str) -> &'static str {
         "strategy" => "Strategy",
         "sessionAffinity" => "Session affinity",
         "sessionMinutes" => "Session memory",
-        "redeemExpiring" => "When one would expire unused",
-        "redeemWhenExhausted" => "When every account is spent",
+        "redeemExpiring" => "Redeem before expiry",
+        "redeemWhenExhausted" => "Redeem when all limited",
         "warmWindows" => "Warm ChatGPT windows",
         "paidOverflow" => "Paid overflow",
         "pollMinutes" => "Usage polls",

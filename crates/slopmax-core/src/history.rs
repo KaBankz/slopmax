@@ -60,14 +60,16 @@ pub struct History {
     pub providers: Vec<ProviderId>,
     /// The answers' totals, failures counted apart.
     pub total: Totals,
+    pub token_costs: slopmax_api::ledger::TokenCosts,
+    pub plans: Vec<slopmax_api::ledger::PlanUsage>,
     /// Answers that came from another account after the first could not
     /// give one: the requests failover saved.
     pub rescued: u64,
     /// Failures that reached no account, because every one was limited or
     /// out of rotation; the rest count against the account they reached.
     pub unplaced: u64,
-    /// What answers from API keys were billed, in dollars: real spending,
-    /// unlike the rest of `total.cost`, which subscriptions cover.
+    /// API-key traffic at configured rates. The request ledger has no
+    /// invoices or charge amounts for subscription overages.
     pub billed: f64,
     /// Subscription quota the range's resets threw away, and what it cost.
     pub left: crate::waste::Left,
@@ -118,6 +120,8 @@ pub struct Bucket {
     pub label: String,
     /// Tokens answered by each of `History::providers`, in that order.
     pub tokens: Vec<u64>,
+    pub costs: Vec<f64>,
+    pub unpriced: u64,
     pub requests: u64,
     pub failed: u64,
     /// Answers that needed another account.
@@ -188,17 +192,22 @@ pub fn load(
 }
 
 /// What usage is valued at: API prices per model, and plans' fees.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Prices<'a> {
     pub models: &'a BTreeMap<String, Custom>,
     pub plans: &'a BTreeMap<String, f64>,
+    pub accounts: &'a [std::sync::Arc<crate::account::Account>],
 }
 
 impl<'a> Prices<'a> {
-    pub fn of(config: &'a crate::config::Config) -> Self {
+    pub fn of(
+        config: &'a crate::config::Config,
+        accounts: &'a [std::sync::Arc<crate::account::Account>],
+    ) -> Self {
         Self {
             models: &config.prices,
             plans: &config.plan_prices,
+            accounts,
         }
     }
 }
@@ -265,6 +274,7 @@ mod tests {
         let prices = Prices {
             models,
             plans: &plans,
+            accounts: &[],
         };
         index::Index::of(entries).history(range, now, &prices, names)
     }
@@ -396,6 +406,58 @@ mod tests {
     }
 
     #[test]
+    fn monthly_comparison_matches_ids_and_counts_idle_plans_and_custom_prices() {
+        use crate::account::Account;
+        use std::sync::Arc;
+        let now = Timestamp::now();
+        let account = |id: &str, provider: ProviderId, plan: &str| {
+            let mut a = Account::new(provider, Default::default());
+            a.id = id.to_string();
+            a.label = Some("Same label".into());
+            a.plan = Some(plan.into());
+            Arc::new(a)
+        };
+        let accounts = [
+            account("claude-1", ProviderId::Claude, "pro"),
+            account("idle", ProviderId::Claude, "unknown"),
+            account("key", ProviderId::Anthropic, "pro"),
+        ];
+        let model = "claude-opus-5-5";
+        let mut index = index::Index::of(&[
+            entry(now, ProviderId::Claude, model, 1_000_000),
+            Entry {
+                account: "removed".into(),
+                ..entry(now, ProviderId::Claude, model, 50_000)
+            },
+            Entry {
+                account: "key".into(),
+                ..entry(now, ProviderId::Anthropic, model, 5_000)
+            },
+            entry(now, ProviderId::Claude, "missing-price", 100),
+        ]);
+        let prices = Prices {
+            accounts: &accounts,
+            plans: &BTreeMap::from([("claude/pro".into(), 17.)]),
+            models: &BTreeMap::new(),
+        };
+        let names = HashMap::new();
+        assert!(
+            index
+                .history(Range::Week, now, &prices, &names)
+                .plans
+                .is_empty()
+        );
+        let h = index.history(Range::Month, now, &prices, &names);
+        assert_eq!(h.plans.len(), 2);
+        assert_eq!(h.plans[0].monthly_fee, Some(17.));
+        assert_eq!(h.plans[0].totals.input, 1_000_100);
+        assert_eq!(h.plans[0].totals.unpriced, 1);
+        assert_eq!(h.plans[1].monthly_fee, None);
+        assert_eq!(h.plans[1].totals.requests, 0);
+        assert_eq!(h.buckets.last().unwrap().unpriced, 1);
+    }
+
+    #[test]
     fn long_prompts_cost_each_request_at_its_own_prices() {
         let now = Timestamp::now();
         let since = summary::since("today", now).unwrap();
@@ -425,6 +487,18 @@ mod tests {
         let long = 20_000. * 0.50 + 120_000. * 0.05 + 10_000. * 0.625 + 10. * 2.50;
         let gpt = 50_000. * 4. + 250_000. * 0.40 + 10. * 15.;
         let expected = (shorts + long + gpt) / 1e6;
+        let prices = history.token_costs;
+        assert!((prices.input - 222_000. / 1e6).abs() < 1e-12);
+        assert!((prices.cache_write - 6_250. / 1e6).abs() < 1e-12);
+        assert!((prices.cache_read - 106_000. / 1e6).abs() < 1e-12);
+        assert!(
+            (prices.input + prices.output + prices.cache_write + prices.cache_read - expected)
+                .abs()
+                < 1e-12
+        );
+        let costs = &history.buckets.last().unwrap().costs;
+        assert!((costs[0] - (shorts + long) / 1e6).abs() < 1e-12);
+        assert!((costs[1] - gpt / 1e6).abs() < 1e-12);
         assert!(
             (history.total.cost - expected).abs() < 1e-12,
             "{}",

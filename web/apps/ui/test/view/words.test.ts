@@ -28,8 +28,6 @@ import {
   updated,
   failureText,
   importText,
-  poolBarTip,
-  segmentsShown,
 } from "../../src/view/words.ts"
 import { emptyReport } from "../support/fixtures.ts"
 
@@ -154,13 +152,7 @@ describe("settings words", () => {
   })
 })
 
-describe("the pool's bar and failures", () => {
-  test("past a dozen accounts the pool's bar reads as one, and says so", () => {
-    expect(poolBarTip(3, true)).toBe("One segment per account, as wide as its plan's share of the pool")
-    expect(poolBarTip(segmentsShown + 19, true)).toBe("Quota remaining across 31 accounts, weighted by plan")
-    expect(poolBarTip(segmentsShown + 1, false)).toBe("Quota remaining across 13 accounts")
-  })
-
+describe("failures", () => {
   test("a failure reads as its own words, without a field's path or a schema's", () => {
     const refused = Schema.decodeUnknownExit(
       Schema.Struct({

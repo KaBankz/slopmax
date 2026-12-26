@@ -57,16 +57,25 @@ fn apply(credits: &mut UsageCredits, body: &Value) {
         return;
     };
     credits.balance = Some(minor / scale);
-    credits.granted = granted(body, currency, minor).map(|total| total / scale);
+    let grants = grants(body, currency, minor);
+    credits.granted = grants.as_ref().map(|g| g.total / scale);
+    credits.non_promo_used = grants.and_then(|g| g.non_promo_used).map(|v| v / scale);
     credits.available &= minor > 0.0;
+}
+
+struct Grants {
+    total: f64,
+    non_promo_used: Option<f64>,
 }
 
 /// Sum only the grants that back the current balance. A missing or
 /// incomplete breakdown cannot tell us the original amount. Claude can
 /// round each line down by one minor unit compared with the aggregate.
-fn granted(body: &Value, currency: &str, balance: f64) -> Option<f64> {
+fn grants(body: &Value, currency: &str, balance: f64) -> Option<Grants> {
     let mut granted = 0.0;
     let mut remaining = 0.0;
+    let mut promo = 0.0;
+    let mut promo_used = 0.0;
     let mut count = 0;
     for key in ["tranches", "promo_tranches"] {
         if body[key].is_null() {
@@ -83,14 +92,35 @@ fn granted(body: &Value, currency: &str, balance: f64) -> Option<f64> {
             }
             granted += amount;
             remaining += left;
+            if key == "promo_tranches" {
+                promo += amount;
+                promo_used += amount - left;
+            }
             count += 1;
         }
     }
-    (granted.is_finite()
-        && granted > 0.0
-        && granted >= balance
-        && (remaining - balance).abs() <= f64::from(count))
-    .then_some(granted)
+    if !granted.is_finite()
+        || granted <= 0.0
+        || !(0.0..=granted).contains(&balance)
+        || (remaining - balance).abs() > f64::from(count)
+    {
+        return None;
+    }
+    // With a single funding source the aggregate is more precise. With
+    // both, a rounding difference cannot be assigned to either source.
+    let non_promo_used = if promo == 0.0 {
+        Some(granted - balance)
+    } else if promo == granted {
+        Some(0.0)
+    } else if remaining == balance {
+        Some(granted - balance - promo_used)
+    } else {
+        None
+    };
+    Some(Grants {
+        total: granted,
+        non_promo_used,
+    })
 }
 
 #[cfg(test)]
@@ -121,12 +151,32 @@ mod tests {
         });
         apply(&mut credit, &body);
         assert_eq!((credit.granted, credit.balance), (Some(100.0), Some(94.56)));
+        assert_eq!(credit.non_promo_used, None);
         assert_eq!((credit.used, credit.limit), (Some(1.0), Some(500.0)));
         assert!(credit.available);
+        // 5.45 in non-promotional credits and 2.00 in promotions.
+        body["balance"]["credits"]["amount_minor"] = json!(9255);
+        body["promo_tranches"][0]["remaining_amount_minor_units"] = json!(800);
+        apply(&mut credit, &body);
+        assert_eq!(credit.non_promo_used, Some(5.45));
         // A partial breakdown can still give the balance but no total.
         body["promo_tranches"] = json!([]);
         apply(&mut credit, &body);
-        assert_eq!((credit.granted, credit.balance), (None, Some(94.56)));
+        assert_eq!((credit.granted, credit.balance), (None, Some(92.55)));
+        assert_eq!(credit.non_promo_used, None);
+    }
+
+    #[test]
+    fn promotional_credits_do_not_count_as_paid_use() {
+        let mut c = usd();
+        apply(
+            &mut c,
+            &json!({"currency":"USD", "amount":650, "tranches":[], "promo_tranches":[
+               {"currency":"USD","granted_amount_minor_units":1000,"remaining_amount_minor_units":650}
+            ]}),
+        );
+        assert_eq!(c.non_promo_used, Some(0.));
+        assert_eq!(c.balance, Some(6.50));
     }
 
     #[test]

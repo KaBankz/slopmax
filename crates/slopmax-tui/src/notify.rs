@@ -135,7 +135,7 @@ impl Notifier {
     /// new or changed, and a clear for each it holds no longer. Nothing
     /// when that is what it holds already. `&[]` clears them all, as on
     /// quitting, since a terminal keeps an `error` past the program.
-    pub fn status(&mut self, records: &[Record]) -> Option<String> {
+    pub fn status(&mut self, records: &[Record], confirming: bool) -> Option<String> {
         if !self.status {
             return None;
         }
@@ -143,8 +143,18 @@ impl Notifier {
         // A record that ended as `done` stays ended while reports still
         // call for just what it was; a report that calls for anything else
         // there is told.
-        let wanted: BTreeMap<String, String> =
+        let mut wanted: BTreeMap<String, String> =
             records.iter().map(|r| (r.id(), r.sequence())).collect();
+        // A pending confirmation is private. Keep account names, key names
+        // and commands inside the pane. Returning to it clears the badge.
+        if confirming && self.focused == Some(false) {
+            let id = "slopmax/confirm";
+            let title = crate::terminal::base64(b"Confirmation needed");
+            let sequence = format!(
+                "\x1b]7501;state=blocked:kind=permission:id={id}:app=slopmax:title={title}\x1b\\"
+            );
+            wanted.insert(id.into(), sequence);
+        }
         self.done
             .retain(|id, ended| wanted.get(id).is_some_and(|now| now == ended));
         let wanted: BTreeMap<String, String> = wanted
@@ -496,6 +506,27 @@ mod tests {
     }
 
     #[test]
+    fn rex_marks_an_unattended_confirmation_once_and_clears_on_return() {
+        let mut rex = notifier(&[("TERM_PROGRAM", "rex")]);
+        rex.focus(true);
+        assert!(rex.status(&[], true).is_none());
+        rex.focus(false);
+        assert!(
+            rex.status(&[], true)
+                .unwrap()
+                .contains("state=blocked:kind=permission:id=slopmax/confirm")
+        );
+        assert!(rex.status(&[], true).is_none());
+        assert!(rex.farewell().contains("state=clear:id=slopmax/confirm"));
+        rex.focus(true);
+        assert!(
+            rex.status(&[], true)
+                .unwrap()
+                .contains("state=clear:id=slopmax/confirm")
+        );
+    }
+
+    #[test]
     fn rex_holds_status_records_and_is_told_only_what_changed() {
         let mut rex = notifier(&[("TERM_PROGRAM", "rex")]);
         assert_eq!(rex.protocol, Protocol::Osc777);
@@ -505,20 +536,20 @@ mod tests {
             state: status::State::Error,
             msg: "x".into(),
         };
-        let first = rex.status(std::slice::from_ref(&limited)).unwrap();
+        let first = rex.status(std::slice::from_ref(&limited), false).unwrap();
         assert_eq!(first, limited.sequence());
         // The same again says nothing.
-        assert_eq!(rex.status(std::slice::from_ref(&limited)), None);
+        assert_eq!(rex.status(std::slice::from_ref(&limited), false), None);
         // Gone: cleared.
         assert_eq!(
-            rex.status(&[]).unwrap(),
+            rex.status(&[], false).unwrap(),
             "\x1b]7501;state=clear:id=slopmax/claude\x1b\\"
         );
-        assert_eq!(rex.status(&[]), None);
+        assert_eq!(rex.status(&[], false), None);
         // Elsewhere, or with notifications off, there are none.
         assert!(!notifier(&[("TERM_PROGRAM", "ghostty")]).takes_status());
         let mut off = notifier(&[("TERM_PROGRAM", "rex"), (VARIABLE, "off")]);
-        assert_eq!(off.status(std::slice::from_ref(&limited)), None);
+        assert_eq!(off.status(std::slice::from_ref(&limited), false), None);
     }
 
     #[test]
@@ -624,7 +655,7 @@ mod tests {
         use slopmax_client::api::Provider;
         let mut rex = notifier(&[("TERM_PROGRAM", "rex")]);
         let claude = limited(Provider::Claude);
-        rex.status(std::slice::from_ref(&claude)).unwrap();
+        rex.status(std::slice::from_ref(&claude), false).unwrap();
         let back = Notification {
             kind: NoticeKind::Recovered,
             provider: Some(Provider::Claude),
@@ -635,13 +666,13 @@ mod tests {
         assert!(sent.starts_with("\x1b]7501;state=done:id=slopmax/claude:app=slopmax:"));
         // The report from before the notice still calls for the record:
         // it isn't sent again over the `done`.
-        assert_eq!(rex.status(std::slice::from_ref(&claude)), None);
+        assert_eq!(rex.status(std::slice::from_ref(&claude), false), None);
         // Gone from the report: nothing to clear, the `done` stays.
-        assert_eq!(rex.status(&[]), None);
+        assert_eq!(rex.status(&[], false), None);
         assert_eq!(rex.farewell(), "");
         // Limited again later: a new record.
         assert_eq!(
-            rex.status(std::slice::from_ref(&claude)).unwrap(),
+            rex.status(std::slice::from_ref(&claude), false).unwrap(),
             claude.sequence()
         );
         // An account still to sign in, which the ended record outranked,
@@ -653,24 +684,24 @@ mod tests {
             msg: "sign in".into(),
         };
         assert_eq!(
-            rex.status(std::slice::from_ref(&sign_in)).unwrap(),
+            rex.status(std::slice::from_ref(&sign_in), false).unwrap(),
             sign_in.sequence()
         );
         // The limit ran out before the notice came, and an account to sign
         // in is held there already: the notice leaves it be.
-        let held = rex.status(std::slice::from_ref(&sign_in));
+        let held = rex.status(std::slice::from_ref(&sign_in), false);
         assert_eq!(held, None);
-        rex.status(&[]).unwrap();
-        rex.status(std::slice::from_ref(&claude)).unwrap();
-        rex.status(std::slice::from_ref(&sign_in)).unwrap();
+        rex.status(&[], false).unwrap();
+        rex.status(std::slice::from_ref(&claude), false).unwrap();
+        rex.status(std::slice::from_ref(&sign_in), false).unwrap();
         assert!(!rex.sequence(&back).unwrap().contains("7501"));
-        assert_eq!(rex.status(std::slice::from_ref(&sign_in)), None);
-        rex.status(std::slice::from_ref(&claude)).unwrap();
+        assert_eq!(rex.status(std::slice::from_ref(&sign_in), false), None);
+        rex.status(std::slice::from_ref(&claude), false).unwrap();
         // While the terminal has focus, the toast says it and the record
         // is just cleared.
         rex.focus(true);
         assert_eq!(rex.sequence(&back), None);
-        assert!(rex.status(&[]).unwrap().contains("state=clear"));
+        assert!(rex.status(&[], false).unwrap().contains("state=clear"));
     }
 
     #[test]
@@ -679,7 +710,7 @@ mod tests {
         let mut rex = notifier(&[("TERM_PROGRAM", "rex"), ("TMUX", "/t,1,0")]);
         assert_eq!(rex.farewell(), "");
         let codex = limited(Provider::Codex);
-        rex.status(std::slice::from_ref(&codex)).unwrap();
+        rex.status(std::slice::from_ref(&codex), false).unwrap();
         assert_eq!(
             rex.farewell(),
             "\x1bPtmux;\x1b\x1b]7501;state=clear:id=slopmax/codex\x1b\x1b\\\x1b\\"
@@ -687,6 +718,6 @@ mod tests {
         // After a suspend, which gave everything back, the next status
         // tells it all again, as the shell's prompt dropped `blocked`.
         rex.forget();
-        assert!(rex.status(std::slice::from_ref(&codex)).is_some());
+        assert!(rex.status(std::slice::from_ref(&codex), false).is_some());
     }
 }

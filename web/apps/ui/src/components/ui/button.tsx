@@ -15,7 +15,7 @@ const buttonVariants = cva(
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         section:
-          "justify-start rounded-none text-muted-foreground hover:text-foreground aria-[current]:border-b-foreground aria-[current]:font-semibold aria-[current]:text-foreground",
+          "justify-start rounded-none text-muted-foreground hover:text-foreground aria-[current]:border-b-2 aria-[current]:border-b-primary aria-[current]:font-semibold aria-[current]:text-primary",
         jump: "text-primary underline-offset-4 underline sm:no-underline sm:hover:underline aria-[current]:font-semibold",
         disclosure:
           "w-full justify-between rounded-none border-0 bg-card text-left whitespace-normal hover:bg-muted/50 focus-visible:ring-inset",

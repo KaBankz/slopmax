@@ -212,7 +212,9 @@ async fn event_loop(
         // in the title and progress indicator; a limit that has run out
         // ends it without a new report.
         let records = status::records(app.data.report.as_ref(), &Now::local());
-        let mut out = notifier.status(&records).unwrap_or_default();
+        let mut out = notifier
+            .status(&records, matches!(app.modal, Some(Modal::Confirm { .. })))
+            .unwrap_or_default();
         out.push_str(
             &chrome
                 .update(&records, app.hub.as_deref())

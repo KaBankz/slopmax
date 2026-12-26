@@ -2,7 +2,7 @@
 # A throwaway slopmax for working on the dashboard: the
 # bench rig's mock provider and proxy, four fake accounts with varied usage
 # (one limited), and every config directory an agent could touch (Claude
-# Code's, Codex's) pointed into the demo, and the login service turned off,
+# Code's, Codex's, Grok's) pointed into the demo, and the login service turned off,
 # so nothing reaches a real account, a real setting, or launchd/systemd.
 #
 #   scripts/demo.sh            # prints what to export, runs until Ctrl-C
@@ -27,7 +27,13 @@ trap 'exit 130' INT TERM
 cargo build --quiet --locked --manifest-path "$root/Cargo.toml" -p slopmax --example bench
 bench=$root/target/debug/examples/bench
 
-mkdir -p "$demo"/home "$demo"/claude "$demo"/codex "$demo"/config
+# The proxy inspects agent configs itself, before a client ever connects.
+mkdir -p "$demo"/{home,user,claude,codex,grok,config}
+run_bench() {
+  HOME="$demo/user" XDG_CONFIG_HOME="$demo/config" SLOPMAX_NO_SERVICE=1 \
+    CLAUDE_CONFIG_DIR="$demo/claude" CODEX_HOME="$demo/codex" GROK_HOME="$demo/grok" \
+    exec "$bench" "$@"
+}
 cat >"$demo"/home/config.toml <<EOF
 api_key = "bench"
 listen = "$listen"
@@ -46,10 +52,10 @@ for addr in "$upstream" "$listen"; do
   fi
 done
 
-"$bench" upstream "$upstream" 2>/dev/null &
+run_bench upstream "$upstream" 2>/dev/null &
 pids+=($!)
 # A first run creates the accounts; then their saved state gets usage.
-"$bench" proxy "$listen" "http://$upstream" "$demo"/home 2>/dev/null &
+run_bench proxy "$listen" "http://$upstream" "$demo"/home 2>/dev/null &
 first=$!
 up
 kill "$first"
@@ -58,7 +64,7 @@ python3 - "$demo"/home <<'EOF'
 import json, os, sys, time
 
 home = sys.argv[1]
-ids = sorted(f[:-5] for f in os.listdir(f"{home}/accounts") if f.endswith(".json"))
+ids = sorted(f[:-5] for f in os.listdir(f"{home}/accounts") if f.endswith(".toml"))
 now = time.time()
 at = lambda secs: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + secs))
 
@@ -98,13 +104,14 @@ for provider, shapes in looks.items():
         if provider == "codex":
             entry["limits"]["reset_credits"] = 2
         state["accounts"][account] = entry
-with open(f"{home}/state.json", "w") as f:
-    json.dump(state, f, indent=2)
-
 # Four weeks of windows that reset, with how much of each was used: what
 # was left on the table.
 # Each account's plan, as the bench rig gave it.
-plan_of = {i: json.load(open(f"{home}/accounts/{i}.json")).get("plan") for i in ids}
+plan_of = {}
+for i in ids:
+    with open(f"{home}/accounts/{i}.toml") as account:
+        plan_of[i] = next((json.loads(line.split("=", 1)[1]) for line in account
+                           if line.startswith("plan = ")), None)
 weekly = {"claude": [[62, 88, 100, 45], [97, 100, 93, 100]],
           "codex": [[100, 100, 96, 100], [38, 55, 71, 40]]}
 with open(f"{home}/windows.jsonl", "w") as f:
@@ -193,6 +200,9 @@ for account, entry in state["accounts"].items():
                       "output_tokens": sum(e["output"] for e in mine),
                       "cache_read_tokens": sum(e.get("cache_read", 0) for e in mine),
                       "cache_write_tokens": sum(e.get("cache_write", 0) for e in mine)}
+# The proxy migrates a JSON seed on startup if no TOML state exists.
+if os.path.exists(f"{home}/state.toml"):
+    os.remove(f"{home}/state.toml")
 with open(f"{home}/state.json", "w") as f:
     json.dump(state, f, indent=2)
 os.makedirs(f"{home}/usage", exist_ok=True)
@@ -201,7 +211,7 @@ for month, entries in ledger.items():
         for _, entry in sorted(entries, key=lambda e: e[0]):
             f.write(json.dumps(entry) + "\n")
 EOF
-"$bench" proxy "$listen" "http://$upstream" "$demo"/home 2>"$demo"/proxy.log &
+run_bench proxy "$listen" "http://$upstream" "$demo"/home 2>"$demo"/proxy.log &
 pids+=($!)
 up
 
@@ -209,7 +219,7 @@ cat <<EOF
 The demo proxy runs on $listen with four fake accounts. In another shell:
 
   export SLOPMAX_HOME=$demo/home SLOPMAX_LISTEN=$listen
-  export CLAUDE_CONFIG_DIR=$demo/claude CODEX_HOME=$demo/codex XDG_CONFIG_HOME=$demo/config
+  export CLAUDE_CONFIG_DIR=$demo/claude CODEX_HOME=$demo/codex GROK_HOME=$demo/grok XDG_CONFIG_HOME=$demo/config
   export SLOPMAX_NO_SERVICE=1
 
 Then run the CLI, or open the dashboard:

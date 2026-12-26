@@ -1,18 +1,18 @@
 ---
 source: crates/slopmax-tui/src/ui/tests.rs
-expression: "render(&mut app, 80, 24)"
+expression: screen
 ---
-"  ◆ 8/12 Requests  3 requests                                           ● 09:30 "
-" ────────────────────────────────────────────────────────────────────────────── "
-"                                                                                "
-"   Today · 7 days · 30 days            All · Answered · Failed · Rescued        "
+"  4  Requests  3 requests                                          ● live 09:30 "
+"  ───────────────────────────────────────────────────────────────────────────   "
+"   Today   7 days   30 days                 All   Answered   Failed   Rescued   "
 "                                           3 requests · 152.2k tokens · $0.12   "
 "                                                                                "
-"   Time      Status Model            Account          Tokens    Value    Took   "
+"   Time      Status Model            Account          Tokens    Value   Total   "
 "  ▌12:00:00  ● 200  claude-opus-5-5  claude@exampl…    50.7k    $0.03    4.2s   "
 "   12:00:00  ● 200  gpt-6-sol        codex@example…    50.7k    $0.02    4.2s   "
 "                                                                                "
 "   The latest 2 of 3                                                            "
+"                                                                                "
 "                                                                                "
 "                                                                                "
 "                                                                                "

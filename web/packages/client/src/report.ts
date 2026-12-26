@@ -43,8 +43,12 @@ export class UsageCredits extends Schema.Class<UsageCredits>("UsageCredits")({
   enabled: Schema.optionalKey(Schema.Boolean),
   unlimited: Schema.Boolean,
   balance: Schema.optionalKey(Schema.Finite),
+  approxLocalMessages: Schema.optionalKey(Schema.Tuple([NonNegativeInt, NonNegativeInt])),
+  approxCloudMessages: Schema.optionalKey(Schema.Tuple([NonNegativeInt, NonNegativeInt])),
   /** Original total of the grants making up this balance. */
   granted: Schema.optionalKey(Schema.Finite),
+  /** Used from current prepaid grants, excluding promotions. May overlap monthly usage. */
+  nonPromoUsed: Schema.optionalKey(Schema.Finite),
   currency: Schema.optionalKey(Schema.String),
   used: Schema.optionalKey(Schema.Finite),
   limit: Schema.optionalKey(Schema.Finite),

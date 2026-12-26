@@ -18,6 +18,7 @@ import {
   groups,
   nextAccountBack,
   nextQuotaReset,
+  reportAt,
   slots,
   status,
   windowTitle,
@@ -32,6 +33,20 @@ const report = fixtureReport(now)
 const byProvider = (provider: string) => groups(report, now, zone).find((group) => group.provider === provider)
 
 describe("groups", () => {
+  test("a timed hold ends without changing the original report or inferring a new route", () => {
+    expect(reportAt(report, now)).toBe(report)
+    const after = reportAt(report, at(52))
+    expect(groups(after, at(52), zone)[0]?.ready).toBe(3)
+    expect(after.pools).toEqual(report.pools)
+    expect(report.accounts[2]?.condition._tag).toBe("Limited")
+  })
+
+  test("a first reset cannot restore the entire pool", () => {
+    const claude = groups(report, at(53), zone).find((g) => g.provider === "claude")
+    expect(claude?.overview.find((w) => w.slot.span === "5h")?.pending).toBe(true)
+    expect(claude?.overview.find((w) => w.slot.span === "7d")?.pending).toBe(false)
+  })
+
   test("the next quota reset skips past windows, unused quota and accounts out of service", () => {
     const candidates = new Report({
       ...report,
@@ -119,7 +134,7 @@ describe("groups", () => {
     expect(claude?.enabled).toBe(3)
     expect(claude?.ready).toBe(2)
     expect(claude?.overview.map((w) => [w.title, w.gauge.percent])).toEqual([
-      ["5-hour", "54%"],
+      ["5-hour session", "54%"],
       ["Weekly", "56%"],
       ["Weekly · Opus", "52%"],
     ])
@@ -141,17 +156,16 @@ describe("groups", () => {
     expect(slots(accounts).map(windowTitle)).toEqual(["5-hour", "Weekly", "Weekly · Opus"])
   })
 
-  test("size a weighted pool's segments by plan, and an unweighted one evenly", () => {
+  test("only label individual plan shares for a weighted pool", () => {
     const claude = byProvider("claude")
     expect(claude?.weighted).toBe(true)
-    expect(claude?.overview[0]?.shares.map((share) => share.weight)).toEqual([0.66, 0.25, 0.09])
+    expect(claude?.rows.map((row) => row.planShare)).toEqual([0.66, 0.25, 0.09])
     const codex = byProvider("codex")
     expect(codex?.weighted).toBe(false)
-    expect(codex?.overview[0]?.shares.map((share) => share.weight)).toEqual([1, 1])
-    // A signed-out account is out of service, so its segment reads as idle.
-    expect(codex?.overview[0]?.shares.map((share) => share.idle)).toEqual([false, true])
-    expect(across(claude ?? assert())).toBe("Across 3 accounts, weighted by plan")
-    expect(across(codex ?? assert())).toBe("Across 1 of 2 accounts, averaged; the rest are out of service")
+    expect(codex?.rows.map((row) => row.planShare)).toEqual([undefined, undefined])
+    expect(codex?.rows.map((row) => row.signedOut)).toEqual([false, true])
+    expect(across(claude ?? assert())).toBe("3 accounts · Larger plans count more")
+    expect(across(codex ?? assert())).toBe("1 of 2 accounts included")
   })
 
   test("mark a plan without the window as having no part in it, not as room", () => {
@@ -179,10 +193,12 @@ describe("groups", () => {
         }),
       ],
     })
-    const [hours, week] = groups(pooled, now, zone)[0]?.overview ?? []
+    const group = groups(pooled, now, zone)[0]
+    const [hours, week] = group?.overview ?? []
     expect(hours?.gauge.percent).toBe("62%")
-    expect(hours?.shares.map((share) => share.held)).toEqual([false, true])
-    expect(week?.shares.map((share) => share.held)).toEqual([true, true])
+    expect(week?.gauge.fraction).toBe(0.635)
+    expect(group?.rows.map((row) => row.gauges[0] !== undefined)).toEqual([false, true])
+    expect(group?.rows.map((row) => row.gauges[1] !== undefined)).toEqual([true, true])
   })
 
   test("read plans in title case, keys per token, and name the tool a followed login comes from", () => {
