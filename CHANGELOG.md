@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-26
+
 ### Added
 
 - Usage compares tokens and estimated API value by model, agent and account. Inspect an hour or day in the chart, see how much input came from cache, and compare 30 days of usage with each plan's monthly price.
@@ -897,7 +899,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.28.1...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/KaBankz/slopmax/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/KaBankz/slopmax/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/KaBankz/slopmax/compare/v0.27.16...v0.28.0
 [0.27.16]: https://github.com/KaBankz/slopmax/compare/v0.27.15...v0.27.16
