@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-12-27
+
 ### Fixed
 
 - On Linux, the proxy is no longer among the first processes killed when the machine runs out of memory. systemd starts a user's services with a handicap worth a fifth of the machine's memory, so the kernel could kill the proxy, a few megabytes, before the agent or build that used it all, cutting every agent's stream. The proxy now lowers its own priority for being killed as it starts, as far as the kernel allows without root. There is nothing to set up.
@@ -910,7 +912,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.2...HEAD
+[0.29.2]: https://github.com/KaBankz/slopmax/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/KaBankz/slopmax/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/KaBankz/slopmax/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/KaBankz/slopmax/compare/v0.28.0...v0.28.1
