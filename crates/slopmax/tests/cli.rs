@@ -1364,6 +1364,57 @@ fn notify_sends_a_test_event_through_the_command() {
     assert_eq!(std::fs::read_to_string(&sent).unwrap(), "test");
 }
 
+/// When memory runs out the kernel kills by score, and systemd starts a
+/// user's services with a high one: the proxy lowers its own, and gives
+/// the notify command it runs an ordinary one back.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_proxy_asks_to_be_spared_when_memory_runs_out_but_not_what_it_runs() {
+    let s = Sandbox::new("oom");
+    s.run(&["key", "list"]).ok();
+    let sent = s.root.join("score.txt");
+    let mut config = std::fs::read_to_string(s.config()).unwrap();
+    config.push_str(&format!(
+        "\n[notify]\ncommand = 'cat /proc/self/oom_score_adj > \"{}\"'\n",
+        sent.display()
+    ));
+    std::fs::write(s.config(), config).unwrap();
+
+    let template = s.command(&["proxy", "serve"]);
+    let mut command = Command::new("/bin/sh");
+    command.env_clear();
+    for (key, value) in template.get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    let mut proxy = command
+        .args([
+            "-c",
+            "echo 900 >/proc/self/oom_score_adj; exec \"$0\" proxy serve",
+            env!("CARGO_BIN_EXE_slopmax"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", s.port)).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never listened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let score = std::fs::read_to_string(format!("/proc/{}/oom_score_adj", proxy.id())).unwrap();
+    let told = s.run(&["notify", "test"]);
+    let _ = proxy.kill();
+    let _ = proxy.wait();
+
+    let score: i32 = score.trim().parse().unwrap();
+    assert!(score <= 100, "still at {score}");
+    told.ok();
+    assert_eq!(std::fs::read_to_string(&sent).unwrap().trim(), "200");
+}
+
 // The commands run in a POSIX shell.
 #[cfg(unix)]
 #[test]

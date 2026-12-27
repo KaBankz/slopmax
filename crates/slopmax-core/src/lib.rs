@@ -23,6 +23,7 @@ pub mod import;
 pub mod ledger;
 pub mod limits;
 pub mod notify;
+pub mod oom;
 pub mod paths;
 pub mod pool;
 pub mod pricing;

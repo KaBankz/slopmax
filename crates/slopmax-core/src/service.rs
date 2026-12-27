@@ -346,7 +346,10 @@ fn config_home(home: &Home) -> PathBuf {
 /// next process: through a crash, restarted within a second as often as it
 /// takes, or a restart, connections wait rather than being refused. Room
 /// for two, as systemd counts before it sees that a process offering the
-/// socket again offers the one it holds.
+/// socket again offers the one it holds. `OOMPolicy=continue`: the kernel
+/// killing a command the proxy started, for memory, doesn't stop the proxy
+/// too, as systemd otherwise would. The proxy lowers its own score
+/// ([`crate::oom`]), so that a handed-over one has it as well.
 fn systemd_unit(exe: &Path, log: &Path, home: Option<&Path>) -> String {
     let environment = home
         .map(|h| format!("Environment=\"SLOPMAX_HOME={}\"\n", h.display()))
@@ -362,6 +365,7 @@ fn systemd_unit(exe: &Path, log: &Path, home: Option<&Path>) -> String {
          Type=notify\n\
          NotifyAccess=all\n\
          FileDescriptorStoreMax=2\n\
+         OOMPolicy=continue\n\
          ExecStart=\"{exe}\" serve\n\
          {environment}\
          Restart=on-failure\n\
@@ -588,6 +592,7 @@ mod tests {
         );
         assert!(unit.contains("ExecStart=\"/opt/slopmax/bin/slopmax\" serve\n"));
         assert!(unit.contains("Restart=on-failure\n"));
+        assert!(unit.contains("OOMPolicy=continue\n"));
         assert!(unit.contains("StandardOutput=append:/home/u/.slopmax/slopmax.log\n"));
         assert!(unit.contains("WantedBy=default.target\n"));
         assert!(!unit.contains("Environment="));

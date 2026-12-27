@@ -7,7 +7,7 @@
 //! browser, then copy the address bar of the (failed) localhost page back.
 
 use std::net::SocketAddr;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -244,7 +244,7 @@ pub fn open_browser(url: &str) -> bool {
     } else {
         "xdg-open"
     };
-    Command::new(program)
+    crate::oom::unprotected(program)
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

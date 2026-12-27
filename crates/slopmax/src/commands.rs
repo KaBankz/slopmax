@@ -520,6 +520,7 @@ async fn run_setup(ctx: &Ctx, s: Setup) -> Result<()> {
 
 /// `slopmax proxy serve`: the proxy, in the foreground, until it stops.
 async fn serve(ctx: &Ctx) -> Result<i32> {
+    slopmax_core::oom::protect();
     let stopped = daemon::run(ctx.config.clone(), home().clone()).await?;
     Ok(stopped.finish().await)
 }

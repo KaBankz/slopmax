@@ -4,6 +4,11 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- On Linux, the proxy is no longer among the first processes killed when the machine runs out of memory. systemd starts a user's services with a handicap worth a fifth of the machine's memory, so the kernel could kill the proxy, a few megabytes, before the agent or build that used it all, cutting every agent's stream. The proxy now lowers its own priority for being killed as it starts, as far as the kernel allows without root. There is nothing to set up.
+- A notify command killed for using too much memory no longer restarts the proxy with it.
+
 ## [0.29.1] - 2026-12-27
 
 ### Fixed
