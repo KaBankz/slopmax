@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-27
+
 ### Fixed
 
 - When ChatGPT stops extending a sign-in's tokens, as it can about a month after you signed in, slopmax no longer refreshes the token on every request and every five minutes during its last four days. Each refresh returned the same expiry, so slopmax tried again straight away and could rotate the sign-in more than a thousand times before it ran out. It now waits halfway to the expiry between such refreshes.
@@ -903,7 +905,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.1...HEAD
+[0.29.1]: https://github.com/KaBankz/slopmax/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/KaBankz/slopmax/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/KaBankz/slopmax/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/KaBankz/slopmax/compare/v0.27.16...v0.28.0
