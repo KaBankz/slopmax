@@ -47,6 +47,29 @@ impl Tokens {
     pub fn is_expired(&self, now: Timestamp) -> bool {
         self.expires_within(SignedDuration::ZERO, now)
     }
+
+    /// True once the access token should be renewed: within `lead` of
+    /// expiring, unless the last refresh already left it that close. A
+    /// sign-in can end sooner than the lead (ChatGPT can stop extending
+    /// tokens a month after sign-in), and refreshing again at once would
+    /// only get the same expiry back, on every request. Such a token is
+    /// renewed halfway to its expiry from the last refresh instead, so it
+    /// lapses after a dozen refreshes rather than thousands.
+    pub fn renewal_due(&self, lead: SignedDuration, now: Timestamp) -> bool {
+        let Some(expires) = self.expires_at else {
+            return false;
+        };
+        let due = expires - lead;
+        let at = match self.refreshed_at {
+            Some(last) if lead.is_positive() && due <= last && last < expires => {
+                let left = expires.duration_since(last);
+                let half = SignedDuration::from_millis(left.as_millis() / 2);
+                last + half.max(lead.min(SignedDuration::from_mins(1))).min(left)
+            }
+            _ => due,
+        };
+        now >= at
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -785,5 +808,42 @@ mod tests {
             !Tokens::default().is_expired(now),
             "unknown expiry is not expired"
         );
+    }
+
+    /// A ChatGPT sign-in a month old gets the same expiry back from every
+    /// refresh in its last four days, all inside the 96-hour lead. Checked
+    /// every five minutes, as the daemon does, and on every request, it
+    /// was refreshed each time: over a thousand rotations before it lapsed.
+    #[test]
+    fn a_refresh_that_cannot_extend_the_token_is_not_repeated() {
+        let lead = SignedDuration::from_hours(96);
+        let expires = Timestamp::from_second(30 * 86_400).unwrap();
+        let mut tokens = Tokens {
+            expires_at: Some(expires),
+            refreshed_at: Some(expires - SignedDuration::from_hours(100)),
+            ..Tokens::default()
+        };
+        let mut now = expires - lead;
+        let mut refreshes = 0;
+        while now < expires {
+            if tokens.renewal_due(lead, now) {
+                refreshes += 1;
+                tokens.refreshed_at = Some(now);
+            }
+            now = now + SignedDuration::from_mins(5);
+        }
+        assert!((5..=15).contains(&refreshes), "{refreshes} refreshes");
+        assert!(tokens.renewal_due(lead, expires), "due once it lapses");
+
+        // A refresh that does extend it is followed by the usual wait.
+        tokens.expires_at = Some(expires + SignedDuration::from_hours(240));
+        tokens.refreshed_at = Some(expires);
+        assert!(!tokens.renewal_due(lead, expires + SignedDuration::from_hours(143)));
+        assert!(tokens.renewal_due(lead, expires + SignedDuration::from_hours(144)));
+        // So is a token last refreshed before it came within the lead.
+        tokens.refreshed_at = Some(expires - SignedDuration::from_hours(1));
+        assert!(tokens.renewal_due(lead, expires + SignedDuration::from_hours(144)));
+        // Keys and tokens of unknown expiry are never due.
+        assert!(!Tokens::default().renewal_due(lead, now));
     }
 }

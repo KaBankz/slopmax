@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- When ChatGPT stops extending a sign-in's tokens, as it can about a month after you signed in, slopmax no longer refreshes the token on every request and every five minutes during its last four days. Each refresh returned the same expiry, so slopmax tried again straight away and could rotate the sign-in more than a thousand times before it ran out. It now waits halfway to the expiry between such refreshes.
+
 ## [0.29.0] - 2026-12-26
 
 ### Added

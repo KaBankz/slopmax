@@ -370,7 +370,7 @@ pub async fn ensure_fresh(
 pub fn due(account: &Account, now: Timestamp) -> bool {
     account
         .tokens
-        .expires_within(account.provider.spec().refresh_lead, now)
+        .renewal_due(account.provider.spec().refresh_lead, now)
 }
 
 /// Refreshes in flight, which a stopping daemon waits for: one that sent a
@@ -714,6 +714,30 @@ mod tests {
             .unwrap();
         assert_eq!(got.tokens.access_token, "live");
         assert!(mock.seen().is_empty());
+    }
+
+    /// A sign-in whose session ends inside the refresh lead gets a token
+    /// that is still due back from its refresh. The next request uses it
+    /// rather than refreshing again.
+    #[tokio::test]
+    async fn a_refresh_that_cannot_extend_the_token_is_not_repeated_at_once() {
+        let mock = anthropic(
+            200,
+            json!({ "access_token": "new", "refresh_token": "rt2", "expires_in": 1800 }),
+        )
+        .await;
+        let http = mock.client(CLAUDE);
+        let store = store();
+        let account = claude_account("old", Some("rt1"), 1800);
+        store.save(&account).unwrap();
+
+        let got = ensure_fresh(&http, &store, &account, false).await.unwrap();
+        assert_eq!(got.tokens.access_token, "new");
+        let again = ensure_fresh(&http, &store, &got, false).await.unwrap();
+        assert_eq!(again.tokens.access_token, "new");
+        assert_eq!(mock.seen_at("/v1/oauth/token").len(), 1);
+        let later = Timestamp::now() + SignedDuration::from_mins(16);
+        assert!(due(&again, later), "due again halfway to its expiry");
     }
 
     #[tokio::test]
