@@ -101,6 +101,7 @@ slopmax-core/src/
                 browse.rs lists its requests one by one, filtered (`/requests`)
   notify.rs     webhook and command notifications from account changes
   report.rs     the status report; doctor.rs the setup checks; service.rs systemd and launchd
+  oom.rs        the proxy's place in the kernel's order when memory runs out (Linux)
   paths.rs      Home: a slopmax directory and its files (the proxy carries its own)
   fsx.rs        private files: atomic writes, locks, owner-only modes
 
@@ -275,6 +276,8 @@ The supervisor keeps seeing a running proxy. Under systemd the unit is `Type=not
 ### The socket the service manager keeps
 
 Between one process and the next, the service manager holds the listening socket, so connections wait in its queue rather than being refused (`supervisor.rs`). systemd keeps it in the unit's file-descriptor store: a daemon that listens sends it (`FDSTORE=1`, `FDNAME=listener`), and systemd passes it to each process it starts after that (`LISTEN_FDS`), through a crash or `systemctl restart`, until the service stops. The unit allows two descriptors, since systemd counts before it sees that a daemon offering the socket again offers the one it holds. A daemon given a socket for a listen address since changed takes it out of the store (`FDSTOREREMOVE=1`) and stores a fresh one. On start under systemd, a daemon also writes the unit anew when it predates this, and has systemd reload it.
+
+The service manager can't bring back a stream that was cut, so on Linux the proxy also asks not to be the one killed when memory runs out (`oom.rs`). It lowers its own `oom_score_adj` as it starts, rather than through the unit, so a proxy an update handed over to, or one started without the service, has it too. It asks for -900, and takes the lowest the kernel allows without root. The unit's `OOMPolicy=continue` keeps the proxy running when a command it started is killed, and what isn't the proxy, the notify command and the browser a sign-in opens, goes back to 200, so it isn't spared in the agents' place.
 
 launchd owns the socket outright: the plist names it (`Sockets`, `Listener`, on the listen address), launchd binds it when the agent loads, and each process it starts takes it with `launch_activate_socket`. When the process it started exits, launchd makes the socket blocking, and that flag belongs to the socket, so it holds for every process with a copy: a daemon serving launchd's socket that launchd did not start (told by `SLOPMAX_HANDOFF_LAUNCHD`) keeps making it non-blocking from a thread of its own, or its accept would wait for the next connection with its requests unanswered. Because launchd would also start the agent for a connection to that socket, `slopmax proxy stop` unloads the agent (`launchctl bootout`), and `slopmax proxy start` loads it again. Changing `listen` takes `slopmax proxy install`, which writes the plist anew.
 

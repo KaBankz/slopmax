@@ -261,7 +261,7 @@ async fn run(command: &str, event: &Event) -> Result<()> {
         c.arg("/C");
         c
     } else {
-        let mut c = tokio::process::Command::new("sh");
+        let mut c = tokio::process::Command::from(crate::oom::unprotected("sh"));
         c.arg("-c");
         c
     };
