@@ -8,7 +8,8 @@
 //! then on: the socket never closes, so agents never see the move.
 //!
 //! What supervises the proxy has to keep seeing it run. systemd is told
-//! the new process is the service's main one (`MAINPID=`). launchd can't
+//! the new process is the service's main one (`MAINPID=`), and has it as
+//! its own child, as it stops only those gracefully. launchd can't
 //! be told, but it keeps the socket ([`crate::supervisor`]): once drained,
 //! the process it started exits for it to start the service's binary
 //! again, and that one, taking launchd's socket, has the process the proxy
@@ -34,7 +35,8 @@ use crate::update::install::{self, FileId, Install};
 use crate::update::{self, Version};
 
 /// What a handing-off daemon sets for the new one:
-/// `<its pid>:<listener fd>:<lock fd>:<ready fd>`.
+/// `<parent pid>:<listener fd>:<lock fd>:<ready fd>`. The parent is the
+/// handing-off daemon, or systemd ([`systemd`]).
 #[cfg(unix)]
 const ENV: &str = "SLOPMAX_HANDOFF";
 /// Set for the new daemon when the socket handed over is launchd's.
@@ -43,6 +45,9 @@ const LAUNCHD_ENV: &str = "SLOPMAX_HANDOFF_LAUNCHD";
 /// How long the new binary has to start and say it is ready.
 #[cfg(unix)]
 const READY_WAIT: Duration = Duration::from_secs(30);
+/// How long the new process waits, in milliseconds, for systemd to adopt it.
+#[cfg(unix)]
+const ADOPTION_TRIES: u32 = 2000;
 /// How long the old daemon lets its requests run once the new one serves:
 /// long enough for any answer an agent waits for.
 pub const DRAIN: Duration = Duration::from_secs(30 * 60);
@@ -263,13 +268,76 @@ pub async fn make_way(app: &Arc<App>) -> Result<()> {
     Ok(())
 }
 
+/// The pid of the systemd that supervises this process: a user's manager
+/// says its own (`MANAGERPID`), the system's is 1.
+///
+/// systemd takes any process of the service as its main one, but remembers
+/// whether that was its own child when told of it. One that wasn't gets no
+/// time to stop: SIGKILL follows SIGTERM at once, which cuts the requests
+/// under way and loses a token being refreshed.
+#[cfg(unix)]
+fn systemd() -> Option<u32> {
+    if !cfg!(target_os = "linux") || std::env::var_os("NOTIFY_SOCKET").is_none() {
+        return None;
+    }
+    std::env::var("MANAGERPID").map_or(Some(1), |pid| pid.parse().ok())
+}
+
+/// The systemd that supervises this process, a proxy just handed over, if
+/// this isn't its child but still that of the process that handed over, as
+/// slopmax 0.29.2 and older start it. [`settle_under`] puts that right.
+#[cfg(unix)]
+pub fn unsettled() -> Option<u32> {
+    systemd().filter(|&manager| manager != std::os::unix::process::parent_id())
+}
+
+/// Moves the proxy once more, to a fresh process that is `manager`'s child
+/// from the start. Waits for the process that handed over to exit first:
+/// it drains only for as long as this one runs.
+#[cfg(unix)]
+pub async fn settle_under(manager: u32, app: Arc<App>) {
+    while std::os::unix::process::parent_id() != manager {
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+            () = app.stop.cancelled() => return,
+        }
+    }
+    if let Some(running) = &app.running {
+        log::info!("moving to a process of systemd's own, which it stops gracefully");
+        let _ = hand_off(&app, &running.path, false).await;
+    }
+}
+
 /// Starts `exe serve` with this daemon's socket and lock, and waits until
 /// it says it is ready. Its pid. `detach`: the socket is launchd's, so the
 /// new daemon runs in a session of its own, to outlive this process
-/// (launchd ends a job's process group with it), and is told so.
+/// (launchd ends a job's process group with it), and is told so. Under
+/// systemd the new daemon is systemd's child, or this one's if that fails.
+#[cfg(unix)]
+async fn start(exe: &Path, handles: Handles, detach: bool) -> Result<u32> {
+    if let Some(manager) = systemd() {
+        match spawn(exe, handles, detach, Some(manager)) {
+            Ok(started) => return started.wait_ready(exe).await,
+            Err(e) => log::warn!("starting the new proxy as systemd's: {e:#}"),
+        }
+    }
+    spawn(exe, handles, detach, None)?.wait_ready(exe).await
+}
+
+/// A new daemon that runs, but may not serve yet.
+#[cfg(unix)]
+struct Started {
+    pid: u32,
+    /// The process, when it is this one's child.
+    child: Option<std::process::Child>,
+    ready: std::fs::File,
+}
+
+/// Starts `exe serve`: as the child of `manager`, which adopts the orphans
+/// below it, else of this process.
 #[cfg(unix)]
 #[allow(unsafe_code)]
-async fn start(exe: &Path, handles: Handles, detach: bool) -> Result<u32> {
+fn spawn(exe: &Path, handles: Handles, detach: bool, manager: Option<u32>) -> Result<Started> {
     use std::io::Read;
     use std::os::fd::FromRawFd;
     use std::os::unix::process::CommandExt;
@@ -299,7 +367,7 @@ async fn start(exe: &Path, handles: Handles, detach: bool) -> Result<u32> {
             ENV,
             format!(
                 "{}:{}:{}:{}",
-                std::process::id(),
+                manager.unwrap_or_else(std::process::id),
                 handles.listener,
                 handles.lock,
                 write_fd
@@ -311,8 +379,8 @@ async fn start(exe: &Path, handles: Handles, detach: bool) -> Result<u32> {
         .env_remove("LISTEN_FDS")
         .env_remove("LISTEN_FDNAMES")
         .stdin(std::process::Stdio::null());
-    // SAFETY: the closure runs in the forked child before exec and only
-    // calls fcntl and setsid, which are async-signal-safe.
+    // SAFETY: the closure runs in the forked child before exec, where it is
+    // the only thread, and makes only plain system calls.
     unsafe {
         command.pre_exec(move || {
             if detach && libc::setsid() == -1 {
@@ -322,6 +390,28 @@ async fn start(exe: &Path, handles: Handles, detach: bool) -> Result<u32> {
                 if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
+            }
+            // Forks once more and lets the process between exit, which
+            // leaves this one an orphan for the manager to adopt.
+            if let Some(manager) = manager {
+                match libc::fork() {
+                    -1 => return Err(std::io::Error::last_os_error()),
+                    0 => {}
+                    _ => libc::_exit(0),
+                }
+                let mut tries = 0;
+                while libc::getppid() as u32 != manager {
+                    if tries == ADOPTION_TRIES {
+                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                    }
+                    tries += 1;
+                    libc::usleep(1000);
+                }
+            }
+            // The old daemon can't know the pid otherwise.
+            let pid = (libc::getpid() as u32).to_ne_bytes();
+            if libc::write(write_fd, pid.as_ptr().cast(), pid.len()) != pid.len() as isize {
+                return Err(std::io::Error::last_os_error());
             }
             Ok(())
         });
@@ -333,27 +423,70 @@ async fn start(exe: &Path, handles: Handles, detach: bool) -> Result<u32> {
         .spawn()
         .with_context(|| format!("starting {}", exe.display()))?;
     drop(writer);
-    let pid = child.id();
-    let said = tokio::task::spawn_blocking(move || {
-        let mut byte = [0u8; 1];
-        ready.read(&mut byte).map(|n| n == 1)
-    });
-    match tokio::time::timeout(READY_WAIT, said).await {
-        Ok(Ok(Ok(true))) => Ok(pid),
-        outcome => {
-            // It never took over: end it, which also ends the wait.
-            let _ = child.kill();
-            let _ = child.wait();
-            match outcome {
-                Err(_) => bail!(
-                    "{} did not say it was ready within {} s",
-                    exe.display(),
-                    READY_WAIT.as_secs()
-                ),
-                _ => bail!("{} stopped before it was ready", exe.display()),
+    if manager.is_some() {
+        // The process between, which has exited.
+        child.wait().context("starting the new proxy")?;
+    }
+    let mut pid = [0; 4];
+    ready
+        .read_exact(&mut pid)
+        .context("reading the new proxy's pid")?;
+    Ok(Started {
+        pid: u32::from_ne_bytes(pid),
+        child: manager.is_none().then_some(child),
+        ready,
+    })
+}
+
+#[cfg(unix)]
+impl Started {
+    /// Waits until the new daemon says it is ready, or ends it. Its pid.
+    async fn wait_ready(self, exe: &Path) -> Result<u32> {
+        use std::io::Read;
+        let Self {
+            pid,
+            child,
+            mut ready,
+        } = self;
+        let said = tokio::task::spawn_blocking(move || {
+            let mut byte = [0u8; 1];
+            ready.read(&mut byte).map(|n| n == 1)
+        });
+        let outcome = tokio::time::timeout(READY_WAIT, said).await;
+        if let Ok(Ok(Ok(true))) = outcome {
+            return Ok(pid);
+        }
+        // It never took over: end it, which also ends the wait.
+        signal_process(pid, libc::SIGKILL);
+        match child {
+            Some(mut child) => drop(child.wait()),
+            // systemd collects it.
+            None => {
+                for _ in 0..200 {
+                    if !signal_process(pid, 0) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
             }
         }
+        match outcome {
+            Err(_) => bail!(
+                "{} did not say it was ready within {} s",
+                exe.display(),
+                READY_WAIT.as_secs()
+            ),
+            _ => bail!("{} stopped before it was ready", exe.display()),
+        }
     }
+}
+
+/// Sends `pid` a signal, or with 0 none. Whether there was one to send to.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn signal_process(pid: u32, signal: libc::c_int) -> bool {
+    // SAFETY: kill(2) has no preconditions.
+    unsafe { libc::kill(pid as libc::pid_t, signal) == 0 }
 }
 
 #[cfg(not(unix))]
@@ -362,20 +495,21 @@ async fn start(_exe: &Path, _handles: Handles, _detach: bool) -> Result<u32> {
 }
 
 /// Waits for the process the proxy moved to, as the one its supervisor
-/// started, passing on the signals that stop it. Its exit code.
+/// started, passing on the signals that stop it. Its exit code, or 0 when
+/// it is systemd's child, whose code only systemd gets.
 #[cfg(unix)]
 #[allow(unsafe_code)]
 pub async fn wait_for(pid: u32) -> i32 {
     use tokio::signal::unix::{SignalKind, signal};
-    let pid = pid as libc::pid_t;
     let mut terminate = signal(SignalKind::terminate()).ok();
     let mut interrupt = signal(SignalKind::interrupt()).ok();
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     loop {
         let mut status = 0;
-        // SAFETY: waitpid with WNOHANG on this process's own child.
-        match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } {
+        // SAFETY: waitpid with WNOHANG fails for what is not a child.
+        match unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) } {
             0 => {}
+            -1 if signal_process(pid, 0) => {}
             -1 => return 0,
             _ if libc::WIFEXITED(status) => return libc::WEXITSTATUS(status),
             _ => return 128 + libc::WTERMSIG(status),
@@ -386,8 +520,7 @@ pub async fn wait_for(pid: u32) -> i32 {
             Some(()) = async { interrupt.as_mut()?.recv().await } => Some(libc::SIGINT),
         };
         if let Some(sig) = forward {
-            // SAFETY: kill(2) to this process's own child.
-            unsafe { libc::kill(pid, sig) };
+            signal_process(pid, sig);
         }
     }
 }

@@ -310,7 +310,14 @@ pub async fn serve_with(
     // Taking connections now: the daemon this one replaces stops, and a
     // service manager counts it started.
     if let Some(ready) = ready {
+        // Asked while the old one still runs: told, it may exit at once.
+        #[cfg(unix)]
+        let unsettled = handoff::unsettled();
         ready.tell();
+        #[cfg(unix)]
+        if let Some(manager) = unsettled {
+            app.spawn(handoff::settle_under(manager, app.clone()));
+        }
     }
     supervisor::notify("READY=1");
     if let Some(kept) = kept {
