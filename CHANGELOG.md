@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-12-28
+
 ### Fixed
 
 - On Linux, stopping or restarting the login service after an update lets requests under way finish, for up to ten seconds, as it did before the update. systemd killed a proxy that an update had started at once, which cut agents' streams and could lose a sign-in's new token. The same went for a reboot. (What the old proxy is still finishing from before an update ends at once, as before.) The first update to this version moves the proxy twice, the second time once the old one has finished its requests; nothing is refused or cut.
@@ -916,7 +918,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.2...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.3...HEAD
+[0.29.3]: https://github.com/KaBankz/slopmax/compare/v0.29.2...v0.29.3
 [0.29.2]: https://github.com/KaBankz/slopmax/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/KaBankz/slopmax/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/KaBankz/slopmax/compare/v0.28.1...v0.29.0
