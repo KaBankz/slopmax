@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- On Linux, stopping or restarting the login service after an update lets requests under way finish, for up to ten seconds, as it did before the update. systemd killed a proxy that an update had started at once, which cut agents' streams and could lose a sign-in's new token. The same went for a reboot. (What the old proxy is still finishing from before an update ends at once, as before.) The first update to this version moves the proxy twice, the second time once the old one has finished its requests; nothing is refused or cut.
+
 ## [0.29.2] - 2026-12-27
 
 ### Fixed

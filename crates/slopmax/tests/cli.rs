@@ -2605,6 +2605,159 @@ async fn a_proxy_started_on_the_kept_socket_takes_over_without_refusing_a_connec
     }
 }
 
+/// Runs `script` with `sh` in systemd's place: it adopts the orphans below
+/// it, names itself in `MANAGERPID`, and hears from the proxy at the
+/// socket returned. `$0` is slopmax. Output goes to `systemd.log`.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn stand_in_for_systemd(s: &Sandbox, script: &str) -> (Child, std::os::unix::net::UnixDatagram) {
+    use std::os::unix::process::CommandExt;
+    let path = s.root.join("notify.sock");
+    let notify = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+    notify
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let template = s.command(&["serve"]);
+    let log = std::fs::File::create(s.root.join("systemd.log")).unwrap();
+    let mut command = Command::new("/bin/sh");
+    command.env_clear();
+    for (key, value) in template.get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    command
+        .args([
+            "-c",
+            &format!("export MANAGERPID=$$\n{script}\nwhile :; do sleep 0.1; done"),
+            env!("CARGO_BIN_EXE_slopmax"),
+        ])
+        .env("NOTIFY_SOCKET", &path)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
+    // SAFETY: prctl is a plain system call, and lasts through exec.
+    unsafe {
+        command.pre_exec(|| match libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+    (command.spawn().unwrap(), notify)
+}
+
+/// The next message to systemd that starts with `prefix`: what follows it.
+#[cfg(target_os = "linux")]
+fn told_systemd(s: &Sandbox, notify: &std::os::unix::net::UnixDatagram, prefix: &str) -> String {
+    loop {
+        let mut buffer = [0u8; 512];
+        let n = notify.recv(&mut buffer).unwrap_or_else(|e| {
+            let log = std::fs::read_to_string(s.root.join("systemd.log")).unwrap_or_default();
+            panic!("systemd isn't told {prefix} ({e}): {log}")
+        });
+        if let Some(rest) = String::from_utf8_lossy(&buffer[..n]).strip_prefix(prefix) {
+            return rest.to_owned();
+        }
+    }
+}
+
+/// The parent of `pid`.
+#[cfg(target_os = "linux")]
+fn parent_of(pid: &str) -> Option<u32> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
+    line.trim().parse().ok()
+}
+
+/// systemd stops gracefully only a main process that was its own child when
+/// it was told of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_update_under_systemd_hands_the_proxy_to_a_child_of_systemds() {
+    let s = Sandbox::new("systemd-child");
+    let (mut systemd, notify) = stand_in_for_systemd(&s, "\"$0\" serve &");
+    told_systemd(&s, &notify, "READY=1");
+    let key = owner_key(&s);
+    let first = std::fs::read_to_string(s.slopmax.join(".serve.pid")).unwrap();
+    assert_eq!(parent_of(&first), Some(systemd.id()));
+
+    let body = json!({ "exe": env!("CARGO_BIN_EXE_slopmax") }).to_string();
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(
+        stream,
+        "POST /slopmax/api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {key}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        s.port,
+        body.len()
+    )
+    .unwrap();
+    let second = told_systemd(&s, &notify, "MAINPID=");
+    assert_ne!(second, first);
+    assert_eq!(parent_of(&second), Some(systemd.id()));
+
+    // The first leaves once drained, and the second serves on.
+    drop(stream);
+    let start = Instant::now();
+    while parent_of(&first).is_some() {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "the first process kept running"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(parent_of(&second), Some(systemd.id()));
+    s.run(&["proxy", "stop"]).ok();
+    systemd.kill().unwrap();
+    systemd.wait().unwrap();
+}
+
+/// slopmax 0.29.2 and older hand the proxy to their own child.
+#[cfg(target_os = "linux")]
+#[test]
+#[allow(unsafe_code)]
+fn a_proxy_an_older_version_handed_over_moves_to_a_child_of_systemds() {
+    use std::os::fd::AsRawFd;
+    let s = Sandbox::new("systemd-older");
+    // What the older version passes on: the socket, the lock and the pipe,
+    // inherited by the shell, which stands in for it until told to go on.
+    let listener = TcpListener::bind(("127.0.0.1", s.port)).unwrap();
+    std::fs::create_dir_all(&s.slopmax).unwrap();
+    let lock = std::fs::File::create(s.slopmax.join(".serve.lock")).unwrap();
+    lock.lock().unwrap();
+    let (_ready, writer) = std::io::pipe().unwrap();
+    let fds = [listener.as_raw_fd(), lock.as_raw_fd(), writer.as_raw_fd()];
+    for fd in fds {
+        // SAFETY: fcntl on descriptors this test owns.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+    }
+    let [listener_fd, lock_fd, ready_fd] = fds;
+    let drained = s.root.join("drained");
+    let script = format!(
+        "(sh -c 'SLOPMAX_HANDOFF=$$:{listener_fd}:{lock_fd}:{ready_fd} \"$0\" serve &\n\
+         until [ -e \"$1\" ]; do sleep 0.1; done' \"$0\" '{}' &)",
+        drained.display()
+    );
+    let (mut systemd, notify) = stand_in_for_systemd(&s, &script);
+    told_systemd(&s, &notify, "READY=1");
+    let second = std::fs::read_to_string(s.slopmax.join(".serve.pid")).unwrap();
+    assert_ne!(parent_of(&second), Some(systemd.id()));
+
+    // It stays while the old one drains, and moves once that has exited.
+    std::thread::sleep(Duration::from_millis(2500));
+    let holder = || std::fs::read_to_string(s.slopmax.join(".serve.pid")).unwrap();
+    assert_eq!(holder(), second);
+    std::fs::write(&drained, "").unwrap();
+    let third = told_systemd(&s, &notify, "MAINPID=");
+    assert_ne!(third, second);
+    assert_eq!(parent_of(&third), Some(systemd.id()));
+    // Once only.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(holder(), third);
+    s.run(&["proxy", "stop"]).ok();
+    systemd.kill().unwrap();
+    systemd.wait().unwrap();
+}
+
 /// A fake `tailscale`: it answers from the files in `$FAKE_TS`, logs each
 /// run to the stub log, and keeps what `serve` publishes in serve.json.
 /// Marker files there make it hang, find tailscaled down, refuse serve
