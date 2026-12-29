@@ -1842,6 +1842,29 @@ fn run_without_the_agent_installed_starts_no_proxy() {
 }
 
 #[test]
+fn run_starts_an_agent_installed_as_npm_installs_it() {
+    let s = Sandbox::new("run-shim");
+    // npm puts a `.cmd` shim on Windows' PATH, a script elsewhere.
+    if cfg!(windows) {
+        write(
+            &s.stubs.join("codex.cmd"),
+            "@echo codex %* >> \"%STUB_LOG%\"\r\n@exit /b 3\r\n",
+        );
+    } else {
+        let codex = s.stubs.join("codex");
+        write(&codex, "#!/bin/sh\necho \"codex $*\" >> \"$STUB_LOG\"\nexit 3\n");
+        make_executable(&codex);
+    }
+    // The agent's exit code is slopmax's.
+    let out = s.run(&["run", "codex", "exec", "hi"]);
+    assert_eq!(out.code, 3, "{out:?}");
+    let calls = s.stub_calls();
+    assert!(calls.contains("codex exec"), "{calls}");
+    assert!(calls.contains("model_providers.slopmax"), "{calls}");
+    assert!(calls.trim_end().ends_with("hi"), "{calls}");
+}
+
+#[test]
 fn serve_runs_in_the_foreground_until_stopped() {
     let s = Sandbox::new("serve");
     // Create the config (and its key) first: processes that each find none
