@@ -125,7 +125,7 @@ impl Agent for GrokBuild {
     }
 
     fn command(&self, config: &Config, home: &Home, args: &[String]) -> Command {
-        let mut command = Command::new("grok");
+        let mut command = super::program("grok");
         command.envs(env(config, home)).args(args);
         for key in API_KEY_ENVS {
             command.env_remove(key);

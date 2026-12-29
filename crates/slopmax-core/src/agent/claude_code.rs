@@ -87,7 +87,7 @@ impl Agent for ClaudeCode {
     }
 
     fn command(&self, config: &Config, _home: &Home, args: &[String]) -> Command {
-        let mut command = Command::new("claude");
+        let mut command = super::program("claude");
         command
             .envs(env(config))
             .env_remove("ANTHROPIC_API_KEY")

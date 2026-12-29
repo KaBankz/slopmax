@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, `slopmax run codex` and `slopmax run grok` start an agent installed with npm. npm installs them as `codex.cmd` and `grok.cmd`, which slopmax found on PATH but then could not start, looking only for `codex.exe`; the same goes for Claude Code installed with npm.
+
 ## [0.29.3] - 2026-12-28
 
 ### Fixed

@@ -205,6 +205,31 @@ pub fn run(agent: &dyn Agent, config: &Config, home: &Home, args: &[String]) -> 
     }
 }
 
+/// A command that starts the agent's `program`. npm installs agents on
+/// Windows as `.cmd` shims, which `Command` never finds by a bare name (it
+/// looks only for `.exe`), so there the program is looked up on PATH the
+/// way a shell would and named by its path.
+fn program(name: &str) -> Command {
+    #[cfg(windows)]
+    if let Some(path) = slopmax_common::which(name).filter(|path| runnable(path)) {
+        return Command::new(path);
+    }
+    Command::new(name)
+}
+
+/// Whether `Command` can start the file at `path` on Windows: a program, or
+/// a batch file it hands to `cmd.exe` with its arguments escaped.
+#[cfg(any(windows, test))]
+fn runnable(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["exe", "com", "bat", "cmd"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        })
+}
+
 /// The agent's config file. A symlink (say, into a dotfiles repository) is
 /// followed, so the file it points to is edited in place rather than the
 /// link being replaced.
@@ -382,6 +407,17 @@ mod tests {
         );
         setup(&ClaudeCode, &local, &home).unwrap();
         assert_eq!(wiring(&ClaudeCode, &local, &home), Wiring::Slopmax);
+    }
+
+    #[test]
+    fn only_programs_and_batch_files_are_started_by_path() {
+        for name in ["codex.cmd", "claude.exe", "grok.CMD", "x.bat", "x.com"] {
+            assert!(runnable(Path::new(name)), "{name}");
+        }
+        // npm's shell script and PowerShell shim sit beside the `.cmd`.
+        for name in ["codex", "codex.ps1", "codex.js"] {
+            assert!(!runnable(Path::new(name)), "{name}");
+        }
     }
 
     #[test]

@@ -152,7 +152,7 @@ impl Agent for Codex {
     }
 
     fn command(&self, config: &Config, home: &Home, args: &[String]) -> Command {
-        let mut command = Command::new("codex");
+        let mut command = super::program("codex");
         command
             .env(KEY_ENV, config.agent_token())
             .args(argv(config, home, args));
