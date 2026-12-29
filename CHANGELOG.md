@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.29.4] - 2026-12-29
+
 ### Fixed
 
 - On Windows, `slopmax run codex` and `slopmax run grok` start an agent installed with npm. npm installs them as `codex.cmd` and `grok.cmd`, which slopmax found on PATH but then could not start, looking only for `codex.exe`; the same goes for Claude Code installed with npm.
@@ -922,7 +924,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.3...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.4...HEAD
+[0.29.4]: https://github.com/KaBankz/slopmax/compare/v0.29.3...v0.29.4
 [0.29.3]: https://github.com/KaBankz/slopmax/compare/v0.29.2...v0.29.3
 [0.29.2]: https://github.com/KaBankz/slopmax/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/KaBankz/slopmax/compare/v0.29.0...v0.29.1
