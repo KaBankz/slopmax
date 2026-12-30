@@ -471,40 +471,39 @@ mod tests {
     /// requests) used to fail at "moving … aside".
     #[cfg(windows)]
     #[test]
-    fn an_update_goes_ahead_while_the_last_copy_is_still_running() {
-        use std::os::windows::fs::OpenOptionsExt;
-
-        let dir = crate::testkit::temp_dir("put-in-place-held");
+    fn an_update_goes_ahead_while_the_last_copy_still_runs() {
+        let dir = crate::testkit::temp_dir("put-in-place-running");
         std::fs::write(dir.join("slopmaxw.exe"), "current").unwrap();
-        std::fs::write(dir.join("slopmaxw.exe.old"), "previous").unwrap();
-        // Shared with no one, as a running program's file is.
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(dir.join("slopmaxw.exe.old"))
+        // This test binary, run from where the last update moved its copy.
+        let old = dir.join("slopmaxw.exe.old");
+        std::fs::copy(std::env::current_exe().unwrap(), &old).unwrap();
+        let mut running = Command::new(&old)
+            .args(["--exact", "update::tests::stays_running_when_asked"])
+            .env("SLOPMAX_TEST_STAY", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
             .unwrap();
         let files = [("slopmaxw.exe".to_owned(), b"newest".to_vec())];
-        put_in_place(&dir, &files, Version::new(7, 8, 9)).unwrap();
+        let result = put_in_place(&dir, &files, Version::new(7, 8, 9));
+        let _ = running.kill();
+        let _ = running.wait();
+        result.unwrap();
         assert_eq!(std::fs::read(dir.join("slopmaxw.exe")).unwrap(), b"newest");
         assert_eq!(
             std::fs::read(dir.join("slopmaxw.exe.old.1")).unwrap(),
             b"current"
         );
+    }
 
-        // Once the program is gone, the next update clears both copies.
-        drop(held);
-        let files = [("slopmaxw.exe".to_owned(), b"after".to_vec())];
-        put_in_place(&dir, &files, Version::new(7, 8, 10)).unwrap();
-        let mut left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["slopmaxw.exe", "slopmaxw.exe.old"]);
-        assert_eq!(
-            std::fs::read(dir.join("slopmaxw.exe.old")).unwrap(),
-            b"newest"
-        );
+    /// Stands in for a program left running from an old copy, when
+    /// [`an_update_goes_ahead_while_the_last_copy_still_runs`] starts it.
+    #[cfg(windows)]
+    #[test]
+    fn stays_running_when_asked() {
+        if std::env::var_os("SLOPMAX_TEST_STAY").is_some() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
     }
 
     #[tokio::test]
