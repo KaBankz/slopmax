@@ -465,6 +465,48 @@ mod tests {
         assert_eq!(left, ["slopmax"]);
     }
 
+    /// Windows keeps a running program's file from being removed or
+    /// replaced. An update after one that left a program running from the
+    /// copy it moved aside (a TUI still open, a proxy still finishing
+    /// requests) used to fail at "moving … aside".
+    #[cfg(windows)]
+    #[test]
+    fn an_update_goes_ahead_while_the_last_copy_is_still_running() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = crate::testkit::temp_dir("put-in-place-held");
+        std::fs::write(dir.join("slopmaxw.exe"), "current").unwrap();
+        std::fs::write(dir.join("slopmaxw.exe.old"), "previous").unwrap();
+        // Shared with no one, as a running program's file is.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("slopmaxw.exe.old"))
+            .unwrap();
+        let files = [("slopmaxw.exe".to_owned(), b"newest".to_vec())];
+        put_in_place(&dir, &files, Version::new(7, 8, 9)).unwrap();
+        assert_eq!(std::fs::read(dir.join("slopmaxw.exe")).unwrap(), b"newest");
+        assert_eq!(
+            std::fs::read(dir.join("slopmaxw.exe.old.1")).unwrap(),
+            b"current"
+        );
+
+        // Once the program is gone, the next update clears both copies.
+        drop(held);
+        let files = [("slopmaxw.exe".to_owned(), b"after".to_vec())];
+        put_in_place(&dir, &files, Version::new(7, 8, 10)).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["slopmaxw.exe", "slopmaxw.exe.old"]);
+        assert_eq!(
+            std::fs::read(dir.join("slopmaxw.exe.old")).unwrap(),
+            b"newest"
+        );
+    }
+
     #[tokio::test]
     async fn a_download_that_does_not_match_its_checksum_is_refused() {
         let target = target().unwrap();
