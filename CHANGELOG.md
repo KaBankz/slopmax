@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.29.5] - 2026-12-30
+
 ### Fixed
 
 - On Windows, `slopmax update` no longer fails with "moving slopmax.exe aside" when a slopmax from before the last update still runs, such as a TUI left open or a proxy still finishing its requests. Windows keeps a running program's file, so the copy the last update moved aside could be neither removed nor replaced. The update now moves the binary to the next free `slopmax.exe.old.N` and removes the old copies once nothing runs from them.
@@ -928,7 +930,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.4...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.5...HEAD
+[0.29.5]: https://github.com/KaBankz/slopmax/compare/v0.29.4...v0.29.5
 [0.29.4]: https://github.com/KaBankz/slopmax/compare/v0.29.3...v0.29.4
 [0.29.3]: https://github.com/KaBankz/slopmax/compare/v0.29.2...v0.29.3
 [0.29.2]: https://github.com/KaBankz/slopmax/compare/v0.29.1...v0.29.2
