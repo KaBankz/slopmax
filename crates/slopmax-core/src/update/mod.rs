@@ -8,7 +8,7 @@ pub mod archive;
 pub mod install;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -243,7 +243,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// `slopmax.exe`) must say it is `version` before anything is replaced.
 ///
 /// Windows does not let a running program's file go, but lets it be
-/// renamed: the old one becomes `<name>.old`, removed at the next update.
+/// renamed: the old one is moved [`aside`], and removed at the next update.
 pub fn put_in_place(dir: &Path, files: &[(String, Vec<u8>)], version: Version) -> Result<()> {
     let mut staged = Vec::new();
     let result = (|| {
@@ -279,14 +279,45 @@ pub fn put_in_place(dir: &Path, files: &[(String, Vec<u8>)], version: Version) -
         let path = dir.join(name);
         let new = dir.join(format!(".{name}.new"));
         if cfg!(windows) && path.exists() {
-            let old = dir.join(format!("{name}.old"));
-            let _ = std::fs::remove_file(&old);
+            let old = aside(dir, name)?;
             std::fs::rename(&path, &old)
                 .with_context(|| format!("moving {} aside", path.display()))?;
         }
         std::fs::rename(&new, &path).with_context(|| format!("replacing {}", path.display()))?;
     }
     Ok(())
+}
+
+/// How many copies of a replaced binary may wait to be removed:
+/// `<name>.old`, then `<name>.old.1` and on.
+const ASIDE: usize = 8;
+
+/// Where `name` in `dir` is moved before it is replaced: `<name>.old`,
+/// once the copy an earlier update left there is removed. A program still
+/// running from that copy keeps it, as a TUI left open or a proxy still
+/// finishing requests after the last update does, and then the first free
+/// `<name>.old.N` is used. Every earlier copy that can go is removed.
+fn aside(dir: &Path, name: &str) -> Result<PathBuf> {
+    let mut free = None;
+    for n in 0..ASIDE {
+        let old = match n {
+            0 => dir.join(format!("{name}.old")),
+            n => dir.join(format!("{name}.old.{n}")),
+        };
+        let gone = match std::fs::remove_file(&old) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        if gone && free.is_none() {
+            free = Some(old);
+        }
+    }
+    free.with_context(|| {
+        format!(
+            "programs still run from the last {ASIDE} copies of {name} in {}; close them and update again",
+            dir.display()
+        )
+    })
 }
 
 fn write_executable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -463,6 +494,80 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, ["slopmax"]);
+    }
+
+    /// A copy an earlier update moved aside stays while a program runs
+    /// from it; the binary then goes to the next free place, and copies
+    /// nothing holds are removed.
+    #[test]
+    fn a_binary_is_moved_aside_past_copies_still_in_use() {
+        let dir = crate::testkit::temp_dir("aside");
+        // A directory can't be removed as a file: it stands in for a copy
+        // a program still runs from.
+        std::fs::create_dir(dir.join("slopmax.exe.old")).unwrap();
+        std::fs::write(dir.join("slopmax.exe.old.2"), "older").unwrap();
+        assert_eq!(
+            aside(&dir, "slopmax.exe").unwrap(),
+            dir.join("slopmax.exe.old.1")
+        );
+        assert!(!dir.join("slopmax.exe.old.2").exists());
+
+        std::fs::remove_dir(dir.join("slopmax.exe.old")).unwrap();
+        assert_eq!(
+            aside(&dir, "slopmax.exe").unwrap(),
+            dir.join("slopmax.exe.old")
+        );
+
+        for n in 0..ASIDE {
+            let old = match n {
+                0 => dir.join("slopmax.exe.old"),
+                n => dir.join(format!("slopmax.exe.old.{n}")),
+            };
+            std::fs::create_dir(old).unwrap();
+        }
+        let error = aside(&dir, "slopmax.exe").unwrap_err().to_string();
+        assert!(error.contains("close them and update again"), "{error}");
+    }
+
+    /// Windows keeps a running program's file from being removed or
+    /// replaced. An update after one that left a program running from the
+    /// copy it moved aside (a TUI still open, a proxy still finishing
+    /// requests) used to fail at "moving … aside".
+    #[cfg(windows)]
+    #[test]
+    fn an_update_goes_ahead_while_the_last_copy_still_runs() {
+        let dir = crate::testkit::temp_dir("put-in-place-running");
+        std::fs::write(dir.join("slopmaxw.exe"), "current").unwrap();
+        // This test binary, run from where the last update moved its copy.
+        let old = dir.join("slopmaxw.exe.old");
+        std::fs::copy(std::env::current_exe().unwrap(), &old).unwrap();
+        let mut running = Command::new(&old)
+            .args(["--exact", "update::tests::stays_running_when_asked"])
+            .env("SLOPMAX_TEST_STAY", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let files = [("slopmaxw.exe".to_owned(), b"newest".to_vec())];
+        let result = put_in_place(&dir, &files, Version::new(7, 8, 9));
+        let _ = running.kill();
+        let _ = running.wait();
+        result.unwrap();
+        assert_eq!(std::fs::read(dir.join("slopmaxw.exe")).unwrap(), b"newest");
+        assert_eq!(
+            std::fs::read(dir.join("slopmaxw.exe.old.1")).unwrap(),
+            b"current"
+        );
+    }
+
+    /// Stands in for a program left running from an old copy, when
+    /// [`an_update_goes_ahead_while_the_last_copy_still_runs`] starts it.
+    #[cfg(windows)]
+    #[test]
+    fn stays_running_when_asked() {
+        if std::env::var_os("SLOPMAX_TEST_STAY").is_some() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
     }
 
     #[tokio::test]

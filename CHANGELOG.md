@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, `slopmax update` no longer fails with "moving slopmax.exe aside" when a slopmax from before the last update still runs, such as a TUI left open or a proxy still finishing its requests. Windows keeps a running program's file, so the copy the last update moved aside could be neither removed nor replaced. The update now moves the binary to the next free `slopmax.exe.old.N` and removes the old copies once nothing runs from them.
+
 ## [0.29.4] - 2026-12-29
 
 ### Fixed
