@@ -1,6 +1,6 @@
 ---
 name: slopmax-ai-usage-cost-and-accounts
-description: Answers questions about this machine's AI usage and accounts with the `slopmax` command. Use it when the user asks how many tokens they used or spent, what their Claude, Codex, Grok or other AI use cost (today, yesterday, this week, any dates, by model, account or agent), how much quota is left or when a limit resets, or wants a report or chart of any of that. Also use it to add, remove or switch Claude, ChatGPT and Grok accounts, and when requests through slopmax fail.
+description: Answers questions about this machine's AI usage and accounts with the `slopmax` command. Use it when the user asks how many tokens they used or spent, what their Claude, Codex, Grok or other AI use cost (today, yesterday, this week, any dates, by model, account or agent), whether their AI subscriptions are worth what they pay, their average or biggest day, how much quota is left or when a limit resets, or wants a report or chart of any of that. Also use it to add, remove or switch Claude, ChatGPT and Grok accounts, and when requests through slopmax fail.
 metadata:
   managed-by: slopmax
 ---
@@ -25,6 +25,7 @@ slopmax usage --since 2026-12-14 --until 2026-12-20 --by account,model
 - `--json` gives `rows`, one flat object each (`day`, `model`, `requests`, `failed`, `tokens`, `input`, `output`, `cacheRead`, `cacheWrite`, `cost`, `unpriced`), and `total` with the same numbers. Nothing needs adding up: ask for the grouping you want.
 - `tokens` includes cache reads, usually most of it. Give the total, and say how much of it was cache reads.
 - `cost` is an estimate at API list prices. A subscription doesn't charge it, so call it "worth about $X at API prices", not money spent.
+- Is a subscription worth it, averages, records: `slopmax usage 30d` ends with what each plan gave at API prices beside its fee (`plans` in `--json`: `totals.cost`, `monthlyFee`). `slopmax usage all` adds the daily average, the biggest day, streaks and an estimate for the year (`overall`).
 - Single requests: `slopmax requests today --json --limit 100` (also `--failed`, `--model`, `--account`).
 
 ## Quota and limits

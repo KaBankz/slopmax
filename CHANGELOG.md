@@ -10,6 +10,7 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 - Agents can add accounts. Without a terminal, `slopmax login claude` (or `codex`, or `grok`) prints the link for you and returns, and the proxy keeps the sign-in for 30 minutes. `slopmax login claude --code CODE` or `--wait` finishes it. Before, Claude's sign-in refused to run there, and the others ended with the agent's command.
 - Agents know where your usage is. `slopmax agent connect` and `slopmax setup` add a small skill to the agent, so it answers "how many tokens did I use today?" from slopmax. If you connected before this version, run `slopmax agent connect claude` again to add it. `agent_skill = false` in config.toml leaves it out, and `agent disconnect` removes it.
 - `slopmax usage` covers any days and groupings: `yesterday`, `--since` and `--until`, `--by day,model` with several fields at once, the new fields `hour`, `agent` and `provider`, and the filters `--account`, `--model` and `--agent`. The table has a TOKENS column with the total. The API serves the same as `GET usage/table`.
+- `slopmax usage 30d`, `90d` and `all` show what each subscription gave at API prices beside its fee. `90d` and `all` add the averages, records and estimates the dashboard has. `--json` has them as `plans` and `overall`, so an agent can answer "is my plan worth it?".
 
 ### Changed
 

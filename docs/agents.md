@@ -95,6 +95,8 @@ slopmax usage today                                  # tokens and cost today
 slopmax usage yesterday --by model
 slopmax usage --since 2026-12-14 --until 2026-12-20 --by account,model
 slopmax usage 30d --by day,model --json              # flat rows, for a chart or a report
+slopmax usage 30d                                    # ends with each plan's worth beside its fee
+slopmax usage all                                    # adds averages, the biggest day, and the year's estimate
 slopmax status                                       # limits, and when they reset
 slopmax requests today --json --limit 100            # single requests
 ```

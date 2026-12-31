@@ -3,10 +3,13 @@
 //! provider and machine.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use slopmax_client::UsageQuery;
-use slopmax_client::api::ledger::{UsageField, UsageRow, UsageTable};
+use slopmax_client::api::ledger::{
+    Daily, DailyRate, History, HistoryRange, PlanUsage, UsageField, UsageRow, UsageTable,
+};
 
 use super::{Ctx, print_json};
 use crate::cli::{AgentArg, Usage, UsageRange};
@@ -14,7 +17,7 @@ use crate::ui;
 use slopmax_core::summary::{self, Totals};
 use slopmax_core::table::{self, Span};
 use slopmax_core::time::Timestamp;
-use slopmax_core::{human, waste};
+use slopmax_core::{api, history, human, waste};
 
 /// What `cost` is, for a reader of the JSON who has not read the help.
 const COST_NOTE: &str = "cost is an estimate in dollars at API list prices, not what a \
@@ -60,6 +63,19 @@ pub async fn run(ctx: &Ctx, u: Usage) -> Result<()> {
     )
     .map_err(|e| anyhow!(e))?;
     let from_hub = config.hub.is_some();
+    // What only all of a long period says: what the plans gave for their
+    // fees, and the averages.
+    let long = match u.range {
+        Some(UsageRange::Month) => Some(HistoryRange::Month),
+        Some(UsageRange::Quarter) => Some(HistoryRange::Quarter),
+        Some(UsageRange::All) => Some(HistoryRange::All),
+        _ => None,
+    };
+    let filtered = query.account.is_some() || query.model.is_some() || query.agent.is_some();
+    let over = match long.filter(|_| !filtered) {
+        Some(range) => over(ctx, range).await?,
+        None => None,
+    };
     let (table, left) = if from_hub {
         let Some(client) = super::daemon(config).await? else {
             bail!("the hub isn't answering");
@@ -74,10 +90,7 @@ pub async fn run(ctx: &Ctx, u: Usage) -> Result<()> {
             .map(|a| (a.id.clone(), a.name()))
             .collect();
         // Quota left unused is told of all accounts and up to now.
-        let whole = span.until.is_none()
-            && query.account.is_none()
-            && query.model.is_none()
-            && query.agent.is_none();
+        let whole = span.until.is_none() && !filtered;
         let left = whole.then(|| {
             let lapsed = waste::read_home(super::home(), span.since);
             waste::left(&lapsed, &config.plan_prices, &names)
@@ -104,16 +117,75 @@ pub async fn run(ctx: &Ctx, u: Usage) -> Result<()> {
         if let Some(left) = &left {
             value["leftOnTheTable"] = serde_json::to_value(left)?;
         }
+        if let Some(over) = &over {
+            value["plans"] = serde_json::to_value(&over.plans)?;
+            if let Some(daily) = &over.daily {
+                value["overall"] = overall(daily)?;
+            }
+        }
         print_json(&value)?;
         return Ok(());
     }
     let period = Period::of(&u);
-    if print(&table, &period, from_hub)
-        && let Some(left) = &left
-    {
-        print_left(left);
+    if print(&table, &period, from_hub) {
+        if let Some(over) = &over {
+            print_plans(&over.plans);
+            if let Some(daily) = &over.daily {
+                print_overall(daily);
+            }
+        }
+        if let Some(left) = &left {
+            print_left(left);
+        }
     }
     Ok(())
+}
+
+/// The dashboard's history over `range`: the proxy's, or read here while it
+/// doesn't run.
+async fn over(ctx: &Ctx, range: HistoryRange) -> Result<Option<History>> {
+    let config = &ctx.config;
+    if let Some(client) = super::daemon(config).await?
+        && let Ok(history) = client.history(range).await
+    {
+        return Ok(Some(history));
+    }
+    if config.hub.is_some() {
+        return Ok(None);
+    }
+    let accounts: Vec<_> = ctx.store.list()?.into_iter().map(Arc::new).collect();
+    let names = accounts.iter().map(|a| (a.id.clone(), a.name())).collect();
+    let prices = history::Prices::of(config, &accounts);
+    let kept = api::history_range(range);
+    let history = history::load(super::home(), kept, Timestamp::now(), &prices, &names);
+    Ok(Some(api::history(&history, range)))
+}
+
+/// The day with the most tokens, by its date and place among the days.
+fn biggest(daily: &Daily) -> Option<(String, usize)> {
+    let (i, _) = daily
+        .days
+        .iter()
+        .enumerate()
+        .filter(|(_, day)| day.tokens > 0)
+        .max_by_key(|(i, day)| (day.tokens, std::cmp::Reverse(*i)))?;
+    let mut parts = daily.since.split('-').map(|n| n.parse::<i64>().ok());
+    let first = (parts.next()??, parts.next()?? as u32, parts.next()?? as u32);
+    let (y, m, d) = Timestamp::add_days(first, i as i64);
+    Some((format!("{y:04}-{m:02}-{d:02}"), i))
+}
+
+/// `daily` without its days, which `--by day` lists, and with the biggest.
+fn overall(daily: &Daily) -> Result<serde_json::Value> {
+    let mut value = serde_json::to_value(daily)?;
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("days");
+    }
+    if let Some((day, i)) = biggest(daily) {
+        value["biggestDay"] = serde_json::to_value(&daily.days[i])?;
+        value["biggestDay"]["day"] = day.into();
+    }
+    Ok(value)
 }
 
 /// The days a table covers, as sentences name them.
@@ -265,6 +337,92 @@ fn cost_label(row: &UsageRow) -> String {
         ..Totals::default()
     }
     .cost_label()
+}
+
+/// Known dollars, marked when some answers had no price.
+fn worth(cost: f64, unpriced: u64) -> String {
+    format!("${cost:.2}{}", if unpriced > 0 { "+" } else { "" })
+}
+
+/// What each subscription answered at API prices, beside its fee.
+fn print_plans(plans: &[PlanUsage]) {
+    // Over a longer period, the fees since each account joined.
+    let fee = |p: &PlanUsage| p.fees.or(p.monthly_fee);
+    let priced: Vec<&PlanUsage> = plans.iter().filter(|p| fee(p).is_some()).collect();
+    if priced.is_empty() {
+        return;
+    }
+    let value: f64 = priced.iter().map(|p| p.totals.cost).sum();
+    let unpriced = priced.iter().map(|p| p.totals.unpriced).sum();
+    let fees: f64 = priced.iter().filter_map(|p| fee(p)).sum();
+    let ratio = if fees > 0.0 {
+        format!(" ({:.2}×)", value / fees)
+    } else {
+        String::new()
+    };
+    println!(
+        "\n{} {}, for {}{ratio}",
+        ui::bold("Subscriptions: worth"),
+        ui::bold(format!("{} at API prices", worth(value, unpriced))),
+        ui::bold(format!("${fees:.2} in fees")),
+    );
+    for plan in plans {
+        let fee = fee(plan).map_or("no known price".to_owned(), |fee| format!("${fee:.2}"));
+        println!(
+            "  {}  {:>9}  {}",
+            ui::pad(&plan.name, 28),
+            worth(plan.totals.cost, plan.totals.unpriced),
+            ui::dim(format!("{}, {fee}", plan.plan.as_deref().unwrap_or("plan"))),
+        );
+    }
+    println!(
+        "{}",
+        ui::dim(
+            "Fees are the plans' list prices, for a month or for the days since an account joined. \
+             Set what you pay under [plan_prices]."
+        )
+    );
+}
+
+/// The averages, records and where the year is heading.
+fn print_overall(daily: &Daily) {
+    let rate = |r: &DailyRate| {
+        format!(
+            "{} tokens, {} a day",
+            human::compact(r.tokens as u64),
+            worth(r.cost, r.unpriced)
+        )
+    };
+    if let Some(average) = &daily.average {
+        let mut line = format!("{} over {} whole days", rate(average), average.days);
+        if let Some(pace) = daily.pace.as_ref().filter(|p| p.days < average.days) {
+            line.push_str(&format!("; {} over the last {}", rate(pace), pace.days));
+        }
+        println!("\n{} {line}", ui::bold("Average:"));
+    }
+    if let Some((day, i)) = biggest(daily) {
+        let most = &daily.days[i];
+        println!(
+            "{} {day}, {} tokens, {}. Active {} of {} days, {} in a row now, {} at most.",
+            ui::bold("Biggest day:"),
+            human::compact(most.tokens),
+            worth(most.cost, most.unpriced),
+            daily.active_days,
+            daily.days.len(),
+            daily.streak,
+            daily.longest_streak,
+        );
+    }
+    if let Some(year) = &daily.year {
+        println!(
+            "{} {} tokens, {} so far; at this pace, {} and {} by its end.",
+            ui::bold(format!("{}:", year.year)),
+            human::compact(year.tokens),
+            worth(year.cost, year.unpriced),
+            human::compact(year.projected_tokens as u64),
+            worth(year.projected_cost, year.unpriced),
+        );
+    }
 }
 
 /// What the weeks that reset left unused, and what that part of the plans

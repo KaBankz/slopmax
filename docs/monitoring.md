@@ -61,6 +61,8 @@ $ slopmax usage --since 2026-12-14 --until 2026-12-20 --by day,model --json
     …
 ```
 
+`30d`, `90d` and `all`, without a filter, also show what each subscription gave at API prices beside its fee, as `plans` in the JSON. `90d` and `all` add your daily average, biggest day and streaks, and `all` an estimate for the year, as `overall`. They are the dashboard's numbers.
+
 An agent connected to slopmax knows these commands, so you can also [just ask it](setup.md#connecting-agents). `slopmax requests` lists the requests themselves, newest first (`--failed`, `--account`, `--model`, `-n`).
 
 On a [hub](hub.md), `--by machine` shows which of your machines sent what. A machine is named by its client key, or by its name on your tailnet. The hub's own agents show as `this machine`, or as `hub` when another machine asks.

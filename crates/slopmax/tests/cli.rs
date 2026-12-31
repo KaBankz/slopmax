@@ -1626,6 +1626,53 @@ fn usage_answers_for_any_days_and_groupings() {
 }
 
 #[test]
+fn long_usage_says_what_the_plans_gave_and_the_averages() {
+    let s = Sandbox::new("usage-long");
+    let mut a = claude("a@x.dev");
+    a.plan = Some("max".into());
+    s.add(&a);
+    let day = SignedDuration::from_hours(24);
+    let now = Timestamp::now();
+    let answer = |hours| {
+        entry(
+            now - SignedDuration::from_hours(hours),
+            &a.id,
+            "claude-opus-5-5",
+            200,
+        )
+    };
+    write_ledger(&s, &[answer(72), answer(24), answer(24), answer(0)]);
+    let json = |args: &[&str]| -> Value {
+        serde_json::from_str(&s.run(&[&["usage", "--json"], args].concat()).ok().stdout).unwrap()
+    };
+
+    let month = json(&["30d"]);
+    let plan = &month["plans"][0];
+    assert_eq!(plan["monthlyFee"], 100.0, "{month:#}");
+    assert_eq!(plan["totals"]["requests"], 4, "{month:#}");
+    assert!(month["overall"].is_null(), "{month:#}");
+
+    let all = json(&["all"]);
+    let (y, m, d) = (now - day).date((now - day).local_offset());
+    let overall = &all["overall"];
+    assert_eq!(
+        overall["biggestDay"]["day"],
+        format!("{y:04}-{m:02}-{d:02}"),
+        "{all:#}"
+    );
+    assert_eq!(overall["average"]["days"], 3, "{all:#}");
+    assert!(overall["days"].is_null() && overall["year"]["year"].is_i64());
+    assert!(json(&["7d"])["plans"].is_null());
+    // A filter leaves out part of what the fee paid for.
+    assert!(json(&["30d", "--model", "opus"])["plans"].is_null());
+
+    let text = s.run(&["usage", "all"]).ok().stdout;
+    for words in ["Subscriptions: worth", "Average:", "Biggest day:"] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+}
+
+#[test]
 fn signed_out_accounts_say_how_to_sign_in() {
     let s = Sandbox::new("signed-out");
     let mut a = claude("a@x.dev");
