@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-31
+
 ### Added
 
 - Usage and Performance have **90 days** and **All time**, in the dashboard and the terminal UI, and `slopmax usage 90d` prints the same span. All time covers every request in the ledger, by day at first, then by week and by month as it grows.
@@ -940,7 +942,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.29.5...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/KaBankz/slopmax/compare/v0.29.5...v0.30.0
 [0.29.5]: https://github.com/KaBankz/slopmax/compare/v0.29.4...v0.29.5
 [0.29.4]: https://github.com/KaBankz/slopmax/compare/v0.29.3...v0.29.4
 [0.29.3]: https://github.com/KaBankz/slopmax/compare/v0.29.2...v0.29.3
