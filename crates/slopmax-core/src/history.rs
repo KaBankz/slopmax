@@ -583,7 +583,9 @@ mod tests {
                 .abs()
                 < 1e-12
         );
-        let costs = &history.buckets.last().unwrap().costs;
+        // The hour before this one, in the first minute of an hour.
+        let hour = history.buckets.iter().find(|b| b.requests > 0).unwrap();
+        let costs = &hour.costs;
         assert!((costs[0] - (shorts + long) / 1e6).abs() < 1e-12);
         assert!((costs[1] - gpt / 1e6).abs() < 1e-12);
         assert!(
