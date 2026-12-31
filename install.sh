@@ -57,6 +57,7 @@ mv -f "$dir/.slopmax.new" "$dir/slopmax"
 say "Installed $("$dir/slopmax" --version) to $dir/slopmax"
 
 case ":$PATH:" in
-  *":$dir:"*) say "Run \`slopmax\` to set it up. A proxy already running moves to this version within a minute." ;;
-  *) say "Add $dir to your PATH, then run \`slopmax\` to set it up." ;;
+  *":$dir:"*) run="slopmax"; say "Run \`slopmax\` to set it up. A proxy already running moves to this version within a minute." ;;
+  *) run="$dir/slopmax"; say "Add $dir to your PATH, then run \`slopmax\` to set it up." ;;
 esac
+say "Coding agents: run \`$run setup --yes\`, which asks nothing and prints what to do next. Guide: https://slopmax.sh/agents.md"

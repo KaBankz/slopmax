@@ -104,6 +104,10 @@ impl Agent for ClaudeCode {
         out
     }
 
+    fn skills(&self, home: &Home) -> PathBuf {
+        home.claude().join("skills")
+    }
+
     fn config_file(&self, home: &Home) -> PathBuf {
         home.claude().join("settings.json")
     }

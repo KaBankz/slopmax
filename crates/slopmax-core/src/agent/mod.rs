@@ -14,6 +14,7 @@
 mod claude_code;
 mod codex;
 pub(crate) mod grok;
+pub mod skill;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -99,6 +100,9 @@ pub trait Agent: Send + Sync {
     /// Shell commands that wire the current shell to the proxy. `exe` is
     /// this slopmax binary.
     fn env(&self, config: &Config, home: &Home, exe: &Path) -> String;
+
+    /// The directory it reads the user's own skills from.
+    fn skills(&self, home: &Home) -> PathBuf;
 
     /// The config file `setup` edits.
     fn config_file(&self, home: &Home) -> PathBuf;
@@ -241,7 +245,8 @@ fn resolve(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
-/// Writes the wiring into the agent's config. Returns the file changed.
+/// Writes the wiring into the agent's config, and slopmax's skill into its
+/// skills unless `agent_skill` is off. Returns the config file changed.
 pub fn setup(agent: &dyn Agent, config: &Config, home: &Home) -> Result<PathBuf> {
     let file = config_file(agent, home);
     let backup = home.setup_backup();
@@ -253,10 +258,15 @@ pub fn setup(agent: &dyn Agent, config: &Config, home: &Home) -> Result<PathBuf>
         saved.insert(agent.id().to_owned(), previous);
         fsx::write_json(&backup, &saved)?;
     }
+    // The agent works without it.
+    if config.agent_skill
+        && let Err(e) = skill::write(agent, home)
+    {
+        crate::log::warn!("adding slopmax's skill to {}: {e}", agent.title());
+    }
     Ok(file)
 }
 
-/// Reverts `setup`. Returns the file changed.
 /// Whether `agent`'s settings from before slopmax wired it are kept, for
 /// [`undo`] to put back.
 pub fn backed_up(agent: &dyn Agent, home: &Home) -> bool {
@@ -266,6 +276,7 @@ pub fn backed_up(agent: &dyn Agent, home: &Home) -> bool {
         .is_some_and(|saved| saved.contains_key(agent.id()))
 }
 
+/// Reverts [`setup`]. Returns the config file changed.
 pub fn undo(agent: &dyn Agent, home: &Home) -> Result<PathBuf> {
     let file = config_file(agent, home);
     let backup = home.setup_backup();
@@ -275,6 +286,9 @@ pub fn undo(agent: &dyn Agent, home: &Home) -> Result<PathBuf> {
         .with_context(|| format!("no {} setup to undo", agent.title()))?;
     agent.undo(&file, previous)?;
     fsx::write_json(&backup, &saved)?;
+    if let Err(e) = skill::remove(agent, home) {
+        crate::log::warn!("removing slopmax's skill from {}: {e}", agent.title());
+    }
     Ok(file)
 }
 

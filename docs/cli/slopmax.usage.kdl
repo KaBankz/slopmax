@@ -137,6 +137,10 @@ Subscriptions (claude, codex, grok) sign in through the provider's own page. API
     }
     flag --device help="Sign in with a code to enter on any device, instead of a browser redirect"
     flag --no-browser help="Print the sign-in address instead of opening a browser"
+    flag --code help="Finish the sign-in under way with the code its page showed, or the address the browser ended on" help_heading="Without a terminal" {
+        arg <CODE>
+    }
+    flag --wait help="Wait for the sign-in under way to finish" help_heading="Without a terminal" conflicts=--code
     flag --url help="The endpoint's base URL" help_heading="Compatible endpoints" {
         arg <URL>
     }
@@ -196,6 +200,10 @@ Subscriptions (claude, codex, grok) sign in through the provider's own page. API
         }
         flag --device help="Sign in with a code to enter on any device, instead of a browser redirect"
         flag --no-browser help="Print the sign-in address instead of opening a browser"
+        flag --code help="Finish the sign-in under way with the code its page showed, or the address the browser ended on" help_heading="Without a terminal" {
+            arg <CODE>
+        }
+        flag --wait help="Wait for the sign-in under way to finish" help_heading="Without a terminal" conflicts=--code
         flag --url help="The endpoint's base URL" help_heading="Compatible endpoints" {
             arg <URL>
         }
@@ -330,28 +338,54 @@ The first refresh signs the other tool's copy out, so stop that tool first.
     }
 }
 cmd usage help_heading=Activity help="Show token usage and what it would have cost on the API" effect=read display_order=7 {
-    flag "-b --by" help="What to group by" default=day {
-        arg <BY> {
+    long_help #"""
+Show token usage and what it would have cost on the API.
+
+It counts every request the proxy answered, for any account and agent. Days are this machine's own. TOKENS is every token: input, output, and cache reads and writes. The cost is an estimate at API list prices, not what a subscription charges.
+"""#
+    flag --since help="The first day to count, instead of a period (YYYY-MM-DD)" {
+        arg <DAY>
+    }
+    flag --until help="The last day to count, itself included (YYYY-MM-DD)" {
+        arg <DAY>
+    }
+    flag "-b --by" help="What to group by; several give a row for each combination, as in day,model" var=#true default=day delimiter=, {
+        arg <FIELDS> {
+            choices day hour model account agent provider machine
+        }
+    }
+    flag --account help="Only those served by this account" {
+        arg <ACCOUNT>
+    }
+    flag --model help="Only models with this in their name, such as opus" {
+        arg <MODEL>
+    }
+    flag --agent help="Only those this agent sent" {
+        arg <AGENT> {
             choices {
-                choice day
-                choice model
-                choice account
-                choice machine help="The machine that sent the requests"
+                choice claude help="Claude Code"
+                choice codex help=Codex
+                choice grok help="Grok Build"
             }
         }
     }
     use json
     flag "-h --help" help="Print help" action=help builtin=#true
-    arg "[RANGE]" help="Which period" default="7d" {
+    arg "[RANGE]" help="Which period (default: 7d)" {
         choices {
             choice today help="Since midnight"
+            choice yesterday help="The day before"
             choice "7d" help="Today and the 6 days before"
             choice "30d" help="Today and the 29 days before"
             choice "90d" help="Today and the 89 days before"
             choice all help="Everything recorded"
         }
     }
+    complete account run="slopmax __complete_word__ --candidates account --line={{ words | shell_join | shell_quote }}"
+    example "slopmax usage today" header="How many tokens went through today"
     example "slopmax usage 30d --by model" header="The last 30 days, by model"
+    example "slopmax usage --since 2026-12-14 --until 2026-12-20 --by day,model" header="One week, each day by model"
+    example "slopmax usage 30d --by day,model --json" header="Rows for a chart: one object per day and model"
     output human default=#true
     output json media_type="application/json" framing=json select=--json
 }

@@ -129,11 +129,40 @@ pub async fn check(
         let program = agent.command(config, home, &[]).get_program().to_owned();
         slopmax_common::which(&program.to_string_lossy()).is_some()
     });
+    untaught(&mut sections, config, home);
     Ok(sections
         .into_iter()
         .chain(tailnet)
         .filter(|s| !s.findings.is_empty())
         .collect())
+}
+
+/// Notes, in its section, each agent that uses slopmax without the skill
+/// that tells it so: one connected before slopmax wrote it.
+fn untaught(sections: &mut [Section], config: &Config, home: &Home) {
+    for agent in agent::AGENTS {
+        if !config.agent_skill
+            || agent::skill::has(agent, home)
+            || agent::skill::path(agent, home).exists()
+            || agent::wiring(agent, config, home) != agent::Wiring::Slopmax
+        {
+            continue;
+        }
+        if let Some(section) = sections.iter_mut().find(|s| s.title == agent.title()) {
+            section.add(
+                Level::Note,
+                format!(
+                    "{} doesn't know it can answer questions about usage with slopmax",
+                    agent.title()
+                ),
+                Some(match agent.api() {
+                    slopmax_api::AgentId::ClaudeCode => "slopmax agent connect claude",
+                    slopmax_api::AgentId::Codex => "slopmax agent connect codex",
+                    slopmax_api::AgentId::GrokBuild => "slopmax agent connect grok",
+                }),
+            );
+        }
+    }
 }
 
 /// Whether a Tailscale section says slopmax is published.
@@ -160,15 +189,17 @@ async fn client_checks(config: &Config, home: &Home) -> Vec<Section> {
             (*a, wired)
         })
         .collect();
-    [
+    let mut sections = [
         hub(config, health.as_ref(), local, &wired),
         claude_code(config, home.claude()),
         codex(config, home.codex()),
         files(&home.accounts()),
-    ]
-    .into_iter()
-    .filter(|s| !s.findings.is_empty())
-    .collect()
+    ];
+    untaught(&mut sections, config, home);
+    sections
+        .into_iter()
+        .filter(|s| !s.findings.is_empty())
+        .collect()
 }
 
 /// Reads Tailscale here through `ts` for the Tailscale section, when there

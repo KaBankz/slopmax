@@ -164,6 +164,25 @@ pub struct LoginStarted {
     pub id: String,
 }
 
+/// A sign-in the proxy runs, or one that ended in the last while: what a
+/// client that did not follow its events needs to carry on with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginView {
+    pub id: String,
+    pub provider: crate::Provider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub started_at: crate::Instant,
+    /// Where it stands: what the person is to do, or how it ended. Left out
+    /// until the provider has answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<crate::events::LoginEvent>,
+    /// What was wrong with the last code pasted, or another thing to know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// The address the browser landed on after signing in, pasted from
 /// another machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

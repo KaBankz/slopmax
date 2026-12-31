@@ -19,8 +19,10 @@ use super::{LoginEvent, Prompt};
 use crate::net::server::{self, Request, Response};
 use crate::net::{body, form};
 
-/// How long to wait for the user to finish authorizing.
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long to wait for the user to finish authorizing. An agent that
+/// started the sign-in may be passing the link on to someone who is not at
+/// the screen just then.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// Authorization code returned by the provider.
 #[derive(Debug, Clone, PartialEq, Eq)]

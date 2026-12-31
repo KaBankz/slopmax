@@ -11,7 +11,7 @@ use std::io::IsTerminal;
 
 use anyhow::{Context, Result, bail};
 
-use super::accounts::login;
+use super::accounts::{Login, login};
 use super::remote;
 use crate::term;
 use crate::ui;
@@ -178,17 +178,22 @@ pub async fn run(config: &Config, store: &Store, answers: Answers, plan: Plan) -
     step("Accounts");
     let missed = accounts(config, store, answers, &plan).await?;
     let connected = store.list()?;
+    // Sign-ins started with no one at the terminal, which the person has
+    // yet to do.
+    let waiting: Vec<ProviderId> = match (&plan.login, answers) {
+        (Some(list), Answers::Defaults) => list
+            .iter()
+            .copied()
+            .filter(|p| !connected.iter().any(|a| a.provider == *p))
+            .filter(|p| !missed.contains(&not_signed_in(*p)))
+            .collect(),
+        _ => Vec::new(),
+    };
     if connected.is_empty() {
         // Unattended, finding nothing to pool is a failure the caller must
         // see; at a terminal, the person chose to add nothing yet.
         if answers == Answers::Defaults {
-            bail!(
-                "no accounts are connected, so there is nothing to proxy. Add one of:\n  \
-                 --import claude-code,codex   use the logins Claude Code and Codex have here\n  \
-                 --import cliproxyapi         use CLIProxyAPI's logins\n  \
-                 --login claude,codex,grok    sign in (ChatGPT by device code without a browser; Grok always)\n  \
-                 --keys-from-env              add ANTHROPIC_API_KEY, OPENAI_API_KEY, XAI_API_KEY"
-            );
+            bail!(nothing_connected(&plan, &waiting));
         }
         println!(
             "\n  No accounts yet. Run `slopmax setup` again, or add one with `slopmax login claude`,\n  `slopmax login codex`, or `slopmax login grok`."
@@ -245,6 +250,17 @@ pub async fn run(config: &Config, store: &Store, answers: Answers, plan: Plan) -
         },
         ui::bold(config.base_url()),
     );
+    if !waiting.is_empty() {
+        println!(
+            "\n  {} the {} sign-in above still needs the person whose account it is.",
+            ui::yellow("note:"),
+            waiting
+                .iter()
+                .map(|p| p.spec().title)
+                .collect::<Vec<_>>()
+                .join(" and ")
+        );
+    }
     // Unattended, a part of the setup that was asked for and did nothing is
     // a failure the caller must see, though the rest went through.
     if answers == Answers::Defaults && !missed.is_empty() {
@@ -255,6 +271,62 @@ pub async fn run(config: &Config, store: &Store, answers: Answers, plan: Plan) -
 
 fn step(title: &str) {
     println!("\n{}", ui::bold(title));
+}
+
+/// Why an unattended setup stopped with no account, and what to run next:
+/// first the logins that are here for the taking.
+fn nothing_connected(plan: &Plan, waiting: &[ProviderId]) -> String {
+    let wiring = match &plan.agents {
+        Some(list) if !list.is_empty() => {
+            let ids: Vec<&str> = list.iter().map(|a| a.id()).collect();
+            format!(" --agents {}", ids.join(","))
+        }
+        _ => String::new(),
+    };
+    if !waiting.is_empty() {
+        let finish: Vec<String> = waiting
+            .iter()
+            .map(|p| format!("`slopmax login {p}`"))
+            .collect();
+        return format!(
+            "setup isn't finished: the sign-in above needs the person first ({} prints it again). \
+             Once it is done, finish with:\n  slopmax setup --yes{wiring}",
+            finish.join(", ")
+        );
+    }
+    let mut lines =
+        vec!["no accounts are connected, so there is nothing to proxy. Add one of:".to_owned()];
+    let here: Vec<&dyn Agent> = AGENTS
+        .iter()
+        .copied()
+        .filter(|a| a.has_login(super::home()))
+        .collect();
+    for agent in &here {
+        // Imported by the name the tool goes by there.
+        let source = match agent.provider() {
+            ProviderId::Claude => "claude-code",
+            ProviderId::Codex => "codex",
+            _ => continue,
+        };
+        lines.push(format!(
+            "  slopmax setup --yes --import {source} --agents {}   {} is signed in here: use its login, with no new sign-in",
+            agent.id(),
+            agent.title()
+        ));
+    }
+    lines.push(
+        "  --import claude-code,codex   use the logins Claude Code and Codex have here".to_owned(),
+    );
+    lines.push("  --import cliproxyapi         use CLIProxyAPI's logins".to_owned());
+    lines.push(
+        "  --login claude,codex,grok    sign in: prints a link for the person whose account it is"
+            .to_owned(),
+    );
+    lines.push(
+        "  --keys-from-env              add ANTHROPIC_API_KEY, OPENAI_API_KEY, XAI_API_KEY"
+            .to_owned(),
+    );
+    lines.join("\n")
 }
 
 /// On a first run with Tailscale here, looks for slopmax on the user's
@@ -279,6 +351,11 @@ async fn offer_hub() -> Result<Option<String>> {
         }
     }
     Ok(None)
+}
+
+/// How a `--login` that failed is told.
+fn not_signed_in(provider: ProviderId) -> String {
+    format!("--login {provider} did not sign in")
 }
 
 /// What each provider is, for choosing which to add.
@@ -382,7 +459,7 @@ async fn accounts(
     let asked = plan.login.is_some();
     for provider in chosen {
         if !add(config, store, provider, answers).await? && asked {
-            missed.push(format!("--login {provider} did not sign in"));
+            missed.push(not_signed_in(provider));
         }
     }
     let connected = store.list()?;
@@ -513,7 +590,9 @@ async fn add(
             });
         }
         match login(config, store, provider, None, options).await {
-            Ok(()) => added = true,
+            Ok(Login::Connected) => added = true,
+            // Under way in the proxy: nothing to ask for again here.
+            Ok(Login::UnderWay) => return Ok(true),
             Err(e) => println!("    {} {e:#}", ui::yellow("not added:")),
         }
         let more = provider.spec().is_subscription()

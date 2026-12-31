@@ -416,6 +416,13 @@ pub struct AccountAdd {
     /// Print the sign-in address instead of opening a browser
     #[usage(long)]
     pub no_browser: bool,
+    /// Finish the sign-in under way with the code its page showed, or the
+    /// address the browser ended on
+    #[usage(long, value_name = "CODE", help_heading = "Without a terminal")]
+    pub code: Option<String>,
+    /// Wait for the sign-in under way to finish
+    #[usage(long, conflicts("--code"), help_heading = "Without a terminal")]
+    pub wait: bool,
     /// The endpoint's base URL
     #[usage(long, value_hint = usage_rs::ValueHint::Url, help_heading = "Compatible endpoints")]
     pub url: Option<String>,
@@ -582,10 +589,24 @@ pub struct AccountRemove {
 }
 
 /// Show token usage and what it would have cost on the API.
+///
+/// It counts every request the proxy answered, for any account and agent.
+/// Days are this machine's own. TOKENS is every token: input, output, and
+/// cache reads and writes. The cost is an estimate at API list prices, not
+/// what a subscription charges.
 #[derive(Args)]
 #[usage(
     effect = "read",
+    example("slopmax usage today", header = "How many tokens went through today"),
     example("slopmax usage 30d --by model", header = "The last 30 days, by model"),
+    example(
+        "slopmax usage --since 2026-12-14 --until 2026-12-20 --by day,model",
+        header = "One week, each day by model"
+    ),
+    example(
+        "slopmax usage 30d --by day,model --json",
+        header = "Rows for a chart: one object per day and model"
+    ),
     output("human", default),
     output(
         "json",
@@ -595,12 +616,34 @@ pub struct AccountRemove {
     )
 )]
 pub struct Usage {
-    /// Which period
-    #[usage(value_enum, default = "7d")]
-    pub range: UsageRange,
-    /// What to group by
-    #[usage(short = 'b', long, value_enum, default = "day")]
-    pub by: UsageBy,
+    /// Which period (default: 7d)
+    #[usage(value_enum)]
+    pub range: Option<UsageRange>,
+    /// The first day to count, instead of a period (YYYY-MM-DD)
+    #[usage(long, value_name = "DAY")]
+    pub since: Option<String>,
+    /// The last day to count, itself included (YYYY-MM-DD)
+    #[usage(long, value_name = "DAY")]
+    pub until: Option<String>,
+    /// What to group by; several give a row for each combination, as in day,model
+    #[usage(
+        short = 'b',
+        long,
+        value_name = "FIELDS",
+        delimiter = ',',
+        default = "day",
+        choices("day", "hour", "model", "account", "agent", "provider", "machine")
+    )]
+    pub by: Vec<String>,
+    /// Only those served by this account
+    #[usage(long, complete = complete::accounts)]
+    pub account: Option<String>,
+    /// Only models with this in their name, such as opus
+    #[usage(long)]
+    pub model: Option<String>,
+    /// Only those this agent sent
+    #[usage(long, value_enum)]
+    pub agent: Option<AgentArg>,
     #[usage(flatten)]
     pub json: Json,
 }
@@ -1309,6 +1352,8 @@ pub enum DialectArg {
 pub enum UsageRange {
     /// Since midnight
     Today,
+    /// The day before
+    Yesterday,
     /// Today and the 6 days before
     #[usage(name = "7d")]
     Week,
@@ -1326,31 +1371,11 @@ impl UsageRange {
     pub fn word(self) -> &'static str {
         match self {
             Self::Today => "today",
+            Self::Yesterday => "yesterday",
             Self::Week => "7d",
             Self::Month => "30d",
             Self::Quarter => "90d",
             Self::All => "all",
-        }
-    }
-}
-
-/// What usage is grouped by.
-#[derive(ValueEnum, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum UsageBy {
-    Day,
-    Model,
-    Account,
-    /// The machine that sent the requests
-    Machine,
-}
-
-impl UsageBy {
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Day => "day",
-            Self::Model => "model",
-            Self::Account => "account",
-            Self::Machine => "machine",
         }
     }
 }
@@ -1497,7 +1522,7 @@ mod tests {
         let Some(Command::Usage(usage)) = parses("usage").command else {
             panic!()
         };
-        assert_eq!((usage.range, usage.by), (UsageRange::Week, UsageBy::Day));
+        assert_eq!((usage.range, usage.by), (None, vec!["day".to_owned()]));
         assert!(parses("serve").serves() && parses("proxy serve").serves());
         assert!(!parses("proxy start").serves());
     }

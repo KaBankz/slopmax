@@ -26,6 +26,14 @@ curl -fsSL https://slopmax.sh/install | sh
 
 Then run `slopmax setup`, and you're done. To watch a session move between accounts, visit [slopmax.sh](https://slopmax.sh).
 
+Or have your coding agent do it. Paste this into Claude Code, Codex, or any other:
+
+```
+Read https://slopmax.sh/agents.md and set up slopmax for Claude Code.
+```
+
+It installs and connects everything, and hands you a link when you need to sign in.
+
 ## Why slopmax
 
 - **Failover the agent never sees.** Usage limits, revoked logins, and server errors are retried on the next account before the agent sees an error. Only when every account is spent does the agent get its own limit error, with the earliest reset time.
@@ -35,6 +43,7 @@ Then run `slopmax setup`, and you're done. To watch a session move between accou
 - **No quota left unused.** The `reset-first` strategy spends the quota that is about to expire. slopmax can redeem limit resets before they lapse, and shows what the quota you didn't use was worth.
 - **Claude Code's requests go through unchanged.** slopmax swaps in the account's credential and the OAuth flag it needs, and never rewrites requests to impersonate Claude Code.
 - **One command to set up.** `slopmax setup` brings over the logins Claude Code and Codex already have, signs in to more, connects your agents, and starts the proxy at login. `slopmax doctor` tells you what to fix.
+- **Ask your agent.** "How many tokens did I use today?" "Chart my cost by model this month." Connected agents know to look in slopmax, and [every report](docs/monitoring.md#usage-and-cost) comes as JSON.
 - **See everything.** A terminal UI, a web dashboard, live usage windows for every account, token totals with what they would have cost on the API, and notifications by webhook or command.
 - **Use it on every machine.** One hub keeps the accounts, and your other machines reach it [over Tailscale](docs/hub.md), holding no tokens of their own.
 - **Updates without downtime.** On Linux and macOS, `slopmax update` hands the listening socket to the new version, and requests already running finish on the old one.
@@ -124,6 +133,7 @@ Or skip `agent connect` and launch through slopmax: `slopmax run claude`, `slopm
 | | |
 | --- | --- |
 | [Install and update](docs/install.md) | Every install method, Docker, and zero-downtime updates |
+| [For coding agents](docs/agents.md) | The guide your agent follows to set slopmax up and answer questions with it |
 | [Setup and agents](docs/setup.md) | Guided and unattended setup, and wiring Claude Code, Codex, Grok Build, and other clients |
 | [How it works](docs/how-it-works.md) | Sessions, failover, routing strategies, limit resets, and how usage is read |
 | [Accounts](docs/accounts.md) | Subscriptions, API keys, compatible endpoints, and importing logins |

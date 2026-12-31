@@ -4,6 +4,21 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Added
+
+- Your coding agent can set slopmax up. Paste `Read https://slopmax.sh/agents.md and set up slopmax for Claude Code.` into it: [the guide](docs/agents.md) covers installing, connecting accounts and agents, and checking the result.
+- Agents can add accounts. Without a terminal, `slopmax login claude` (or `codex`, or `grok`) prints the link for you and returns, and the proxy keeps the sign-in for 30 minutes. `slopmax login claude --code CODE` or `--wait` finishes it. Before, Claude's sign-in refused to run there, and the others ended with the agent's command.
+- Agents know where your usage is. `slopmax agent connect` and `slopmax setup` add a small skill to the agent, so it answers "how many tokens did I use today?" from slopmax. If you connected before this version, run `slopmax agent connect claude` again to add it. `agent_skill = false` in config.toml leaves it out, and `agent disconnect` removes it.
+- `slopmax usage` covers any days and groupings: `yesterday`, `--since` and `--until`, `--by day,model` with several fields at once, the new fields `hour`, `agent` and `provider`, and the filters `--account`, `--model` and `--agent`. The table has a TOKENS column with the total. The API serves the same as `GET usage/table`.
+
+### Changed
+
+- `slopmax usage --json` prints `rows` as a list of flat objects (`{"day": …, "model": …, "tokens": …}`) instead of an object keyed by the group. Names are camelCase as in the other reports (`cacheRead`, `leftOnTheTable`), every row has all the numbers, and `by` is a list. A machine that uses a hub needs the hub on this version too.
+- `slopmax usage` lists groups other than days with the most tokens first.
+- Without a terminal, `slopmax login codex` and `slopmax login grok` return once they have printed the code, instead of waiting for it to be entered. `--wait` waits.
+- `slopmax setup --yes` with no account to use names the logins it finds on the machine, with the command that takes them.
+- A sign-in stays open for 30 minutes, up from 10.
+
 ## [0.30.0] - 2026-12-31
 
 ### Added

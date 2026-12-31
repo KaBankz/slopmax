@@ -142,6 +142,10 @@ impl Agent for GrokBuild {
         out
     }
 
+    fn skills(&self, home: &Home) -> PathBuf {
+        home.grok().join("skills")
+    }
+
     fn config_file(&self, home: &Home) -> PathBuf {
         home.grok().join("config.toml")
     }

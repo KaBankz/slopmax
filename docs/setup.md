@@ -14,16 +14,38 @@ slopmax setup       # or just `slopmax`, the first time
 4. It points Claude Code, Codex, and Grok Build at the proxy, keeping a backup for `slopmax agent disconnect`.
 5. It installs the proxy as a service that starts at login, and starts it.
 
+### Have your agent do it
+
+Paste this into Claude Code, Codex, or another coding agent:
+
+```
+Read https://slopmax.sh/agents.md and set up slopmax for Claude Code.
+```
+
+[That guide](agents.md) has the agent install slopmax, connect your accounts and agents, and check the result. When an account needs signing in, it gives you a link.
+
 ### Unattended
 
-Every question has a flag, and with `--yes`, or without a terminal, it asks nothing. That is the way to have an agent set slopmax up, or a provisioning script:
+Every question has a flag, and with `--yes`, or without a terminal, setup asks nothing. That suits a provisioning script or an agent:
 
 ```sh
 slopmax setup --yes --import claude-code,codex --keys-from-env \
   --strategy reset-first --affinity on --agents claude,codex
 ```
 
-`--import` brings over the logins this machine has (`claude-code`, `codex`, `cliproxyapi`, `all`, or `none`), following CLIProxyAPI's unless `--adopt` takes them over; `--login claude,codex` signs in to more subscriptions (with a device code when there is no browser); `--keys-from-env` adds the keys in `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `XAI_API_KEY`; `--agents none` and `--no-service` leave the agents and the login service alone.
+`--import` brings over the logins this machine has (`claude-code`, `codex`, `cliproxyapi`, `all`, or `none`), following CLIProxyAPI's unless `--adopt` takes them over; `--login claude,codex` signs in to more subscriptions; `--keys-from-env` adds the keys in `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `XAI_API_KEY`; `--agents none` and `--no-service` leave the agents and the login service alone. With no account to use, it changes nothing and prints the commands that would add one.
+
+### Signing in without a terminal
+
+A sign-in needs a person, but not a terminal. Run where nothing can be typed, `slopmax login claude` (or `codex`, or `grok`) starts the sign-in, prints what the person has to do, and returns. The proxy keeps the sign-in for 30 minutes, and a later command finishes it:
+
+```sh
+slopmax login claude                  # prints the link; run again, it prints the same one
+slopmax login claude --code 'CODE'    # with the code the page showed, or the address the browser ended on
+slopmax login claude --wait           # when the page finishes by itself, or took a device code
+```
+
+`setup --login` does the same, and says what to run once the person has signed in.
 
 ### By hand
 
@@ -47,6 +69,8 @@ slopmax                        # every account's usage and status
 | `slopmax run <agent> [args…]`         | runs `claude` with the proxy's environment          | runs `codex` with `-c` overrides for a slopmax provider    | runs `grok` with the proxy's environment                      |
 | `eval "$(slopmax agent env <agent>)"` | exports that environment in the current shell       | defines a `codex` function that goes through `slopmax run` | exports that environment in the current shell                 |
 | `slopmax agent connect <agent>`       | writes the `env` block of `~/.claude/settings.json` | adds and selects a provider in `~/.codex/config.toml`      | sets the chat proxy and auth command in `~/.grok/config.toml` |
+
+`agent connect` also gives the agent a skill, `skills/slopmax/SKILL.md` in its own directory, so that it answers "how many tokens did I use today?" from slopmax and knows how to add an account. The proxy keeps the skill up to date, `agent disconnect` removes it, and `agent_skill = false` in the config leaves it out.
 
 `slopmax agent disconnect <agent>` puts back exactly what `connect` replaced. The edited file then holds the slopmax key, so `connect` keeps it private (mode 0600). `slopmax agent` lists the agents and whether each is connected.
 

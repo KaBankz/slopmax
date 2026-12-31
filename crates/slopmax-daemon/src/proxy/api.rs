@@ -8,6 +8,7 @@
 //! and admin machines may do everything, the tailnet's other machines of
 //! the user may look, and client keys reach none of it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,12 +17,14 @@ use http::{HeaderValue, Method, StatusCode, header};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use slopmax_api::events::{Event, LoginEvent};
-use slopmax_api::ledger::{HistoryRange, RequestOutcome, Sender, SummaryBy, SummaryRange};
+use slopmax_api::ledger::{
+    HistoryRange, RequestOutcome, Sender, SummaryBy, SummaryRange, UsageField,
+};
 use slopmax_api::report::{RedeemOutcome, RedeemResult};
 use slopmax_api::requests::{
     AccountAdded, AccountPatch, AddAccount, AgentConnected, AgentDisconnected, ImportOutcome,
-    ImportRequest, ImportResult, ImportSource, LoginStarted, MakeKey, PasteAddress, RedeemRequest,
-    Shutdown, StartLogin, Stopping, StoppingStatus,
+    ImportRequest, ImportResult, ImportSource, LoginStarted, LoginView, MakeKey, PasteAddress,
+    RedeemRequest, Shutdown, StartLogin, Stopping, StoppingStatus,
 };
 use slopmax_api::settings::{LivePatch, NewKey, SettingsView};
 use slopmax_api::tailnet::{Access, TailnetPatch, TailnetView};
@@ -35,8 +38,9 @@ use crate::config::Config;
 use crate::net::body;
 use crate::net::server::{Channel, Request, Response};
 use crate::provider::credits::Outcome;
+use crate::table::{self, Span};
 use crate::tailscale;
-use crate::time::Timestamp;
+use crate::time::{SignedDuration, Timestamp};
 use crate::{api, doctor, log, summary};
 
 /// Largest request body read.
@@ -65,6 +69,7 @@ pub(super) enum Route<'a> {
     Redeem(&'a str),
     Check(&'a str),
     Import,
+    Logins,
     StartLogin,
     PasteLogin(&'a str),
     CancelLogin(&'a str),
@@ -77,6 +82,7 @@ pub(super) enum Route<'a> {
     Connect(AgentId),
     Disconnect(AgentId),
     Usage,
+    UsageTable,
     History,
     Pool(slopmax_api::Provider),
     Requests,
@@ -107,6 +113,7 @@ impl<'a> Route<'a> {
             (&Method::POST, ["accounts", id, "check"]) => Self::Check(id),
             (&Method::DELETE, ["pins"]) => Self::UnpinAll,
             (&Method::POST, ["imports"]) => Self::Import,
+            (&Method::GET, ["logins"]) => Self::Logins,
             (&Method::POST, ["logins"]) => Self::StartLogin,
             (&Method::POST, ["logins", id, "paste"]) => Self::PasteLogin(id),
             (&Method::DELETE, ["logins", id]) => Self::CancelLogin(id),
@@ -121,6 +128,7 @@ impl<'a> Route<'a> {
             (&Method::POST, ["agents", id, "connect"]) => Self::Connect(agent(id)?),
             (&Method::POST, ["agents", id, "disconnect"]) => Self::Disconnect(agent(id)?),
             (&Method::GET, ["usage"]) => Self::Usage,
+            (&Method::GET, ["usage", "table"]) => Self::UsageTable,
             (&Method::GET, ["history"]) => Self::History,
             (&Method::GET, ["pools", id]) => Self::Pool(provider(id)?),
             (&Method::GET, ["requests"]) => Self::Requests,
@@ -137,6 +145,7 @@ impl<'a> Route<'a> {
         match self {
             Self::Status
             | Self::Usage
+            | Self::UsageTable
             | Self::History
             | Self::Pool(_)
             | Self::Requests
@@ -155,6 +164,7 @@ impl<'a> Route<'a> {
             | Self::Check(_)
             | Self::Redeem(_)
             | Self::Import
+            | Self::Logins
             | Self::StartLogin
             | Self::PasteLogin(_)
             | Self::CancelLogin(_)
@@ -344,24 +354,28 @@ async fn answer(
             ok(&app.api_report())
         }
         Route::Import => import(app, optional(body)?).await,
+        Route::Logins => ok(&logins(app)),
         Route::StartLogin => start_login(app, strict(body)?),
         Route::PasteLogin(id) => {
             let PasteAddress { address } = strict(body)?;
-            let logins = app.logins.lock().unwrap_or_else(|p| p.into_inner());
+            let mut logins = app.logins.lock().unwrap_or_else(|p| p.into_inner());
             let login = logins
-                .get(id)
+                .get_mut(id)
+                .filter(|l| l.ended.is_none())
                 .ok_or_else(|| ApiError::not_found("sign-in"))?;
+            // What was wrong with an earlier one says nothing of this one.
+            login.view.note = None;
             let _ = login.paste.send(address);
             empty()
         }
         Route::CancelLogin(id) => {
-            let login = app
-                .logins
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(id)
-                .ok_or_else(|| ApiError::not_found("sign-in"))?;
-            login.cancel.cancel();
+            let mut logins = app.logins.lock().unwrap_or_else(|p| p.into_inner());
+            if logins.get(id).is_none_or(|l| l.ended.is_some()) {
+                return Err(ApiError::not_found("sign-in"));
+            }
+            if let Some(login) = logins.remove(id) {
+                login.cancel.cancel();
+            }
             empty()
         }
         Route::Settings => ok(&settings_view(app)),
@@ -380,6 +394,7 @@ async fn answer(
         Route::Connect(id) => connect_agent(app, id).await,
         Route::Disconnect(id) => disconnect_agent(app, id).await,
         Route::Usage => usage(app, query, asker.here).await,
+        Route::UsageTable => usage_table(app, query, asker.here).await,
         Route::History => history(app, query).await,
         Route::Requests => requests(app, query).await,
         Route::Pool(provider) => match app.pool_detail(api::provider_id(provider)).await {
@@ -672,11 +687,49 @@ async fn import(app: &App, asked: ImportRequest) -> Answer {
     })
 }
 
-/// A sign-in running for the API: where pasted addresses go, and how to
-/// stop it.
+/// A sign-in running for the API: where pasted addresses go, how to stop
+/// it, and where it stands, for a client that was not there from the start.
 pub(crate) struct Login {
     paste: mpsc::UnboundedSender<String>,
     cancel: CancellationToken,
+    view: LoginView,
+    /// When it ended, after which it is kept a while to tell how.
+    ended: Option<Timestamp>,
+}
+
+/// How long a sign-in that ended is still told of.
+const LOGIN_KEPT: SignedDuration = SignedDuration::from_mins(30);
+
+/// The sign-ins under way and those that ended lately, newest first.
+fn logins(app: &App) -> Vec<LoginView> {
+    let mut logins = app.logins.lock().unwrap_or_else(|p| p.into_inner());
+    forget_ended(&mut logins);
+    let mut views: Vec<LoginView> = logins.values().map(|l| l.view.clone()).collect();
+    views.sort_by_key(|v| std::cmp::Reverse(v.started_at));
+    views
+}
+
+fn forget_ended(logins: &mut HashMap<String, Login>) {
+    let now = Timestamp::now();
+    logins.retain(|_, l| l.ended.is_none_or(|at| now < at + LOGIN_KEPT));
+}
+
+/// Keeps where the sign-in `id` stands, as `event` tells it.
+fn follow_login(app: &App, id: &str, event: &LoginEvent) {
+    let mut logins = app.logins.lock().unwrap_or_else(|p| p.into_inner());
+    // A cancelled one is gone.
+    let Some(login) = logins.get_mut(id) else {
+        return;
+    };
+    match event {
+        LoginEvent::Note { text } => login.view.note = Some(text.clone()),
+        step => {
+            if matches!(step, LoginEvent::Done { .. } | LoginEvent::Failed { .. }) {
+                login.ended = Some(Timestamp::now());
+            }
+            login.view.step = Some(step.clone());
+        }
+    }
 }
 
 /// Starts a sign-in whose progress goes out as `Login` events, and answers
@@ -691,16 +744,34 @@ fn start_login(app: &Arc<App>, asked: StartLogin) -> Answer {
     let id = crate::ids::token()[..16].to_owned();
     let (paste, pasted) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
-    app.logins.lock().unwrap_or_else(|p| p.into_inner()).insert(
-        id.clone(),
-        Login {
-            paste,
-            cancel: cancel.clone(),
-        },
-    );
+    let label = asked
+        .label
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty());
+    {
+        let mut logins = app.logins.lock().unwrap_or_else(|p| p.into_inner());
+        forget_ended(&mut logins);
+        logins.insert(
+            id.clone(),
+            Login {
+                paste,
+                cancel: cancel.clone(),
+                view: LoginView {
+                    id: id.clone(),
+                    provider: asked.provider,
+                    label: label.clone(),
+                    started_at: Timestamp::now(),
+                    step: None,
+                    note: None,
+                },
+                ended: None,
+            },
+        );
+    }
     let tell = {
-        let (events, id) = (app.api_events.clone(), id.clone());
+        let (app, events, id) = (Arc::clone(app), app.api_events.clone(), id.clone());
         move |event: LoginEvent| {
+            follow_login(&app, &id, &event);
             let frame = Event::Login {
                 id: id.clone(),
                 event,
@@ -737,11 +808,7 @@ fn start_login(app: &Arc<App>, asked: StartLogin) -> Answer {
         no_browser: asked.no_browser,
         ..crate::auth::LoginOptions::default()
     };
-    let label = asked
-        .label
-        .map(|l| l.trim().to_owned())
-        .filter(|l| !l.is_empty());
-    let (worker, login_id) = (Arc::clone(app), id.clone());
+    let worker = Arc::clone(app);
     app.spawn(async move {
         let signing = crate::auth::connect(&worker.store, provider, label, options, prompt);
         let result = tokio::select! {
@@ -749,11 +816,6 @@ fn start_login(app: &Arc<App>, asked: StartLogin) -> Answer {
             () = cancel.cancelled() => None,
             () = worker.stop.cancelled() => None,
         };
-        worker
-            .logins
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&login_id);
         match result {
             Some(Ok((account, is_new))) => {
                 let _ = worker.sync();
@@ -912,6 +974,39 @@ async fn usage(app: &Arc<App>, query: &str, here: bool) -> Answer {
     };
     let built = app.usage(since, by_text, here).await;
     ok(&api::summary(&built, range, by))
+}
+
+/// Usage grouped by any fields, over whole days of this machine's.
+async fn usage_table(app: &Arc<App>, query: &str, here: bool) -> Answer {
+    let by = text(query, "by").unwrap_or_else(|| "day".into());
+    let by = by
+        .split(',')
+        .map(|field| serde_json::from_value(field.trim().into()))
+        .collect::<Result<Vec<UsageField>, _>>()
+        .map_err(|_| {
+            ApiError::bad_request(
+                "by lists any of day, hour, provider, model, account, agent, and machine",
+            )
+        })?;
+    let span = Span::of(
+        text(query, "range").as_deref(),
+        text(query, "since").as_deref(),
+        text(query, "until").as_deref(),
+        Timestamp::now(),
+    )
+    .map_err(ApiError::bad_request)?;
+    let query = table::Query {
+        span,
+        by,
+        account: text(query, "account"),
+        model: text(query, "model"),
+        agent: text(query, "agent"),
+    };
+    let here = match here {
+        true => summary::HERE_LOCAL,
+        false => summary::HERE_HUB,
+    };
+    ok(&app.usage_table(query, here).await)
 }
 
 /// A text parameter, if given and not blank.

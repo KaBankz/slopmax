@@ -362,7 +362,7 @@ fn mistakes_explain_themselves_and_fail() {
     s.run(&["status", "--watch", "--json"])
         .fails(2, "'--watch' cannot be used with '--json'");
     s.run(&["usage", "--by", "week"])
-        .fails(2, "[possible values: day, model, account, machine]");
+        .fails(2, "day, hour, model, account, agent, provider, machine");
     s.run(&["usage", "fortnight"]).fails(2, "fortnight");
     s.run(&["proxy", "logs", "-n", "many"])
         .fails(2, "invalid value 'many' for '--lines'");
@@ -907,8 +907,21 @@ fn setup_wires_the_agents_and_undo_restores_their_files_exactly() {
     let doctor = s.run(&["doctor"]).stdout;
     assert!(doctor.contains("Claude Code"), "{doctor}");
 
+    // Each is told what slopmax can answer, until it is disconnected.
+    let skill = s.claude.join("skills/slopmax/SKILL.md");
+    assert!(skill.is_file() && s.codex.join("skills/slopmax/SKILL.md").is_file());
+    assert!(!doctor.contains("doesn't know it can"), "{doctor}");
+    std::fs::remove_file(&skill).unwrap();
+    let doctor = s.run(&["doctor"]).stdout;
+    assert!(
+        doctor.contains("Claude Code doesn't know it can"),
+        "{doctor}"
+    );
+    s.run(&["agent", "connect", "claude"]).ok();
+
     let out = s.run(&["agent", "disconnect", "claude"]).ok();
     assert!(out.stdout.contains("Restored Claude Code"), "{out:?}");
+    assert!(!skill.exists());
     let restored: Value =
         serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     let original: Value = serde_json::from_str(original_settings).unwrap();
@@ -1332,6 +1345,7 @@ fn sign_ins_that_need_the_network_fail_cleanly() {
     let out = s.run(&["login", "codex", "--device"]);
     assert_eq!(out.code, 1, "{out:#?}");
     assert!(out.stderr.contains("error:"), "{out:#?}");
+    s.run(&["proxy", "stop"]).ok();
 }
 
 #[test]
@@ -1474,15 +1488,128 @@ fn config_speaks_in_the_names_it_takes() {
 }
 
 #[test]
-fn a_sign_in_that_needs_a_paste_needs_a_terminal() {
+fn a_sign_in_without_a_terminal_is_finished_by_later_commands() {
     let s = Sandbox::new("no-terminal");
-    let out = s.run(&["login", "claude", "--no-browser"]).fails(
-        1,
-        "slopmax login claude needs a terminal to paste the code into; run it in an interactive shell, or bring an existing login over with `slopmax account import claude-code`",
+    s.run(&["login", "claude", "--code", "abc"])
+        .fails(1, "no Claude sign-in is under way");
+    s.run(&["login", "openai", "--wait"])
+        .fails(1, "finish a sign-in to claude, codex, or grok");
+
+    // It prints the link and returns, leaving the sign-in with the proxy.
+    let link = |out: &Out| -> String {
+        out.stdout
+            .lines()
+            .find(|l| l.starts_with("https://claude.ai/oauth/authorize?"))
+            .unwrap_or_else(|| panic!("{out:?}"))
+            .to_owned()
+    };
+    let started = s.run(&["login", "claude", "--no-browser"]).ok();
+    assert!(
+        started
+            .stdout
+            .contains("slopmax login claude --code 'CODE'"),
+        "{started:?}"
     );
-    // Refused before any link is shown.
-    assert!(!out.stdout.contains("http"), "{out:?}");
-    assert!(!out.stderr.contains("https://"), "{out:?}");
+    let first = link(&started);
+    // Asked again, it is the same sign-in: the person may have the link.
+    let again = s.run(&["login", "claude", "--no-browser"]).ok();
+    assert_eq!(link(&again), first);
+
+    // What is no code is refused, and the link still works.
+    s.run(&["login", "claude", "--code", "error=x"])
+        .fails(1, "The link still works");
+    let again = s.run(&["login", "claude", "--no-browser"]).ok();
+    assert_eq!(link(&again), first);
+
+    // A code from another sign-in ends it, and a new one has a new link.
+    s.run(&["login", "claude", "--code", "code#another-state"])
+        .fails(1, "belongs to an earlier sign-in");
+    let other = s.run(&["login", "claude", "--no-browser"]).ok();
+    assert_ne!(link(&other), first);
+
+    // Another label is another account's sign-in.
+    let labelled = s
+        .run(&["login", "claude", "--no-browser", "--label", "work"])
+        .ok();
+    assert_ne!(link(&labelled), link(&other));
+    s.run(&["proxy", "stop"]).ok();
+}
+
+#[test]
+fn an_unattended_setup_says_what_to_run_next() {
+    let s = Sandbox::new("unattended");
+    let out = s
+        .run(&["setup", "--yes"])
+        .fails(1, "--login claude,codex,grok");
+    assert!(!out.stderr.contains("is signed in here"), "{out:?}");
+    // The sign-in it was asked for is under way, and it says how to go on.
+    let out = s
+        .run(&["setup", "--yes", "--login", "claude", "--agents", "claude"])
+        .fails(1, "slopmax setup --yes --agents claude");
+    assert!(out.stdout.contains("https://claude.ai/oauth/"), "{out:?}");
+    assert!(out.stdout.contains("--code 'CODE'"), "{out:?}");
+    s.run(&["proxy", "stop"]).ok();
+
+    // A login that is here is offered by the command that takes it.
+    std::fs::write(
+        s.claude.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"t","refreshToken":"r","expiresAt":4102444800000}}"#,
+    )
+    .unwrap();
+    s.run(&["setup", "--yes"]).fails(
+        1,
+        "slopmax setup --yes --import claude-code --agents claude",
+    );
+}
+
+#[test]
+fn usage_answers_for_any_days_and_groupings() {
+    let s = Sandbox::new("usage-table");
+    let a = claude("a@x.dev");
+    s.add(&a);
+    let now = Timestamp::now();
+    let (y, m, d) = now.date(now.local_offset());
+    let midnight = Timestamp::local_midnight(y, m, d).unwrap();
+    let yesterday = midnight - SignedDuration::from_hours(3);
+    write_ledger(
+        &s,
+        &[
+            entry(yesterday, &a.id, "claude-opus-5-5", 200),
+            entry(yesterday, &a.id, "claude-haiku-5-5", 200),
+            entry(now, &a.id, "claude-opus-5-5", 200),
+        ],
+    );
+    let json = |args: &[&str]| -> Value {
+        serde_json::from_str(&s.run(&[&["usage", "--json"], args].concat()).ok().stdout).unwrap()
+    };
+    let (y, m, d) = yesterday.date(yesterday.local_offset());
+    let day = format!("{y:04}-{m:02}-{d:02}");
+
+    let table = json(&["yesterday", "--by", "day,model"]);
+    let rows = table["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{table:#}");
+    assert_eq!(rows[0]["day"], day.as_str(), "{table:#}");
+    let parts: u64 = ["input", "output", "cacheRead", "cacheWrite"]
+        .iter()
+        .map(|k| rows[0][k].as_u64().unwrap())
+        .sum();
+    assert_eq!(rows[0]["tokens"], parts, "{table:#}");
+    assert!(table["note"].as_str().unwrap().contains("estimate"));
+
+    let one = json(&["--since", &day, "--until", &day, "--model", "OPUS"]);
+    assert_eq!(one["total"]["requests"], 1, "{one:#}");
+    assert_eq!(json(&["all", "--agent", "codex"])["total"]["requests"], 0);
+    assert_eq!(json(&["all", "--account", "1"])["total"]["requests"], 3);
+
+    let text = s.run(&["usage", "yesterday", "--by", "model"]).ok().stdout;
+    assert!(
+        text.contains("TOKENS") && text.contains("Usage for yesterday"),
+        "{text}"
+    );
+    s.run(&["usage", "--since", "yesterday"])
+        .fails(1, "--since takes a day as YYYY-MM-DD");
+    s.run(&["usage", "7d", "--since", &day])
+        .fails(1, "give one or the other");
 }
 
 #[test]

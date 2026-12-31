@@ -20,19 +20,34 @@ use serde::de::DeserializeOwned;
 use slopmax_api::events::Event;
 use slopmax_api::ledger::{
     History, HistoryRange, RequestOutcome, RequestPage, Summary, SummaryBy, SummaryRange,
+    UsageField, UsageTable,
 };
 use slopmax_api::pools::PoolDetail;
 use slopmax_api::report::{AgentWiring, RedeemResult, Report, Section};
 use slopmax_api::requests::{
     AccountAdded, AccountPatch, AddAccount, AgentConnected, AgentDisconnected, ImportRequest,
-    ImportResult, LoginStarted, MakeKey, PasteAddress, RedeemRequest, Shutdown, StartLogin,
-    Stopping,
+    ImportResult, LoginStarted, LoginView, MakeKey, PasteAddress, RedeemRequest, Shutdown,
+    StartLogin, Stopping,
 };
 use slopmax_api::settings::{KeyInfo, LivePatch, NewKey, SettingsView};
 use slopmax_api::tailnet::{Access, TailnetPatch, TailnetView};
 use slopmax_api::{ApiError, PREFIX};
 
 pub use slopmax_api as api;
+
+/// Which usage [`Client::usage_table`] asks for: a range's days, or those
+/// from `since` to `until` (`YYYY-MM-DD`), as the CLI's flags give them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageQuery {
+    pub range: Option<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub by: Vec<UsageField>,
+    /// An account's id.
+    pub account: Option<String>,
+    pub model: Option<String>,
+    pub agent: Option<String>,
+}
 
 /// Which requests [`Client::requests`] asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,6 +410,11 @@ impl Client {
         self.call(Method::POST, "logins", Some(asked)).await
     }
 
+    /// The sign-ins under way and those that ended lately, newest first.
+    pub async fn logins(&self) -> Result<Vec<LoginView>> {
+        self.call(Method::GET, "logins", Self::NONE).await
+    }
+
     /// Hands a sign-in the address the browser landed on, from another
     /// machine.
     pub async fn paste_login(&self, id: &str, address: &str) -> Result<()> {
@@ -449,6 +469,26 @@ impl Client {
     pub async fn usage(&self, range: SummaryRange, by: SummaryBy) -> Result<Summary> {
         let query = format!("usage?range={}&by={}", word(&range), word(&by));
         self.call(Method::GET, &query, Self::NONE).await
+    }
+
+    /// Usage grouped by any fields, over whole days: a range's, or those
+    /// from `since` to `until`.
+    pub async fn usage_table(&self, query: &UsageQuery) -> Result<UsageTable> {
+        let by: Vec<String> = query.by.iter().map(word).collect();
+        let mut path = format!("usage/table?by={}", by.join(","));
+        for (name, value) in [
+            ("range", &query.range),
+            ("since", &query.since),
+            ("until", &query.until),
+            ("account", &query.account),
+            ("model", &query.model),
+            ("agent", &query.agent),
+        ] {
+            if let Some(value) = value {
+                path.push_str(&format!("&{name}={}", escape(value)));
+            }
+        }
+        self.call(Method::GET, &path, Self::NONE).await
     }
 
     pub async fn history(&self, range: HistoryRange) -> Result<History> {

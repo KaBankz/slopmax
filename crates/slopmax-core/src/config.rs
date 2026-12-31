@@ -109,6 +109,9 @@ pub struct Config {
     /// Look for a new slopmax release once a day, for `slopmax status` to
     /// tell.
     pub check_updates: bool,
+    /// Give each agent connected to slopmax a skill that tells it how to
+    /// answer questions about usage and accounts.
+    pub agent_skill: bool,
     /// Proxy for requests to providers (`http://…`, `socks5://…`), in place
     /// of HTTPS_PROXY.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -402,6 +405,7 @@ impl Default for Config {
             warm_windows: false,
             paid_overflow: false,
             check_updates: true,
+            agent_skill: true,
             proxy: None,
             aliases: BTreeMap::new(),
             fallbacks: BTreeMap::new(),
@@ -920,6 +924,11 @@ api_key = "{api_key}"
 # Look for a new slopmax release once a day (one request to github.com),
 # for `slopmax status` to tell. `slopmax update` installs it.
 # check_updates = true
+
+# Add a skill to each agent `slopmax agent connect` points here, so it can
+# answer "how many tokens did I use today?" and add accounts. It is one file,
+# skills/slopmax/SKILL.md in the agent's own directory.
+# agent_skill = true
 
 # Proxy for requests to providers, instead of HTTPS_PROXY:
 #   proxy = "socks5h://127.0.0.1:1080"

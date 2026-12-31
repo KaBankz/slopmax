@@ -11,13 +11,13 @@ Things are nouns with verbs under them, and a noun alone shows its things: `slop
 | `slopmax status` | Accounts, usage windows, and resets (`--watch`, `--refresh`, `--json`) |
 | `slopmax tui` | Open the terminal UI: the dashboard's pages in this terminal |
 | `slopmax dashboard` | Open the dashboard in a browser (`--no-browser` prints its address) |
-| `slopmax login <provider>` | Connect an account: sign in, or enter an API key (shortcut for `account add`) |
+| `slopmax login <provider>` | Connect an account: sign in, or enter an API key (shortcut for `account add`). `--code` and `--wait` finish a sign-in [started without a terminal](setup.md#signing-in-without-a-terminal) |
 | `slopmax account [list]` | The accounts, numbered |
 | `slopmax account add\|import\|adopt` | Connect an account; copy the logins other tools hold; take over refreshing one slopmax follows |
 | `slopmax account use\|rename\|priority\|order` | Prefer an account (`--auto` lets slopmax choose); name it; set its tier; set the order new sessions use accounts in |
 | `slopmax account enable\|disable\|check` | Put an account in or out of rotation; lift slopmax's hold on it and read its usage again |
 | `slopmax account redeem\|remove` | Spend a limit reset; forget an account (both ask first, or take `--yes`) |
-| `slopmax usage [range]` | Token totals and API-equivalent cost (`--by day\|model\|account\|machine`) |
+| `slopmax usage [range]` | Token totals and API-equivalent cost over any days (`--since`, `--until`), grouped by any fields (`--by day,model`) and filtered (`--account`, `--model`, `--agent`) |
 | `slopmax requests [range]` | The requests the proxy answered, newest first (`--failed`, `--account`, `--model`, `-n`) |
 | `slopmax run <agent> [args…]` | Launch Claude Code, Codex, or Grok Build through the proxy (shortcut for `agent run`) |
 | `slopmax agent [list]` | The agents, and whether each points at slopmax |
@@ -41,6 +41,7 @@ Things are nouns with verbs under them, and a noun alone shows its things: `slop
 
 ### For scripts and agents
 
+- [A guide for coding agents](agents.md) covers setting slopmax up and answering questions with it.
 - Commands that print a report take `--json` (each command's help says). Every command that asks first takes `--yes`; without a terminal and without `--yes`, it fails rather than waits.
 - Exit codes: 0 when it worked, 1 when it failed (the error says why), 2 when the command line was wrong. `slopmax doctor` exits 1 when something is broken.
 - `slopmax __usage_spec__` prints the whole command line as a [usage](https://usage.jdx.dev) spec, with each command marked `read`, `write`, or `destructive`; it is checked in as [cli/slopmax.usage.kdl](cli/slopmax.usage.kdl). `usage mcp -f docs/cli/slopmax.usage.kdl` lets an agent look up every command, and what it touches, over MCP.
@@ -65,6 +66,7 @@ Things are nouns with verbs under them, and a noun alone shows its things: `slop
 | `warm_windows`                  | `false`          | Start idle ChatGPT accounts' 5-hour windows as soon as they reset                                                                                 |
 | `paid_overflow`                 | `false`          | Let API keys take over a subscription's models once it is limited                                                                                 |
 | `check_updates`                 | `true`           | Look up the newest release once a day, for `slopmax status` to tell                                                                               |
+| `agent_skill`                   | `true`           | Give each agent `slopmax agent connect` points here a [skill](setup.md#connecting-agents) that tells it how to use slopmax                        |
 | `proxy`                         | none             | Upstream proxy (`http://`, `socks5://`, `socks5h://`), else `HTTPS_PROXY`                                                                         |
 | `[aliases]`, `[fallbacks]`      | none             | Model renames, and models to try once one is limited everywhere ([Models](models.md))                                                             |
 | `[prices]`                      | none             | API prices for `slopmax usage`, beyond the built-in lists                                                                                         |

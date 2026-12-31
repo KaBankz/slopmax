@@ -38,6 +38,7 @@ pub mod route;
 pub mod service;
 pub mod state;
 pub mod summary;
+pub mod table;
 pub mod tailscale;
 #[cfg(test)]
 mod testkit;

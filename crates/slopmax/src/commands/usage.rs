@@ -1,171 +1,229 @@
 //! `slopmax usage`: token totals and API-equivalent cost from the ledger,
-//! by day, model, account, or machine.
+//! over any days, grouped by any of day, hour, model, account, agent,
+//! provider and machine.
 
 use std::collections::HashMap;
 
-use anyhow::{Result, bail};
-use slopmax_client::api::ledger::{SummaryBy, SummaryRange};
+use anyhow::{Context, Result, anyhow, bail};
+use slopmax_client::UsageQuery;
+use slopmax_client::api::ledger::{UsageField, UsageRow, UsageTable};
 
-use super::print_json;
+use super::{Ctx, print_json};
+use crate::cli::{AgentArg, Usage, UsageRange};
 use crate::ui;
-use slopmax_core::account::Store;
-use slopmax_core::config::Config;
 use slopmax_core::summary::{self, Totals};
+use slopmax_core::table::{self, Span};
 use slopmax_core::time::Timestamp;
 use slopmax_core::{human, waste};
 
-/// Prints usage since the start of `range` (`today`, `7d`, `30d`, `90d`,
-/// `all`),
-/// grouped `by` day, model, account, or machine: the hub's, on a machine
-/// that uses one, else this machine's.
-pub async fn run(config: &Config, store: &Store, range: &str, by: &str, json: bool) -> Result<()> {
-    if config.hub.is_some() {
-        return hub(config, range, by, json).await;
-    }
-    local(config, store, range, by, json)
-}
+/// What `cost` is, for a reader of the JSON who has not read the help.
+const COST_NOTE: &str = "cost is an estimate in dollars at API list prices, not what a \
+                         subscription charges; tokens counts input, output, and cache reads \
+                         and writes";
 
-/// The hub's usage, through its API.
-async fn hub(config: &Config, range: &str, by: &str, json: bool) -> Result<()> {
-    let word = |w: &str| serde_json::Value::String(w.to_owned());
-    let Ok(span) = serde_json::from_value::<SummaryRange>(word(range)) else {
-        bail!("unknown range {range:?}; use today, 7d, 30d, 90d, or all");
+/// Prints the usage asked for: the hub's, on a machine that uses one, else
+/// this machine's, read from its ledger.
+pub async fn run(ctx: &Ctx, u: Usage) -> Result<()> {
+    let config = &ctx.config;
+    let by =
+        u.by.iter()
+            .map(|field| serde_json::from_value(field.trim().into()))
+            .collect::<Result<Vec<UsageField>, _>>()
+            .context("--by takes the fields its help lists")?;
+    // The ledger records an account by its id.
+    let account = match &u.account {
+        Some(query) => {
+            let client = super::daemon(config).await?;
+            Some(
+                super::accounts::find(config, &ctx.store, client.as_ref(), query)
+                    .await?
+                    .id,
+            )
+        }
+        None => None,
     };
-    let grouped: SummaryBy = serde_json::from_value(word(by))?;
-    let Some(client) = super::daemon(config).await? else {
-        bail!("the hub isn't answering");
-    };
-    let answer = client.usage(span, grouped).await?;
-    if json {
-        print_json(&answer)?;
-        return Ok(());
-    }
-    let totals = |t: &slopmax_client::api::ledger::Totals| Totals {
-        requests: t.requests,
-        input: t.input,
-        output: t.output,
-        cache_read: t.cache_read,
-        cache_write: t.cache_write,
-        cost: t.cost,
-        unpriced: t.unpriced,
-        failed: t.failed,
-    };
-    let report = summary::Summary {
-        since: answer.since,
-        by: by.to_owned(),
-        rows: answer
-            .rows
-            .iter()
-            .map(|row| (row.key.clone(), totals(&row.totals)))
-            .collect(),
-        total: totals(&answer.total),
-    };
-    print(&report, range, by, true);
-    Ok(())
-}
-
-/// This machine's usage, from its ledger.
-fn local(config: &Config, store: &Store, range: &str, by: &str, json: bool) -> Result<()> {
-    let Some(since) = summary::since(range, Timestamp::now()) else {
-        bail!("unknown range {range:?}; use today, 7d, 30d, 90d, or all");
-    };
-    let names: HashMap<String, String> = store
-        .list()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|a| (a.id.clone(), a.name()))
-        .collect();
-    let report = summary::build(
-        &super::home().usage(),
-        since,
+    let query = UsageQuery {
+        range: u.range.map(|r| r.word().to_owned()),
+        since: u.since.clone(),
+        until: u.until.clone(),
         by,
-        &config.prices,
-        &names,
-        summary::HERE_LOCAL,
-    );
-    let lapsed = waste::read_home(super::home(), since);
-    let left = waste::left(&lapsed, &config.plan_prices, &names);
-
-    if json {
-        let mut value = serde_json::to_value(&report)?;
-        value["left_on_the_table"] = serde_json::to_value(&left)?;
+        account,
+        model: u.model.clone(),
+        agent: u.agent.map(|a| AgentArg::word(a).to_owned()),
+    };
+    // Checked here too, so a wrong day is told in the flags' own words.
+    let span = Span::of(
+        query.range.as_deref(),
+        query.since.as_deref(),
+        query.until.as_deref(),
+        Timestamp::now(),
+    )
+    .map_err(|e| anyhow!(e))?;
+    let from_hub = config.hub.is_some();
+    let (table, left) = if from_hub {
+        let Some(client) = super::daemon(config).await? else {
+            bail!("the hub isn't answering");
+        };
+        (client.usage_table(&query).await?, None)
+    } else {
+        let names: HashMap<String, String> = ctx
+            .store
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (a.id.clone(), a.name()))
+            .collect();
+        // Quota left unused is told of all accounts and up to now.
+        let whole = span.until.is_none()
+            && query.account.is_none()
+            && query.model.is_none()
+            && query.agent.is_none();
+        let left = whole.then(|| {
+            let lapsed = waste::read_home(super::home(), span.since);
+            waste::left(&lapsed, &config.plan_prices, &names)
+        });
+        let asked = table::Query {
+            span,
+            by: query.by.clone(),
+            account: query.account.clone(),
+            model: query.model.clone(),
+            agent: query.agent.clone(),
+        };
+        let table = table::build(
+            &super::home().usage(),
+            &asked,
+            &config.prices,
+            &names,
+            summary::HERE_LOCAL,
+        );
+        (table, left)
+    };
+    if u.json.json {
+        let mut value = serde_json::to_value(&table)?;
+        value["note"] = COST_NOTE.into();
+        if let Some(left) = &left {
+            value["leftOnTheTable"] = serde_json::to_value(left)?;
+        }
         print_json(&value)?;
         return Ok(());
     }
-    if print(&report, range, by, false) {
-        print_left(&left);
+    let period = Period::of(&u);
+    if print(&table, &period, from_hub)
+        && let Some(left) = &left
+    {
+        print_left(left);
     }
     Ok(())
 }
 
-/// Prints `report`, the usage since `range` began grouped `by` something,
-/// read here or from the hub. Returns whether it had any.
-fn print(report: &summary::Summary, range: &str, by: &str, from_hub: bool) -> bool {
-    let (rows, total) = (&report.rows, &report.total);
+/// The days a table covers, as sentences name them.
+struct Period {
+    /// "today", "the last 7 days", "2026-12-14 to 2026-12-20".
+    title: String,
+    /// As it ends "No successful requests …".
+    when: String,
+}
+
+impl Period {
+    fn of(u: &Usage) -> Self {
+        let title = match (&u.since, &u.until) {
+            (Some(since), Some(until)) if since == until => since.clone(),
+            (Some(since), Some(until)) => format!("{since} to {until}"),
+            (Some(since), None) => format!("{since} until now"),
+            (None, Some(until)) => format!("all time up to {until}"),
+            (None, None) => match u.range.unwrap_or(UsageRange::Week) {
+                UsageRange::Today => "today".to_owned(),
+                UsageRange::Yesterday => "yesterday".to_owned(),
+                UsageRange::All => "all time".to_owned(),
+                days => format!("the last {} days", days.word().trim_end_matches('d')),
+            },
+        };
+        let when = match title.as_str() {
+            "today" | "yesterday" => title.clone(),
+            "all time" => "yet".to_owned(),
+            _ => format!("in {title}"),
+        };
+        Self { title, when }
+    }
+}
+
+/// Prints `table`, read here or from the hub. Returns whether it had any
+/// usage.
+fn print(table: &UsageTable, period: &Period, from_hub: bool) -> bool {
+    let total = &table.total;
+    let title = &period.title;
     let logs = if from_hub {
         "`slopmax proxy logs` on the hub"
     } else {
         "`slopmax proxy logs`"
-    };
-    let title = match range {
-        "today" => "today".to_owned(),
-        "all" => "all time".to_owned(),
-        days => format!("the last {} days", days.trim_end_matches('d')),
     };
     if total.requests == 0 && total.failed == 0 {
         println!("No requests recorded for {title}.");
         return false;
     }
     if total.requests == 0 {
-        let when = match range {
-            "today" => "today".to_owned(),
-            "all" => "yet".to_owned(),
-            _ => format!("in {title}"),
-        };
         println!(
-            "No successful requests {when}; {} failed (see {logs}).",
-            total.failed
+            "No successful requests {}; {} failed (see {logs}).",
+            period.when, total.failed
         );
         return false;
     }
     // Rows of only failed requests are all zeros; the note counts them.
-    let rows: Vec<_> = rows.iter().filter(|(_, t)| t.requests > 0).collect();
-    let width = rows
+    let rows: Vec<&UsageRow> = table.rows.iter().filter(|r| r.requests > 0).collect();
+    // The fields grouped by, each as wide as its longest, at least "total".
+    let widths: Vec<usize> = table
+        .by
         .iter()
-        .map(|(k, _)| ui::visible_width(k))
-        .max()
-        .unwrap_or(0)
-        .max(5);
-    let header = by.to_uppercase();
+        .map(|field| {
+            rows.iter()
+                .map(|r| ui::visible_width(table::cell(r, *field)))
+                .chain([heading(*field).len(), 5])
+                .max()
+                .unwrap_or(5)
+        })
+        .collect();
+    let label = |cells: &dyn Fn(usize) -> String| -> String {
+        widths
+            .iter()
+            .enumerate()
+            .map(|(i, width)| ui::pad(&cells(i), *width))
+            .collect::<Vec<_>>()
+            .join("  ")
+    };
     println!(
-        "\n{}  {:>6}  {:>8}  {:>8}  {:>10}  {:>11}  {:>9}",
-        ui::bold(ui::pad(&header, width)),
+        "\n{}  {:>6}  {:>8}  {:>8}  {:>8}  {:>10}  {:>11}  {:>9}",
+        ui::bold(label(&|i| heading(table.by[i]))),
         ui::dim("REQ"),
+        ui::dim("TOKENS"),
         ui::dim("INPUT"),
         ui::dim("OUTPUT"),
         ui::dim("CACHE READ"),
         ui::dim("CACHE WRITE"),
         ui::dim("API COST")
     );
-    let line = |label: &str, t: &Totals| {
+    let line = |label: String, r: &UsageRow| {
         format!(
-            "{}  {:>6}  {:>8}  {:>8}  {:>10}  {:>11}  {:>9}",
-            ui::pad(label, width),
-            t.requests,
-            human::compact(t.input),
-            human::compact(t.output),
-            human::compact(t.cache_read),
-            human::compact(t.cache_write),
-            t.cost_label()
+            "{label}  {:>6}  {:>8}  {:>8}  {:>8}  {:>10}  {:>11}  {:>9}",
+            r.requests,
+            human::compact(r.tokens),
+            human::compact(r.input),
+            human::compact(r.output),
+            human::compact(r.cache_read),
+            human::compact(r.cache_write),
+            cost_label(r)
         )
     };
-    for (label, totals) in rows {
-        println!("{}", line(label, totals));
+    for row in &rows {
+        let label = label(&|i| table::cell(row, table.by[i]).to_owned());
+        println!("{}", line(label, row));
     }
-    println!("{}", ui::bold(line("total", total)));
+    let totals = label(&|i| if i == 0 { "total" } else { "" }.to_owned());
+    println!("{}", ui::bold(line(totals, total)));
     let mut note = format!(
-        "Usage for {title}. API cost is what these requests would cost at API list \
-         prices (Anthropic's and OpenAI's as of 2026-12, and any set in config.toml)."
+        "Usage for {title}. TOKENS adds up input, output, and cache reads and writes. API \
+         cost is what these requests would cost at API list prices, not what a \
+         subscription charges (Anthropic's and OpenAI's prices as of 2026-12, and any set in \
+         config.toml)."
     );
     if total.unpriced > 0 {
         let n = total.unpriced;
@@ -191,6 +249,22 @@ fn print(report: &summary::Summary, range: &str, by: &str, from_hub: bool) -> bo
     }
     println!("\n{}", ui::dim(note));
     true
+}
+
+/// A field's column heading.
+fn heading(field: UsageField) -> String {
+    let word = serde_json::to_value(field).unwrap_or_default();
+    word.as_str().unwrap_or_default().to_uppercase()
+}
+
+fn cost_label(row: &UsageRow) -> String {
+    Totals {
+        requests: row.requests,
+        unpriced: row.unpriced,
+        cost: row.cost,
+        ..Totals::default()
+    }
+    .cost_label()
 }
 
 /// What the weeks that reset left unused, and what that part of the plans

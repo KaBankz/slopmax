@@ -13,7 +13,7 @@ use slopmax_client::api::requests::{
     AccountPatch, AddAccount, ImportOutcome, ImportRequest, ImportSource, RedeemRequest, StartLogin,
 };
 
-use super::{daemon, print_json};
+use super::{daemon, print_json, signin};
 use crate::cli::{AccountAdd, DialectArg};
 use crate::term;
 use crate::ui;
@@ -31,13 +31,21 @@ use slopmax_core::time::Timestamp;
 use slopmax_core::wire::Dialect;
 use slopmax_core::{api, fsx, human};
 
+/// What came of [`login`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Login {
+    Connected,
+    /// Started, with no one at the terminal: the person has yet to sign in.
+    UnderWay,
+}
+
 pub(super) async fn login(
     config: &Config,
     store: &Store,
     provider: ProviderId,
     label: Option<String>,
     mut options: LoginOptions,
-) -> Result<()> {
+) -> Result<Login> {
     let spec = provider.spec();
     if options.device && !spec.device_login() {
         bail!(
@@ -70,25 +78,11 @@ pub(super) async fn login(
         // With none to open, the sign-ins take codes.
         options.no_browser = true;
     }
-    // Without a browser here, a sign-in with no device code takes the code
-    // its page shows, pasted at this terminal: refused before a link is
-    // shown when nothing can be pasted.
-    let pastes = spec.is_subscription() && options.no_browser && !spec.device_login();
-    if pastes && !std::io::stdin().is_terminal() && on_hub {
-        bail!(
-            "slopmax login {provider} needs a terminal to paste the code into; run it in an \
-             interactive shell"
-        );
-    }
-    if pastes && !std::io::stdin().is_terminal() {
-        let source = match provider {
-            ProviderId::Claude => "claude-code",
-            other => other.as_str(),
-        };
-        bail!(
-            "slopmax login {provider} needs a terminal to paste the code into; run it in an \
-             interactive shell, or bring an existing login over with `slopmax account import {source}`"
-        );
+    // With no one to answer here, the proxy keeps the sign-in and later
+    // commands finish it.
+    if spec.is_subscription() && !std::io::stdin().is_terminal() {
+        signin::start(config, provider, label, &options).await?;
+        return Ok(Login::UnderWay);
     }
     if let Credential::Key { optional } = spec.credential {
         let prompt = if optional {
@@ -179,7 +173,7 @@ pub(super) async fn login(
         println!("{}", ui::yellow(notice));
     }
     if !created {
-        return Ok(());
+        return Ok(Login::Connected);
     }
     let note = match spec.billing {
         Billing::Subscription => "Check limits with `slopmax status --refresh`.".to_owned(),
@@ -204,7 +198,7 @@ pub(super) async fn login(
         }
     };
     println!("{}", ui::dim(note));
-    Ok(())
+    Ok(Login::Connected)
 }
 
 /// Connects an account through the daemon: a key or an endpoint at once, a
@@ -951,13 +945,20 @@ pub(super) async fn add(ctx: &super::Ctx, add: AccountAdd) -> Result<()> {
     if endpoint.is_some() && provider != ProviderId::Compat {
         bail!("--url, --dialect, and --models are for `slopmax login compat`");
     }
+    if add.code.is_some() || add.wait {
+        if !provider.spec().is_subscription() {
+            bail!("--code and --wait finish a sign-in to claude, codex, or grok");
+        }
+        return signin::finish(config, provider, add.code.as_deref()).await;
+    }
     let options = LoginOptions {
         device: add.device,
         no_browser: add.no_browser,
         endpoint,
         ..LoginOptions::default()
     };
-    login(config, store, provider, add.label, options).await
+    login(config, store, provider, add.label, options).await?;
+    Ok(())
 }
 
 /// A compatible endpoint from `login compat`'s flags.

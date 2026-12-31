@@ -153,6 +153,70 @@ pub struct Summary {
     pub total: Totals,
 }
 
+/// What a [`UsageTable`] can be grouped by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageField {
+    Day,
+    Hour,
+    Provider,
+    Model,
+    Account,
+    /// The agent that sent it: `claude`, `codex`, `grok`, or `other`.
+    Agent,
+    Machine,
+}
+
+/// One row of a [`UsageTable`]: the fields it is grouped by, then its
+/// totals, all on one level, so a row reads the same whatever the grouping.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UsageRow {
+    /// `2026-12-31`, in the proxy's time zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
+    /// `2026-12-31 14:00`, in the proxy's time zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hour: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Requests answered; the failed ones are apart.
+    pub requests: u64,
+    pub failed: u64,
+    /// Every token: input, output, cache reads and cache writes.
+    pub tokens: u64,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// Dollars at API list prices.
+    pub cost: f64,
+    /// Requests of models with no known price, left out of `cost`.
+    pub unpriced: u64,
+}
+
+/// `GET /usage/table`: usage between two instants, grouped by any fields.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTable {
+    pub since: Instant,
+    /// Where it ends, that instant not included; left out for now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Instant>,
+    pub by: Vec<UsageField>,
+    /// In time order, then the most tokens first.
+    pub rows: Vec<UsageRow>,
+    pub total: UsageRow,
+}
+
 /// One account's unused quota at the resets it saw.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

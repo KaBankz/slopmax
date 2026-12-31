@@ -35,13 +35,33 @@ Every request that reached an account, answered or failed, is recorded in `~/.sl
 
 ```
 $ slopmax usage 7d --by model
-MODEL                 REQ     INPUT    OUTPUT  CACHE READ  CACHE WRITE   API COST
-claude-opus-5-5       412    310.2k    188.0k      102.4M         2.9M     $39.98
-qwen3-coder            96     88.1k     41.7k       12.0M            0          —
-total                 508    398.3k    229.7k      114.4M         2.9M    $39.98+
+MODEL               REQ    TOKENS     INPUT    OUTPUT  CACHE READ  CACHE WRITE   API COST
+claude-opus-5-5     412    105.8M    310.2k    188.0k      102.4M         2.9M     $39.98
+qwen3-coder          96     12.1M     88.1k     41.7k       12.0M            0          —
+total               508    117.9M    398.3k    229.7k      114.4M         2.9M    $39.98+
 ```
 
-`API cost` is what the same tokens would cost on the pay-as-you-go API, at Anthropic's, OpenAI's and xAI's list prices and any you set under `[prices]` in the config. Requests to models without a price are counted apart and marked `+`. Group `--by day`, `model`, `account`, or `machine`, over `today`, `7d`, `30d`, `90d`, or `all`, or print `--json`. `slopmax requests` lists the requests themselves, newest first (`--failed`, `--account`, `--model`, `-n`).
+`TOKENS` adds up the four columns after it. `API cost` is what the same tokens would cost on the pay-as-you-go API, at Anthropic's, OpenAI's and xAI's list prices and any you set under `[prices]` in the config; it isn't what a subscription charges. Requests to models without a price are counted apart and marked `+`.
+
+- **Which days:** `today`, `yesterday`, `7d`, `30d`, `90d`, or `all`, or `--since 2026-12-14 --until 2026-12-20`, both days included. Days are the proxy's own.
+- **Grouped by** any of `day`, `hour`, `model`, `account`, `agent`, `provider`, and `machine`. Several give a row for each combination: `--by day,model`.
+- **Only some:** `--account`, `--model opus` (any model with that in its name), and `--agent codex`.
+
+For a chart or a report, `--json` prints one flat object per row, with the same fields in `total`:
+
+```
+$ slopmax usage --since 2026-12-14 --until 2026-12-20 --by day,model --json
+{
+  "since": "2026-12-14T00:00:00Z",
+  "until": "2026-12-21T00:00:00Z",
+  "by": ["day", "model"],
+  "rows": [
+    { "day": "2026-12-14", "model": "claude-opus-5-5", "requests": 18, "failed": 0, "tokens": 3206032,
+      "input": 34163, "output": 80489, "cacheRead": 2917829, "cacheWrite": 173551, "cost": 3.197831, "unpriced": 0 },
+    …
+```
+
+An agent connected to slopmax knows these commands, so you can also [just ask it](setup.md#connecting-agents). `slopmax requests` lists the requests themselves, newest first (`--failed`, `--account`, `--model`, `-n`).
 
 On a [hub](hub.md), `--by machine` shows which of your machines sent what. A machine is named by its client key, or by its name on your tailnet. The hub's own agents show as `this machine`, or as `hub` when another machine asks.
 
@@ -134,10 +154,12 @@ The dashboard's data is available as JSON under `/slopmax/api`, with the slopmax
 | `GET events`                                   | server-sent events: the report whenever it changes, each request as it is answered, notices, and sign-in progress                      |
 | `GET history?range=today\|7d\|30d\|90d\|all`             | tokens, cost, failovers, caching, and speed over time, by account, model, and agent                                                    |
 | `GET usage?range=…&by=…`                       | totals by day, model, account, or machine                                                                                              |
+| `GET usage/table?…`                            | what `slopmax usage --json` prints, by the same names: `range`, or `since` and `until`; `by=day,model`; `account` (an id), `model`, `agent` |
 | `GET`, `PATCH settings`                        | the settings; `PATCH` takes the live ones as JSON, such as `{"strategy": "round-robin"}`, writes config.toml, and applies them at once |
 | `PATCH`, `DELETE accounts/<id>`                | change an account's label, priority, order or whether it is on, or remove it                                                           |
 | `POST accounts/<id>/pin`, `DELETE pins`        | prefer an account for new sessions, or let slopmax choose again                                                                        |
 | `POST accounts/<id>/redeem`, `…/own`           | redeem a limit reset; have slopmax refresh an imported login itself                                                                    |
+| `GET logins`                                   | the sign-ins under way, what each needs from the person, and how the last ones ended                                                   |
 | `POST accounts`, `POST imports`, `POST logins` | add an API key or a compatible endpoint, import logins, or sign in to a subscription                                                   |
 | `GET`, `POST keys`, `DELETE keys/<name>`       | client keys for other machines, as `slopmax key` makes them (shown once)                                                               |
 | `GET agents`, `POST agents/<id>/connect`       | how Claude Code, Codex, and Grok Build are wired, and wiring them                                                                      |

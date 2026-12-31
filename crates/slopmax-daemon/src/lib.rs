@@ -12,8 +12,8 @@ pub mod supervisor;
 // The engine's modules, under the names the daemon's code uses.
 pub(crate) use slopmax_core::{
     account, agent, api, auth, blocking, browse, config, doctor, error, fsx, history, import,
-    ledger, limits, notify, paths, pool, provider, quota, report, route, state, summary, tailscale,
-    update, usage, waste,
+    ledger, limits, notify, paths, pool, provider, quota, report, route, state, summary, table,
+    tailscale, update, usage, waste,
 };
 pub(crate) use slopmax_core::{ids, log, net, time, wire};
 
@@ -78,6 +78,10 @@ pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 
 /// Serves `home` with `config` until stopped: `slopmax serve`.
 pub async fn run(config: Config, home: Home) -> Result<Stopped> {
+    // After an update, what connected agents were told of slopmax is an
+    // older version's.
+    let agents = home.clone();
+    tokio::task::spawn_blocking(move || agent::skill::refresh(&agents));
     serve(config, home, Origins::default()).await
 }
 

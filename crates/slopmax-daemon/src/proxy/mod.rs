@@ -556,6 +556,26 @@ impl App {
         .await
     }
 
+    /// The usage `query` asks for, read from the ledger.
+    pub async fn usage_table(
+        self: &Arc<Self>,
+        query: crate::table::Query,
+        here: &'static str,
+    ) -> slopmax_api::ledger::UsageTable {
+        let app = Arc::clone(self);
+        crate::blocking::run(move || {
+            let names = app
+                .pool
+                .accounts()
+                .iter()
+                .map(|a| (a.id.clone(), a.name()))
+                .collect();
+            let prices = &app.config().prices;
+            crate::table::build(&app.home.usage(), &query, prices, &names, here)
+        })
+        .await
+    }
+
     /// A page of the ledger's requests from `since` on: the totals counted
     /// from the index kept of the ledger, built the first time, and the rows
     /// read from the hours they are in.

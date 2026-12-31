@@ -221,6 +221,10 @@ Subscriptions (claude, codex, grok) sign in through the provider's own page. API
 - **`--no-browser`** — Print the sign-in address instead of opening a browser
 - **`-h --help`** — Print help
 
+### Without a terminal
+- **`--code <CODE>`** — Finish the sign-in under way with the code its page showed, or the address the browser ended on
+- **`--wait`** — Wait for the sign-in under way to finish
+
 ### Compatible endpoints
 - **`--url <URL>`** — The endpoint's base URL
 - **`--dialect <DIALECT>`** — The API it speaks
@@ -327,6 +331,10 @@ Subscriptions (claude, codex, grok) sign in through the provider's own page. API
 - **`--device`** — Sign in with a code to enter on any device, instead of a browser redirect
 - **`--no-browser`** — Print the sign-in address instead of opening a browser
 - **`-h --help`** — Print help
+
+### Without a terminal
+- **`--code <CODE>`** — Finish the sign-in under way with the code its page showed, or the address the browser ended on
+- **`--wait`** — Wait for the sign-in under way to finish
 
 ### Compatible endpoints
 - **`--url <URL>`** — The endpoint's base URL
@@ -649,24 +657,31 @@ Forget an account
 
 ## `slopmax usage`
 
-- **Usage:** `slopmax usage [-b --by <BY>] [--json] [RANGE]`
+- **Usage:** `slopmax usage [FLAGS] [RANGE]`
 - **Effect:** read-only
 
-Show token usage and what it would have cost on the API
+Show token usage and what it would have cost on the API.
+
+It counts every request the proxy answered, for any account and agent. Days are this machine's own. TOKENS is every token: input, output, and cache reads and writes. The cost is an estimate at API list prices, not what a subscription charges.
 
 ### Arguments
-- **`[RANGE]`** — Which period
+- **`[RANGE]`** — Which period (default: 7d)
 
-  **Choices:** `today`, `7d`, `30d`, `90d`, `all`
-
-  **Default:** `7d`
+  **Choices:** `today`, `yesterday`, `7d`, `30d`, `90d`, `all`
 
 ### Flags
-- **`-b --by <BY>`** — What to group by
+- **`--since <DAY>`** — The first day to count, instead of a period (YYYY-MM-DD)
+- **`--until <DAY>`** — The last day to count, itself included (YYYY-MM-DD)
+- **`-b --by <FIELDS>`** — What to group by; several give a row for each combination, as in day,model
 
-  **Choices:** `day`, `model`, `account`, `machine`
+  **Choices:** `day`, `hour`, `model`, `account`, `agent`, `provider`, `machine`
 
   **Default:** `day`
+- **`--account <ACCOUNT>`** — Only those served by this account
+- **`--model <MODEL>`** — Only models with this in their name, such as opus
+- **`--agent <AGENT>`** — Only those this agent sent
+
+  **Choices:** `claude`, `codex`, `grok`
 - **`--json`** — Print JSON instead of text, for scripts and agents
 - **`-h --help`** — Print help
 
@@ -691,10 +706,28 @@ Show token usage and what it would have cost on the API
 
 ### Examples
 
+**How many tokens went through today**
+
+```
+slopmax usage today
+```
+
 **The last 30 days, by model**
 
 ```
 slopmax usage 30d --by model
+```
+
+**One week, each day by model**
+
+```
+slopmax usage --since 2026-12-14 --until 2026-12-20 --by day,model
+```
+
+**Rows for a chart: one object per day and model**
+
+```
+slopmax usage 30d --by day,model --json
 ```
 
 ## `slopmax requests`

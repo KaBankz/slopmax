@@ -9,6 +9,7 @@ mod doctor;
 mod init;
 mod remote;
 mod requests;
+mod signin;
 mod status;
 mod tailscale;
 mod update;
@@ -365,9 +366,7 @@ async fn dispatch(command: Command, ctx: &Ctx) -> Result<i32> {
                 accounts::remove(config, store, &r.account, r.yes.yes).await?;
             }
         },
-        Command::Usage(u) => {
-            usage::run(config, store, u.range.word(), u.by.word(), u.json.json).await?;
-        }
+        Command::Usage(u) => usage::run(ctx, u).await?,
         Command::Requests(r) => requests::run(ctx, r).await?,
         Command::Run(run) => return agents::run(config, run).await,
         Command::Agent(Agent { json, command }) => match command {
