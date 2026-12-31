@@ -323,6 +323,10 @@ mod tests {
         assert!(Span::of(None, Some("2026-02-02"), Some("2026-02-01"), now).is_err());
         assert!(Span::of(Some("7d"), Some("2026-02-02"), None, now).is_err());
         assert!(Span::of(Some("fortnight"), None, None, now).is_err());
+        for range in crate::summary::RANGES {
+            let span = Span::of(Some(range), None, None, now).unwrap();
+            assert_eq!(Some(span.since), crate::summary::since(range, now));
+        }
     }
 
     #[test]
