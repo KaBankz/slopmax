@@ -926,8 +926,8 @@ api_key = "{api_key}"
 # check_updates = true
 
 # Add a skill to each agent `slopmax agent connect` points here, so it can
-# answer "how many tokens did I use today?" and add accounts. It is one file,
-# skills/slopmax/SKILL.md in the agent's own directory.
+# answer "how many tokens did I use today?" and add accounts. It is one file in
+# the agent's own directory, skills/slopmax-ai-usage-cost-and-accounts/SKILL.md.
 # agent_skill = true
 
 # Proxy for requests to providers, instead of HTTPS_PROXY:

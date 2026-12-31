@@ -183,7 +183,8 @@ fn steps(provider: ProviderId, step: &LoginEvent) -> String {
 {title} sign-in started. It needs the person whose account it is. They can't see this output:
 put what they need in your reply.
 
-1. Send them this whole link, exactly as it is here. It opens in any browser, on any device:
+1. Send them this link. Copy every character: cut short, or with \"...\" in it, it won't work.
+   It opens in any browser, on any device:
 
 {url}
 
@@ -207,7 +208,7 @@ private window lets them pick the one to add.
             } else {
                 (
                     "Ask them to sign in and approve, in a browser on this machine.",
-                    "The link, exactly as it is here",
+                    "The link, to copy with every character",
                 )
             };
             format!(

@@ -1,5 +1,5 @@
 ---
-name: slopmax
+name: slopmax-ai-usage-cost-and-accounts
 description: Answers questions about this machine's AI usage and accounts with the `slopmax` command. Use it when the user asks how many tokens they used or spent, what their Claude, Codex, Grok or other AI use cost (today, yesterday, this week, any dates, by model, account or agent), how much quota is left or when a limit resets, or wants a report or chart of any of that. Also use it to add, remove or switch Claude, ChatGPT and Grok accounts, and when requests through slopmax fail.
 metadata:
   managed-by: slopmax
@@ -41,7 +41,7 @@ slopmax login claude --code 'CODE'     # finishes it, when the page gave them a 
 slopmax login claude --wait            # finishes it, when there is no code to bring back
 ```
 
-Follow what the first command prints. The person can't see that output, so put the whole link in your reply, exactly as printed. Then end your turn and wait for their answer.
+Follow what the first command prints. The person can't see that output, so put the link in your reply with every character; cut short, it won't work. Then end your turn and wait for their answer.
 
 `slopmax account` lists the accounts. `slopmax account --help` covers removing, naming, ordering and turning them off.
 

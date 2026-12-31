@@ -281,7 +281,8 @@ fn nothing_connected(plan: &Plan, waiting: &[ProviderId]) -> String {
             let ids: Vec<&str> = list.iter().map(|a| a.id()).collect();
             format!(" --agents {}", ids.join(","))
         }
-        _ => String::new(),
+        Some(_) => " --agents none".to_owned(),
+        None => String::new(),
     };
     if !waiting.is_empty() {
         let finish: Vec<String> = waiting
@@ -294,39 +295,54 @@ fn nothing_connected(plan: &Plan, waiting: &[ProviderId]) -> String {
             finish.join(", ")
         );
     }
-    let mut lines =
-        vec!["no accounts are connected, so there is nothing to proxy. Add one of:".to_owned()];
-    let here: Vec<&dyn Agent> = AGENTS
+    // Logins that are here for the taking, of the agents asked for: one
+    // command to run, since a list of ways reads as a question to pass on.
+    let here: Vec<(&'static str, &dyn Agent)> = AGENTS
         .iter()
         .copied()
-        .filter(|a| a.has_login(super::home()))
+        .filter(|agent| {
+            plan.agents
+                .as_ref()
+                .is_none_or(|asked| asked.is_empty() || asked.iter().any(|a| a.id() == agent.id()))
+        })
+        .filter_map(|agent| {
+            // By the name `--import` has for the tool.
+            let source = match agent.provider() {
+                ProviderId::Claude => "claude-code",
+                ProviderId::Codex => "codex",
+                _ => return None,
+            };
+            agent.has_login(super::home()).then_some((source, agent))
+        })
         .collect();
-    for agent in &here {
-        // Imported by the name the tool goes by there.
-        let source = match agent.provider() {
-            ProviderId::Claude => "claude-code",
-            ProviderId::Codex => "codex",
-            _ => continue,
-        };
-        lines.push(format!(
-            "  slopmax setup --yes --import {source} --agents {}   {} is signed in here: use its login, with no new sign-in",
-            agent.id(),
-            agent.title()
-        ));
+    let others = "--import cliproxyapi uses CLIProxyAPI's logins, and --keys-from-env adds \
+                  ANTHROPIC_API_KEY, OPENAI_API_KEY, and XAI_API_KEY.";
+    if here.is_empty() {
+        return format!(
+            "no account is connected yet, and no agent is signed in here. Sign in to one:\n\n  \
+             slopmax setup --yes --login claude{wiring}\n\n\
+             It prints a link for the person whose account it is. codex and grok work the same \
+             way. {others}"
+        );
     }
-    lines.push(
-        "  --import claude-code,codex   use the logins Claude Code and Codex have here".to_owned(),
-    );
-    lines.push("  --import cliproxyapi         use CLIProxyAPI's logins".to_owned());
-    lines.push(
-        "  --login claude,codex,grok    sign in: prints a link for the person whose account it is"
-            .to_owned(),
-    );
-    lines.push(
-        "  --keys-from-env              add ANTHROPIC_API_KEY, OPENAI_API_KEY, XAI_API_KEY"
-            .to_owned(),
-    );
-    lines.join("\n")
+    let join = |parts: Vec<&str>, with: &str| parts.join(with);
+    let titles = join(here.iter().map(|(_, a)| a.title()).collect(), " and ");
+    let sources = join(here.iter().map(|(source, _)| *source).collect(), ",");
+    let wiring = match &plan.agents {
+        Some(none) if none.is_empty() => wiring,
+        _ => format!(
+            " --agents {}",
+            join(here.iter().map(|(_, a)| a.id()).collect(), ",")
+        ),
+    };
+    format!(
+        "no account is connected yet, but {titles} {} signed in here. This uses that login and \
+         finishes the setup, with nothing for anyone to sign in to:\n\n  \
+         slopmax setup --yes --import {sources}{wiring}\n\n\
+         For another account, `--login claude` (or codex, grok) in place of `--import` prints a \
+         link to sign in with. {others}",
+        if here.len() == 1 { "is" } else { "are" }
+    )
 }
 
 /// On a first run with Tailscale here, looks for slopmax on the user's

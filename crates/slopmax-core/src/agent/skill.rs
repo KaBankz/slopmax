@@ -15,12 +15,16 @@ use crate::paths::Home;
 
 /// The skill, for every agent alike.
 pub const TEXT: &str = include_str!("skill.md");
+/// Its name, and its directory's, which agents need to match. Codex shows
+/// its model the names of skills alone, without what they are for, so the
+/// name itself says what to ask slopmax.
+const NAME: &str = "slopmax-ai-usage-cost-and-accounts";
 /// The line that says the file is slopmax's to rewrite and remove.
 const MARK: &str = "managed-by: slopmax";
 
 /// Where `agent` looks for the skill.
 pub fn path(agent: &dyn Agent, home: &Home) -> PathBuf {
-    agent.skills(home).join("slopmax").join("SKILL.md")
+    agent.skills(home).join(NAME).join("SKILL.md")
 }
 
 /// The file's text, when it is there.
@@ -99,7 +103,7 @@ mod tests {
         assert!(!has(&ClaudeCode, &home), "refresh adds none");
 
         let file = write(&ClaudeCode, &home).unwrap().unwrap();
-        assert!(file.ends_with("skills/slopmax/SKILL.md"));
+        assert!(file.ends_with(Path::new("skills").join(NAME).join("SKILL.md")));
         assert!(has(&ClaudeCode, &home) && !has(&Codex, &home));
 
         std::fs::write(&file, format!("---\nmetadata:\n  {MARK}\n---\nold")).unwrap();
@@ -129,7 +133,8 @@ mod tests {
         let mut parts = TEXT.splitn(3, "---\n");
         assert_eq!(parts.next(), Some(""));
         let front = parts.next().unwrap();
-        assert!(front.starts_with("name: slopmax\n"));
+        assert!(front.starts_with(&format!("name: {NAME}\n")));
+        assert!(NAME.len() <= 64);
         let description = front
             .lines()
             .find_map(|l| l.strip_prefix("description: "))

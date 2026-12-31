@@ -908,8 +908,9 @@ fn setup_wires_the_agents_and_undo_restores_their_files_exactly() {
     assert!(doctor.contains("Claude Code"), "{doctor}");
 
     // Each is told what slopmax can answer, until it is disconnected.
-    let skill = s.claude.join("skills/slopmax/SKILL.md");
-    assert!(skill.is_file() && s.codex.join("skills/slopmax/SKILL.md").is_file());
+    let file = "skills/slopmax-ai-usage-cost-and-accounts/SKILL.md";
+    let skill = s.claude.join(file);
+    assert!(skill.is_file() && s.codex.join(file).is_file());
     assert!(!doctor.contains("doesn't know it can"), "{doctor}");
     std::fs::remove_file(&skill).unwrap();
     let doctor = s.run(&["doctor"]).stdout;
@@ -1540,8 +1541,8 @@ fn an_unattended_setup_says_what_to_run_next() {
     let s = Sandbox::new("unattended");
     let out = s
         .run(&["setup", "--yes"])
-        .fails(1, "--login claude,codex,grok");
-    assert!(!out.stderr.contains("is signed in here"), "{out:?}");
+        .fails(1, "slopmax setup --yes --login claude");
+    assert!(out.stderr.contains("no agent is signed in here"), "{out:?}");
     // The sign-in it was asked for is under way, and it says how to go on.
     let out = s
         .run(&["setup", "--yes", "--login", "claude", "--agents", "claude"])
@@ -1556,10 +1557,19 @@ fn an_unattended_setup_says_what_to_run_next() {
         r#"{"claudeAiOauth":{"accessToken":"t","refreshToken":"r","expiresAt":4102444800000}}"#,
     )
     .unwrap();
-    s.run(&["setup", "--yes"]).fails(
+    let out = s.run(&["setup", "--yes"]).fails(
         1,
         "slopmax setup --yes --import claude-code --agents claude",
     );
+    assert!(
+        out.stderr.contains("Claude Code is signed in here"),
+        "{out:?}"
+    );
+    s.run(&["setup", "--yes", "--agents", "none"])
+        .fails(1, "slopmax setup --yes --import claude-code --agents none");
+    // Asked for Codex alone, Claude Code's is no answer.
+    s.run(&["setup", "--yes", "--agents", "codex"])
+        .fails(1, "no agent is signed in here");
 }
 
 #[test]
@@ -2108,8 +2118,12 @@ fn unattended_setup_with_nothing_to_pool_fails_and_says_what_to_add() {
         assert!(out.stdout.contains("slopmax setup"), "{out:?}");
         assert!(!out.stdout.contains("Routing"), "{out:?}");
         let stderr = &out.stderr;
-        assert!(stderr.contains("no accounts are connected"), "{out:?}");
-        assert!(stderr.contains("--import claude-code,codex"), "{out:?}");
+        assert!(stderr.contains("no account is connected yet"), "{out:?}");
+        assert!(
+            stderr.contains("slopmax setup --yes --login claude"),
+            "{out:?}"
+        );
+        assert!(stderr.contains("--import cliproxyapi"), "{out:?}");
         assert!(stderr.contains("--keys-from-env"), "{out:?}");
     }
     assert_eq!(s.stub_calls(), "");

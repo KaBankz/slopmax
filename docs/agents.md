@@ -67,7 +67,7 @@ slopmax login claude
 
 It prints a link and returns at once, and the proxy keeps the sign-in open for 30 minutes. Then:
 
-1. Put the whole link in your reply, exactly as printed. The person can't see the output of your commands, so "the link above" means nothing to them.
+1. Put the link in your reply, with every character: cut short or with "..." in it, it won't work. The person can't see the output of your commands, so "the link above" means nothing to them.
 2. End your turn and wait for them.
 3. Finish with the command it printed:
    - `slopmax login claude --code 'CODE'` when the page showed them a code.

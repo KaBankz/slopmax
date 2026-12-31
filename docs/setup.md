@@ -70,7 +70,7 @@ slopmax                        # every account's usage and status
 | `eval "$(slopmax agent env <agent>)"` | exports that environment in the current shell       | defines a `codex` function that goes through `slopmax run` | exports that environment in the current shell                 |
 | `slopmax agent connect <agent>`       | writes the `env` block of `~/.claude/settings.json` | adds and selects a provider in `~/.codex/config.toml`      | sets the chat proxy and auth command in `~/.grok/config.toml` |
 
-`agent connect` also gives the agent a skill, `skills/slopmax/SKILL.md` in its own directory, so that it answers "how many tokens did I use today?" from slopmax and knows how to add an account. The proxy keeps the skill up to date, `agent disconnect` removes it, and `agent_skill = false` in the config leaves it out.
+`agent connect` also gives the agent a skill, `skills/slopmax-ai-usage-cost-and-accounts/SKILL.md` in its own directory, so that it answers "how many tokens did I use today?" from slopmax and knows how to add an account. The proxy keeps the skill up to date, `agent disconnect` removes it, and `agent_skill = false` in the config leaves it out.
 
 `slopmax agent disconnect <agent>` puts back exactly what `connect` replaced. The edited file then holds the slopmax key, so `connect` keeps it private (mode 0600). `slopmax agent` lists the agents and whether each is connected.
 
