@@ -19,10 +19,10 @@ slopmax setup       # or just `slopmax`, the first time
 Paste this into Claude Code, Codex, or another coding agent:
 
 ```
-Read https://slopmax.sh/agents.md and set up slopmax for Claude Code.
+Read https://slopmax.sh/agents.md and set up slopmax for me.
 ```
 
-[That guide](agents.md) has the agent install slopmax, connect your accounts and agents, and check the result. When an account needs signing in, it gives you a link.
+[That guide](agents.md) has the agent install slopmax, ask which accounts you want in it, connect them and your agents, and check the result. When an account needs signing in, it gives you a link.
 
 ### Unattended
 

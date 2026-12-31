@@ -29,10 +29,10 @@ Then run `slopmax setup`, and you're done. To watch a session move between accou
 Or have your coding agent do it. Paste this into Claude Code, Codex, or any other:
 
 ```
-Read https://slopmax.sh/agents.md and set up slopmax for Claude Code.
+Read https://slopmax.sh/agents.md and set up slopmax for me.
 ```
 
-It installs and connects everything, and hands you a link when you need to sign in.
+It asks which accounts to use, sets everything up, and hands you a link when you need to sign in.
 
 ## Why slopmax
 

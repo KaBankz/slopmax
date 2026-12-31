@@ -1542,10 +1542,14 @@ fn an_unattended_setup_says_what_to_run_next() {
     let out = s
         .run(&["setup", "--yes"])
         .fails(1, "slopmax setup --yes --login claude");
-    assert!(out.stderr.contains("no agent is signed in here"), "{out:?}");
+    assert!(out.stderr.contains("ask them"), "{out:?}");
+    assert!(!out.stderr.contains("signed in here"), "{out:?}");
     // The sign-in it was asked for is under way, and it says how to go on.
+    // (Over SSH, so that it opens no browser on a machine that has one.)
+    let sign_in = ["setup", "--yes", "--login", "claude", "--agents", "claude"];
+    let child = s.command(&sign_in).env("SSH_CONNECTION", "x").spawn();
     let out = s
-        .run(&["setup", "--yes", "--login", "claude", "--agents", "claude"])
+        .finish(child.unwrap())
         .fails(1, "slopmax setup --yes --agents claude");
     assert!(out.stdout.contains("https://claude.ai/oauth/"), "{out:?}");
     assert!(out.stdout.contains("--code 'CODE'"), "{out:?}");
@@ -1557,10 +1561,9 @@ fn an_unattended_setup_says_what_to_run_next() {
         r#"{"claudeAiOauth":{"accessToken":"t","refreshToken":"r","expiresAt":4102444800000}}"#,
     )
     .unwrap();
-    let out = s.run(&["setup", "--yes"]).fails(
-        1,
-        "slopmax setup --yes --import claude-code --agents claude",
-    );
+    let out = s
+        .run(&["setup", "--yes"])
+        .fails(1, "slopmax setup --yes --import claude-code\n");
     assert!(
         out.stderr.contains("Claude Code is signed in here"),
         "{out:?}"
@@ -1568,8 +1571,8 @@ fn an_unattended_setup_says_what_to_run_next() {
     s.run(&["setup", "--yes", "--agents", "none"])
         .fails(1, "slopmax setup --yes --import claude-code --agents none");
     // Asked for Codex alone, Claude Code's is no answer.
-    s.run(&["setup", "--yes", "--agents", "codex"])
-        .fails(1, "no agent is signed in here");
+    let out = s.run(&["setup", "--yes", "--agents", "codex"]);
+    assert!(!out.stderr.contains("signed in here"), "{out:?}");
 }
 
 #[test]

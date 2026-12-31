@@ -8,7 +8,7 @@ slopmax is an open-source (MIT) command-line program. It runs a small proxy on t
 
 - **Where data goes:** requests go from the machine to the provider's own API, as before. There is no slopmax server. Sign-ins are kept in `~/.slopmax`, readable by the user alone.
 - **What it changes:** it adds the binary in `~/.local/bin`, `~/.slopmax`, a login service, and settings plus a skill in each connected agent's own directory. `slopmax agent disconnect <agent>` puts the agent's settings back, and `slopmax proxy uninstall` removes the service.
-- **What to tell the user:** using several subscriptions together may conflict with a provider's terms. Anthropic allows Claude subscriptions in Claude Code only, and slopmax serves them to nothing else. Say so once. Which accounts to connect is the user's decision.
+- **What to tell the user:** using several subscriptions together may conflict with a provider's terms. Anthropic allows Claude subscriptions in Claude Code only, and slopmax serves them to nothing else. Say so once, when you ask which accounts to use.
 
 ## Set it up
 
@@ -23,27 +23,39 @@ export PATH="$HOME/.local/bin:$PATH"
 
 The script checks the download's SHA-256 and needs no root ([source](https://github.com/KaBankz/slopmax/blob/master/install.sh)). For Windows, see [Installing](https://github.com/KaBankz/slopmax/blob/master/docs/install.md#windows).
 
-### 2. Connect an account and the agent
+### 2. Ask which accounts to use
 
-Pick the line that fits. For Codex, write `codex` in place of both `claude-code` and `claude`.
+This is the user's choice, so ask before you connect anything. Skip the question only if they already told you which accounts they want.
 
-**The user is already signed in to Claude Code on this machine.** This uses that login, so nobody has to sign in:
-
-```sh
-slopmax setup --yes --import claude-code --agents claude
-```
-
-**They are not signed in, or want to use another account:**
+First see what is here:
 
 ```sh
-slopmax setup --yes --login claude --agents claude
+slopmax setup --yes
 ```
 
-It prints a link. Go on with [Signing in](#signing-in), then run `slopmax setup --yes --agents claude` to finish.
+With no account connected yet, it changes nothing. It names the agents that are already signed in on this machine, and the command that uses their logins. Then ask one short question and end your turn, for example:
 
-If you don't know which one fits, run `slopmax setup --yes`. It changes nothing when there is no account to use, and prints the command for the logins it finds.
+> Which accounts should slopmax use? Claude Code and Codex are signed in here, so I can use those two as they are. You can also add other Claude, ChatGPT or Grok accounts, as many as you like: I'll give you a link to sign in to each. Pooling several subscriptions may conflict with a provider's terms, so which to add is up to you.
 
-### 3. Check it
+Name only the logins it found.
+
+### 3. Connect them
+
+**Logins already on this machine.** Nobody has to sign in. Leave out what the user didn't choose:
+
+```sh
+slopmax setup --yes --import claude-code,codex
+```
+
+**Every other account** takes a sign-in by the user, one account at a time. Follow [Signing in](#signing-in) for each, then run this once to finish:
+
+```sh
+slopmax setup --yes
+```
+
+Setup points each agent installed here at slopmax, if one of the accounts can serve it, and starts the proxy at login. `--agents claude` limits it to the agents you name.
+
+### 4. Check it
 
 ```sh
 slopmax doctor
@@ -51,11 +63,12 @@ slopmax doctor
 
 It prints the command that fixes each problem it finds. Lines about agents the user didn't ask for can be ignored.
 
-### 4. Tell the user
+### 5. Tell the user
 
-- Restart Claude Code (or Codex, or Grok Build), so it reads its new settings. The session you are in may need it too.
+- Which accounts and agents are connected.
+- To restart those agents, so they read their new settings. The session you are in may need it too.
 - `slopmax` shows their accounts and limits, and `slopmax dashboard` opens the same in a browser.
-- One account works, but there is nothing to switch to until there is a second one. Offer to add it.
+- With one account there is nothing to switch to yet. Offer to add another.
 
 ## Signing in
 

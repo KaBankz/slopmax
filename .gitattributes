@@ -1,0 +1,3 @@
+# Compiled into the binary and written for agents to read, whose front matter
+# needs plain line endings.
+crates/slopmax-core/src/agent/skill.md text eol=lf

@@ -273,8 +273,8 @@ fn step(title: &str) {
     println!("\n{}", ui::bold(title));
 }
 
-/// Why an unattended setup stopped with no account, and what to run next:
-/// first the logins that are here for the taking.
+/// Why an unattended setup stopped with no account: what to ask the person,
+/// and the command for each answer.
 fn nothing_connected(plan: &Plan, waiting: &[ProviderId]) -> String {
     let wiring = match &plan.agents {
         Some(list) if !list.is_empty() => {
@@ -295,8 +295,9 @@ fn nothing_connected(plan: &Plan, waiting: &[ProviderId]) -> String {
             finish.join(", ")
         );
     }
-    // Logins that are here for the taking, of the agents asked for: one
-    // command to run, since a list of ways reads as a question to pass on.
+    // Logins that are here for the taking, of the agents asked for, unless
+    // `--import none` declined them.
+    let declined = plan.import.as_ref().is_some_and(Vec::is_empty);
     let here: Vec<(&'static str, &dyn Agent)> = AGENTS
         .iter()
         .copied()
@@ -312,37 +313,36 @@ fn nothing_connected(plan: &Plan, waiting: &[ProviderId]) -> String {
                 ProviderId::Codex => "codex",
                 _ => return None,
             };
-            agent.has_login(super::home()).then_some((source, agent))
+            (!declined && agent.has_login(super::home())).then_some((source, agent))
         })
         .collect();
-    let others = "--import cliproxyapi uses CLIProxyAPI's logins, and --keys-from-env adds \
-                  ANTHROPIC_API_KEY, OPENAI_API_KEY, and XAI_API_KEY.";
-    if here.is_empty() {
-        return format!(
-            "no account is connected yet, and no agent is signed in here. Sign in to one:\n\n  \
-             slopmax setup --yes --login claude{wiring}\n\n\
-             It prints a link for the person whose account it is. codex and grok work the same \
-             way. {others}"
+    let mut text = "no account is connected yet. Which to use is up to the person whose accounts they are: ask \
+                    them, unless they have said. Any number of Claude, ChatGPT, and Grok accounts can \
+                    be added.\n\n"
+        .to_owned();
+    if !here.is_empty() {
+        let titles: Vec<&str> = here.iter().map(|(_, a)| a.title()).collect();
+        let sources: Vec<&str> = here.iter().map(|(source, _)| *source).collect();
+        text += &format!(
+            "{} {} signed in here. To use {}, with nothing to sign in to:\n  \
+             slopmax setup --yes --import {}{wiring}\n\n",
+            titles.join(" and "),
+            if here.len() == 1 { "is" } else { "are" },
+            if here.len() == 1 {
+                "that login"
+            } else {
+                "those logins"
+            },
+            sources.join(","),
         );
     }
-    let join = |parts: Vec<&str>, with: &str| parts.join(with);
-    let titles = join(here.iter().map(|(_, a)| a.title()).collect(), " and ");
-    let sources = join(here.iter().map(|(source, _)| *source).collect(), ",");
-    let wiring = match &plan.agents {
-        Some(none) if none.is_empty() => wiring,
-        _ => format!(
-            " --agents {}",
-            join(here.iter().map(|(_, a)| a.id()).collect(), ",")
-        ),
-    };
-    format!(
-        "no account is connected yet, but {titles} {} signed in here. This uses that login and \
-         finishes the setup, with nothing for anyone to sign in to:\n\n  \
-         slopmax setup --yes --import {sources}{wiring}\n\n\
-         For another account, `--login claude` (or codex, grok) in place of `--import` prints a \
-         link to sign in with. {others}",
-        if here.len() == 1 { "is" } else { "are" }
-    )
+    text += &format!(
+        "To sign in to an account (claude, codex, or grok), which prints a link for them:\n  \
+         slopmax setup --yes --login claude{wiring}\n\n\
+         --import cliproxyapi uses CLIProxyAPI's logins, and --keys-from-env adds \
+         ANTHROPIC_API_KEY, OPENAI_API_KEY, and XAI_API_KEY."
+    );
+    text
 }
 
 /// On a first run with Tailscale here, looks for slopmax on the user's
