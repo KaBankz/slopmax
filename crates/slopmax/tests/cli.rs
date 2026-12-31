@@ -1522,17 +1522,17 @@ fn a_sign_in_without_a_terminal_is_finished_by_later_commands() {
     let again = s.run(&["login", "claude", "--no-browser"]).ok();
     assert_eq!(link(&again), first);
 
-    // A code from another sign-in ends it, and a new one has a new link.
+    // So does a code with a character of it changed, or from an older link.
     s.run(&["login", "claude", "--code", "code#another-state"])
-        .fails(1, "belongs to an earlier sign-in");
-    let other = s.run(&["login", "claude", "--no-browser"]).ok();
-    assert_ne!(link(&other), first);
+        .fails(1, "doesn't match this sign-in");
+    let again = s.run(&["login", "claude", "--no-browser"]).ok();
+    assert_eq!(link(&again), first);
 
     // Another label is another account's sign-in.
     let labelled = s
         .run(&["login", "claude", "--no-browser", "--label", "work"])
         .ok();
-    assert_ne!(link(&labelled), link(&other));
+    assert_ne!(link(&labelled), first);
     s.run(&["proxy", "stop"]).ok();
 }
 

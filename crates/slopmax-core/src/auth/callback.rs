@@ -116,7 +116,12 @@ pub async fn receive(
 ) -> Result<Callback> {
     let (tx, redirects) = mpsc::channel::<Result<Callback>>(4);
     let server = match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await {
-        Ok(listener) => Some(tokio::spawn(serve(listener, path, tx))),
+        Ok(listener) => Some(tokio::spawn(serve(
+            listener,
+            path,
+            expected_state.to_owned(),
+            tx,
+        ))),
         Err(e) => {
             // No redirect can arrive, so waiting ends once pastes do too.
             drop(tx);
@@ -127,11 +132,11 @@ pub async fn receive(
         }
     };
     let busy = format!("port {port} is busy and no redirect address can be pasted");
-    let result = wait(redirects, prompt, &busy, again).await;
+    let result = wait(redirects, prompt, expected_state, &busy, again).await;
     if let Some(server) = server {
         server.abort();
     }
-    checked(result?, expected_state, again)
+    result
 }
 
 /// Waits for a code pasted into `prompt` (or an address carrying one), and
@@ -146,17 +151,16 @@ pub async fn receive_pasted(
     let stuck = format!(
         "nothing can be pasted into this sign-in, so it can't finish; run `{again}` in an interactive shell"
     );
-    checked(
-        wait(redirects, prompt, &stuck, again).await?,
-        expected_state,
-        again,
-    )
+    wait(redirects, prompt, expected_state, &stuck, again).await
 }
 
 /// The first usable code from a redirect or a paste, within the time limit.
+/// One that isn't this sign-in's is told of and waited past: a mistyped
+/// character shouldn't cost the person another sign-in.
 async fn wait(
     mut redirects: mpsc::Receiver<Result<Callback>>,
     prompt: &mut Prompt,
+    expected_state: &str,
     stuck: &str,
     again: &str,
 ) -> Result<Callback> {
@@ -168,7 +172,7 @@ async fn wait(
                     if line.trim().is_empty() {
                         continue;
                     }
-                    parse_pasted(&line)
+                    parse_pasted(&line).and_then(|c| checked(c, expected_state))
                 }
                 else => bail!("{stuck}"),
             };
@@ -188,25 +192,32 @@ async fn wait(
     })?
 }
 
-fn checked(callback: Callback, expected_state: &str, again: &str) -> Result<Callback> {
+fn checked(callback: Callback, expected_state: &str) -> Result<Callback> {
     match callback.state.as_deref() {
         Some(state) if state != expected_state => bail!(
-            "that code belongs to an earlier sign-in; run `{again}` again and use the newest link"
+            "that code doesn't match this sign-in: a character of it changed on the way, or it came from an older link; paste it again exactly as the page shows it"
         ),
         _ => Ok(callback),
     }
 }
 
-async fn serve(listener: TcpListener, path: &'static str, tx: mpsc::Sender<Result<Callback>>) {
+async fn serve(
+    listener: TcpListener,
+    path: &'static str,
+    expected_state: String,
+    tx: mpsc::Sender<Result<Callback>>,
+) {
     let handler = move |request: Request| {
-        let tx = tx.clone();
+        let (tx, expected_state) = (tx.clone(), expected_state.clone());
         async move {
             if request.uri().path() != path {
                 let mut response = Response::new(body::empty());
                 *response.status_mut() = StatusCode::NOT_FOUND;
                 return response;
             }
-            let result = parse_query(request.uri().query().unwrap_or_default()).into_callback();
+            let result = parse_query(request.uri().query().unwrap_or_default())
+                .into_callback()
+                .and_then(|c| checked(c, &expected_state));
             let page = if result.is_ok() {
                 SUCCESS_PAGE
             } else {
@@ -424,18 +435,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_foreign_state_is_refused() {
-        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = held.local_addr().unwrap().port();
+    async fn a_foreign_state_is_refused_and_the_sign_in_goes_on() {
+        let port = free_port();
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut prompt = Prompt::new(|_| {}).with_pasted(rx);
-        tx.send("code=abc&state=evil".into()).unwrap();
-        let err = receive(port, "/cb", "st", "slopmax login claude", &mut prompt)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "that code belongs to an earlier sign-in; run `slopmax login claude` again and use the newest link"
+        let (prompt, events) = recording();
+        let mut prompt = prompt.with_pasted(rx);
+        let waiting = tokio::spawn(async move {
+            receive(port, "/cb", "st", "slopmax login claude", &mut prompt).await
+        });
+
+        let (_, page) = get(&format!("http://127.0.0.1:{port}/cb?code=abc&state=evil")).await;
+        assert!(page.contains("Authorization failed"));
+        // A mistyped code, then the right one.
+        tx.send("abc#ts".into()).unwrap();
+        tx.send("abc#st".into()).unwrap();
+
+        let callback = waiting.await.unwrap().unwrap();
+        assert_eq!(callback.state.as_deref(), Some("st"));
+        let notices = notices(&events);
+        assert_eq!(notices.len(), 2);
+        assert!(
+            notices
+                .iter()
+                .all(|n| n.starts_with("that code doesn't match this sign-in"))
         );
     }
 

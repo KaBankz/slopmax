@@ -18,6 +18,7 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 - Without a terminal, `slopmax login codex` and `slopmax login grok` return once they have printed the code, instead of waiting for it to be entered. `--wait` waits.
 - `slopmax setup --yes` with no account to use names the logins it finds on the machine, with the command that takes them.
 - A sign-in stays open for 30 minutes, up from 10.
+- A sign-in code that was mistyped, or came from an older link, no longer ends the sign-in. slopmax says so, and the same link and code still work.
 
 ## [0.30.0] - 2026-12-31
 
