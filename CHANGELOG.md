@@ -4,6 +4,8 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-31
+
 ### Added
 
 - Your coding agent can set slopmax up. Paste `Read https://slopmax.sh/agents.md and set up slopmax for me.` into it: [the guide](docs/agents.md) has it install slopmax, ask which accounts you want in it, connect them and your agents, and check the result.
@@ -960,7 +962,8 @@ The first version.
 - `slopmax run`, `env`, and `setup` (with `--undo`) connect Claude Code and Codex.
 - Adapted Claude requests to the serving account (`metadata.user_id` and the billing-header checksum). 0.2.0 removed this.
 
-[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/KaBankz/slopmax/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/KaBankz/slopmax/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/KaBankz/slopmax/compare/v0.29.5...v0.30.0
 [0.29.5]: https://github.com/KaBankz/slopmax/compare/v0.29.4...v0.29.5
 [0.29.4]: https://github.com/KaBankz/slopmax/compare/v0.29.3...v0.29.4
