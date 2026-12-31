@@ -2316,6 +2316,39 @@ fn setup_follows_cliproxyapi_or_takes_over_with_own() {
 }
 
 #[test]
+fn unattended_setup_with_an_account_signs_in_to_the_next_one_last() {
+    let s = Sandbox::new("init-and-login");
+    write(
+        &s.home.join(".cli-proxy-api/codex-a.json"),
+        &json!({"type": "codex", "access_token": "tok-a", "refresh_token": "ref-a",
+                "email": "a@x.dev", "account_id": "ws-a"})
+        .to_string(),
+    );
+    let args = [
+        "setup",
+        "--yes",
+        "--import",
+        "cliproxyapi",
+        "--login",
+        "claude",
+        "--agents",
+        "none",
+    ];
+    // Over SSH, so that it opens no browser on a machine that has one.
+    let child = s.command(&args).env("SSH_CONNECTION", "x").spawn();
+    let out = s.finish(child.unwrap()).ok();
+    // The login service replaces the proxy, and with it any sign-in.
+    let (done, link) = (
+        out.stdout.find("Done."),
+        out.stdout.find("https://claude.ai/oauth/"),
+    );
+    assert!(done.is_some() && done < link, "{out:?}");
+    s.run(&["login", "claude", "--code", "code#another-state"])
+        .fails(1, "doesn't match this sign-in");
+    s.run(&["proxy", "stop"]).ok();
+}
+
+#[test]
 fn unattended_setup_that_misses_part_of_what_was_asked_says_so() {
     let s = Sandbox::new("init-partial");
     write(

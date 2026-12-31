@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 
 use super::accounts::{Login, login};
 use super::remote;
+use super::signin;
 use crate::term;
 use crate::ui;
 use slopmax_core::account::{Endpoint, Store};
@@ -176,23 +177,16 @@ pub async fn run(config: &Config, store: &Store, answers: Answers, plan: Plan) -
     );
 
     step("Accounts");
-    let missed = accounts(config, store, answers, &plan).await?;
+    let Accounts { mut missed, last } = accounts(config, store, answers, &plan).await?;
     let connected = store.list()?;
-    // Sign-ins started with no one at the terminal, which the person has
-    // yet to do.
-    let waiting: Vec<ProviderId> = match (&plan.login, answers) {
-        (Some(list), Answers::Defaults) => list
-            .iter()
-            .copied()
-            .filter(|p| !connected.iter().any(|a| a.provider == *p))
-            .filter(|p| !missed.contains(&not_signed_in(*p)))
-            .collect(),
-        _ => Vec::new(),
-    };
     if connected.is_empty() {
         // Unattended, finding nothing to pool is a failure the caller must
         // see; at a terminal, the person chose to add nothing yet.
         if answers == Answers::Defaults {
+            // Sign-ins started with no one at the terminal, which the
+            // person has yet to do.
+            let mut waiting = plan.login.clone().unwrap_or_default();
+            waiting.retain(|p| !missed.contains(&not_signed_in(*p)));
             bail!(nothing_connected(&plan, &waiting));
         }
         println!(
@@ -250,16 +244,10 @@ pub async fn run(config: &Config, store: &Store, answers: Answers, plan: Plan) -
         },
         ui::bold(config.base_url()),
     );
-    if !waiting.is_empty() {
-        println!(
-            "\n  {} the {} sign-in above still needs the person whose account it is.",
-            ui::yellow("note:"),
-            waiting
-                .iter()
-                .map(|p| p.spec().title)
-                .collect::<Vec<_>>()
-                .join(" and ")
-        );
+    for provider in last {
+        if !add(&config, store, provider, answers).await? {
+            missed.push(not_signed_in(provider));
+        }
     }
     // Unattended, a part of the setup that was asked for and did nothing is
     // a failure the caller must see, though the rest went through.
@@ -387,14 +375,21 @@ fn offer(provider: ProviderId) -> &'static str {
     }
 }
 
+/// What connecting accounts left to say or do.
+struct Accounts {
+    /// What was asked for by flag and added nothing.
+    missed: Vec<String>,
+    /// Sign-ins to start once the rest is set up.
+    last: Vec<ProviderId>,
+}
+
 /// Connects what the plan asks for, or what is chosen at the terminal.
-/// Returns what was asked for by flag and added nothing.
 async fn accounts(
     config: &Config,
     store: &Store,
     answers: Answers,
     plan: &Plan,
-) -> Result<Vec<String>> {
+) -> Result<Accounts> {
     let http = auth::http_client(Origins::default());
     let mut missed = Vec::new();
     match &plan.import {
@@ -473,7 +468,16 @@ async fn accounts(
         }
     };
     let asked = plan.login.is_some();
-    for provider in chosen {
+    // With no one at the terminal, the proxy keeps a sign-in until the person
+    // has done it. Starting the login service replaces that proxy, so with
+    // accounts to set up already, sign-ins come after it.
+    let later = asked && !std::io::stdin().is_terminal() && !store.list()?.is_empty();
+    let (last, now) = if later {
+        (chosen, Vec::new())
+    } else {
+        (Vec::new(), chosen)
+    };
+    for provider in now {
         if !add(config, store, provider, answers).await? && asked {
             missed.push(not_signed_in(provider));
         }
@@ -489,7 +493,7 @@ async fn accounts(
     if !counts.is_empty() {
         println!("  {} {}", ui::dim("connected:"), counts.join(", "));
     }
-    Ok(missed)
+    Ok(Accounts { missed, last })
 }
 
 /// Offers the logins found on this machine: CLIProxyAPI's, followed while
@@ -704,6 +708,11 @@ async fn background(config: &Config, answers: Answers, plan: &Plan) -> Result<()
     let installed = manager.is_some_and(|m| m.status(super::home()).installed);
     let exe = background::current_exe()?;
     match manager {
+        Some(_) if !installed && !plan.no_service && signin::any_under_way(config).await => {
+            println!(
+                "  A sign-in is under way, which starting slopmax at login now would end.\n  Once it is done, run `slopmax setup` again for that."
+            );
+        }
         Some(manager) if !installed && !plan.no_service => {
             if answers.confirm("Start slopmax at login?", true)? {
                 let file =

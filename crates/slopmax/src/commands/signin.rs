@@ -95,12 +95,6 @@ pub(super) async fn finish(
     let Some(login) = of(&client, provider).await?.into_iter().next() else {
         bail!(nothing);
     };
-    let ended = |l: &LoginView| {
-        matches!(
-            l.step,
-            Some(LoginEvent::Done { .. } | LoginEvent::Failed { .. })
-        )
-    };
     let limit = match code {
         Some(code) if !ended(&login) => {
             client.paste_login(&login.id, code.trim()).await?;
@@ -140,12 +134,23 @@ async fn of(client: &Client, provider: ProviderId) -> Result<Vec<LoginView>> {
 }
 
 async fn under_way(client: &Client, provider: ProviderId) -> Result<Option<LoginView>> {
-    Ok(of(client, provider).await?.into_iter().find(|l| {
-        !matches!(
-            l.step,
-            Some(LoginEvent::Done { .. } | LoginEvent::Failed { .. })
-        )
-    }))
+    Ok(of(client, provider).await?.into_iter().find(|l| !ended(l)))
+}
+
+/// Whether the proxy here keeps a sign-in that restarting it would lose.
+pub(super) async fn any_under_way(config: &Config) -> bool {
+    let Ok(Some(client)) = daemon(config).await else {
+        return false;
+    };
+    let logins = client.logins().await.unwrap_or_default();
+    logins.iter().any(|l| !ended(l))
+}
+
+fn ended(login: &LoginView) -> bool {
+    matches!(
+        login.step,
+        Some(LoginEvent::Done { .. } | LoginEvent::Failed { .. })
+    )
 }
 
 /// The sign-in `id` once `ready` says so, or None after `limit`.
