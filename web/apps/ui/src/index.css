@@ -85,7 +85,7 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
 
-  /* slopmax's own: provider identity inks and teal for activity. */
+  /* slopmax's own: provider identity inks, and blue for activity. */
   --color-provider-claude: var(--provider-claude);
   --color-provider-codex: var(--provider-codex);
   --color-provider-xai: var(--provider-xai);
@@ -97,95 +97,95 @@
 
 :root {
   color-scheme: light;
-  --background: #ffffff;
-  --foreground: #182933;
+  --background: #fcfbf6;
+  --foreground: #101525;
   --card: var(--background);
   --card-foreground: var(--foreground);
   --popover: var(--background);
   --popover-foreground: var(--foreground);
-  --primary: #087773;
-  --primary-foreground: #ffffff;
-  --secondary: #eef3f5;
+  --primary: #183fc3;
+  --primary-foreground: #fffdf3;
+  --secondary: #eeeee8;
   --secondary-foreground: var(--foreground);
-  --muted: #edf3f4;
-  --muted-foreground: #516574;
-  --accent: #e3f2f0;
+  --muted: #f1f0ea;
+  --muted-foreground: #51596b;
+  --accent: #e5ebfc;
   --accent-foreground: var(--foreground);
-  --border: #dce5e8;
-  --input: #97a7b0;
-  --ring: #087773;
-  --sidebar: #f4f7f8;
-  --sidebar-foreground: #3e515d;
-  --sidebar-accent: #d9eeec;
-  --sidebar-accent-foreground: #05625e;
+  --border: #dcdedc;
+  --input: #989ca8;
+  --ring: #183fc3;
+  --sidebar: #f5f4ed;
+  --sidebar-foreground: #424b63;
+  --sidebar-accent: #e0e7fc;
+  --sidebar-accent-foreground: #112a96;
   --radius: 0.4375rem;
   --overlay-shadow: 0 8px 20px -6px #00000038, 0 24px 64px -22px #00000052;
 
   --destructive: #b42336;
   --success: #14755c;
-  --warning: #99590b;
-  --chart-1: #507884;
-  --chart-2: #253f50;
-  --chart-3: #879eaa;
-  --chart-4: #396271;
+  --warning: #925208;
+  --chart-1: #5a6b96;
+  --chart-2: #1c2a55;
+  --chart-3: #909bb8;
+  --chart-4: #40527f;
   --provider-grok: #643cbd;
-  --provider-claude: #be6137;
+  --provider-claude: #b2552d;
   --provider-codex: #07827c;
   --provider-xai: #22678a;
   --provider-openai: #ad1658;
-  --activity: #087773;
-  --fees: #253f50;
+  --activity: #183fc3;
+  --fees: #1c2a55;
   --provider-anthropic: #62722a;
-  --quota-progress-track: #dce7e8;
-  --quota-remaining: #0a837c;
-  --allowance-fill: #e1ebec;
-  --allowance-remaining: #10867f;
+  --quota-progress-track: #dfe3ea;
+  --quota-remaining: #2a52d6;
+  --allowance-fill: #e4e7ec;
+  --allowance-remaining: #2a52d6;
 }
 
 .dark {
   color-scheme: dark;
-  --background: #10191f;
-  --foreground: #e4eef1;
+  --background: #090f21;
+  --foreground: #faf6ec;
   --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: #1b2a32;
+  --popover: #141a32;
   --popover-foreground: var(--foreground);
-  --primary: #7bdcd2;
-  --primary-foreground: #102328;
-  --secondary: #23333b;
+  --primary: #ffcd99;
+  --primary-foreground: #090f21;
+  --secondary: #1f2844;
   --secondary-foreground: var(--foreground);
-  --muted: #1c2a32;
-  --muted-foreground: #a1b5c0;
-  --accent: #233d42;
+  --muted: #151d36;
+  --muted-foreground: #bec5d9;
+  --accent: #232e48;
   --accent-foreground: var(--foreground);
-  --border: #2a3b45;
-  --input: #607885;
-  --ring: #6adbd0;
-  --sidebar: #0d151b;
-  --sidebar-foreground: #bccdd5;
-  --sidebar-accent: #193639;
-  --sidebar-accent-foreground: #86e0d7;
+  --border: #2d354d;
+  --input: #69738f;
+  --ring: #ffcd99;
+  --sidebar: #060b19;
+  --sidebar-foreground: #c6cce0;
+  --sidebar-accent: #232b45;
+  --sidebar-accent-foreground: #ffdeb6;
   --overlay-shadow: 0 8px 24px -6px #00000099, 0 28px 70px -18px #000000cc;
 
   --destructive: #f87171;
   --success: #4cc88d;
-  --warning: #f3bd49;
-  --chart-1: #81adb9;
-  --chart-2: #d0e6ec;
-  --chart-3: #56808c;
-  --chart-4: #a1ccd5;
+  --warning: #f5cf3d;
+  --chart-1: #8d9cc6;
+  --chart-2: #dfe5f3;
+  --chart-3: #5c6a92;
+  --chart-4: #b3bfde;
   --provider-grok: #a388ff;
   --provider-claude: #ec916a;
   --provider-codex: #57bcad;
   --provider-xai: #6ac9ee;
   --provider-openai: #ff5296;
-  --activity: #6adbd0;
-  --fees: #f4f8fa;
+  --activity: #93b3ff;
+  --fees: #faf6ec;
   --provider-anthropic: #b6cf78;
-  --quota-progress-track: #293d45;
-  --quota-remaining: #50c6b9;
-  --allowance-fill: #293d45;
-  --allowance-remaining: #50c6b9;
+  --quota-progress-track: #262f4b;
+  --quota-remaining: #93b3ff;
+  --allowance-fill: #262f4b;
+  --allowance-remaining: #93b3ff;
 }
 
 @layer base {

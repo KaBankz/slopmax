@@ -96,8 +96,8 @@ const markVariants = cva(
     variants: {
       span: {
         "5h": "size-2 bg-muted-foreground",
-        "7d": "size-3 bg-primary",
-        "30d": "size-3 bg-primary",
+        "7d": "size-3 bg-activity",
+        "30d": "size-3 bg-activity",
       },
     },
   },
@@ -158,7 +158,7 @@ export function ResetLanes({ lanes }: { readonly lanes: Lanes }) {
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               {(spans.has("7d") || spans.has("30d")) && (
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span aria-hidden className="size-2.5 rounded-full bg-primary" />
+                  <span aria-hidden className="size-2.5 rounded-full bg-activity" />
                   {spans.has("7d") ? (spans.has("30d") ? "Weekly or monthly" : "Weekly") : "Monthly"} reset
                 </span>
               )}

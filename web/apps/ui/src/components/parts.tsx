@@ -9,7 +9,6 @@ import { AsyncResult } from "effect/reactivity"
 import type { LucideIcon } from "lucide-react"
 import { CircleAlert } from "lucide-react"
 import { type ReactNode, useId } from "react"
-import mark from "../logo.svg"
 import type { Overview } from "../view/groups.ts"
 import { quotaLeft } from "../view/quota.ts"
 import type { Change, Stat as StatView } from "../view/usage.ts"
@@ -333,10 +332,14 @@ export function Skeleton({ lines = 3 }: { readonly lines?: number }) {
   )
 }
 
-/** The option-key mark, sized consistently for the masthead and gate. */
+/** Plume, slopmax's mark: `assets/icon/mark.svg` without its tile, in the text's color. */
 export function Logo({ size = "md" }: { readonly size?: "md" | "lg" }) {
-  const pixels = size === "lg" ? 36 : 20
-  return <img src={mark} alt="" width={pixels} height={pixels} className="shrink-0" />
+  const pixels = size === "lg" ? 34 : 21
+  return (
+    <svg viewBox="0 0 100 100" width={pixels} height={pixels} fill="currentColor" aria-hidden className="shrink-0">
+      <path d="M4.69 92.19C34.38 92.19 40.62 65.62 48.44 39.06Q57.81 7.81 75 7.81H98.44Q79.69 20.31 71.88 50Q60.94 92.19 31.25 92.19H4.69ZM4.69 57.81C26.56 53.12 21.88 7.81 56.25 7.81Q46.88 15.62 40.62 37.5Q26.56 81.25 4.69 81.25V57.81ZM4.69 25C14.06 21.88 15.62 7.81 34.38 7.81Q25 15.62 18.75 32.81Q12.5 46.88 4.69 46.88V25Z" />
+    </svg>
+  )
 }
 
 /** What went wrong reading something, with a way to try again: a destructive Alert. */

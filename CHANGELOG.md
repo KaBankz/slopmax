@@ -14,6 +14,7 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ### Changed
 
+- slopmax has the icon and the colors of [slopmax.sh](https://slopmax.sh). The Plume mark replaces the Option key in the README, the dashboard and its favicon, the terminal UI's sidebar and `slopmax.exe`. The dashboard is cobalt on warm paper in light mode, and peach and blue on midnight in dark; quota and charts are blue in both.
 - `slopmax usage --json` prints `rows` as a list of flat objects (`{"day": …, "model": …, "tokens": …}`) instead of an object keyed by the group. Names are camelCase as in the other reports (`cacheRead`, `leftOnTheTable`), every row has all the numbers, and `by` is a list. A machine that uses a hub needs the hub on this version too.
 - `slopmax usage` lists groups other than days with the most tokens first.
 - Without a terminal, `slopmax login codex` and `slopmax login grok` return once they have printed the code, instead of waiting for it to be entered. `--wait` waits.

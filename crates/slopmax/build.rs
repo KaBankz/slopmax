@@ -1,4 +1,4 @@
-//! On Windows, `slopmax.exe` carries slopmax's icon, the glass Option key
+//! On Windows, `slopmax.exe` carries slopmax's icon, the Plume mark
 //! of `assets/icon`, and its version, for Explorer and the taskbar to show.
 
 fn main() {

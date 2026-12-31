@@ -1,69 +1,30 @@
 # The slopmax icon
 
-A glass Option key (⌥) on a cobalt tile. On a Mac keyboard ⌥ is the "alternate" key, and
-the symbol itself is a railway switch: traffic either runs straight on or turns aside onto
-another track. That is what slopmax does when an account reaches its limit. The diverted
-path (top-left bar, diagonal, bottom-right bar) is lit; the straight-ahead bar (top right)
-is unlit.
+Plume: three strokes rising together, cream on cobalt. It is the mark
+[slopmax.sh](https://slopmax.sh) uses.
 
 ## Files
 
-| File                             | What it is                                                                                                      |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `scene.py`                       | The Blender scene: keycap geometry, glass, glyph, lights, camera. Its parameters are at the top.                |
-| `base.py`                        | Shared studio setup: Cycles on CPU, the curved backdrop, the world, the glass and emission helpers, `render()`. |
-| `build.ts`                       | `draft`, `render` and `derive` (below).                                                                         |
-| `icon.png`                       | The 1024 px master, cut to the squircle. Everything else derives from it.                                       |
-| `mark.svg`                       | The flat mark for small sizes (the favicon, the UI's small logo): the same ⌥ on the same cobalt.                |
-| `icon.ico`                       | Windows: 16 to 256 px.                                                                                          |
+| File       | What it is                                                                              |
+| ---------- | --------------------------------------------------------------------------------------- |
+| `icon.png` | The 1024 px app icon, the mark in relief. The larger sizes derive from it.              |
+| `mark.svg` | The flat mark on its tile, for small sizes. It is the site's `favicon.svg`.             |
+| `icon.ico` | Windows: 16 to 48 px from `mark.svg`, 64 to 256 px from `icon.png`.                     |
+| `build.ts` | Writes `icon.ico` and the copies below: `bun assets/icon/build.ts` (needs ImageMagick). |
 
 ## Where it is used
 
-`derive` writes the copies that live elsewhere; the rest read these files where they are.
-
-| Where                                                    | What                                                                                             |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `README.md`                                              | `icon.png` at the top.                                                                           |
-| `web/apps/ui/src/{logo.svg,icon-128.png}` (copies)       | The web UI's favicon and small logo, and its large logo.                                         |
-| `crates/slopmax/build.rs`                                | `icon.ico` in `slopmax.exe`, for Explorer and the taskbar.                                       |
-| `crates/slopmax-tui/src/mark.png` (copy)                 | `mark.svg` at 96 px: the terminal UI's sidebar mark, in terminals that show kitty graphics.      |
+| Where                                           | What                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `README.md`                                     | `icon.png` at the top.                                                                      |
+| `web/apps/ui/src/logo.svg` (copy)               | The web UI's favicon.                                                                       |
+| `web/apps/ui/src/components/parts.tsx` (`Logo`) | The mark without its tile, in the text's color, beside the name. Its path is `mark.svg`'s.  |
+| `crates/slopmax/build.rs`                       | `icon.ico` in `slopmax.exe`, for Explorer and the taskbar.                                  |
+| `crates/slopmax-tui/src/mark.png` (copy)        | `mark.svg` at 96 px: the terminal UI's sidebar mark, in terminals that show kitty graphics. |
 
 ## Colors
 
-| Use                         | Value                                    |
-| --------------------------- | ---------------------------------------- |
-| Tile, top to bottom         | `#2470EE` → `#0C44B4`                    |
-| Glass                       | `#A6D8FF`, IOR 1.5                       |
-| Lit path                    | white emission, mint `#5CFFD2` underglow |
-| Unlit bar (flat mark)       | `#9FC3FF` at 75%                         |
-
-## Editing and rendering
-
-You need Blender 5.2 (`BLENDER=/path/to/blender` if it is not on PATH) and ImageMagick 6 or 7
-with librsvg (`MAGICK=magick` for 7). From the repository's root, with Bun (`mise install`):
-
-```sh
-bun assets/icon/build.ts draft    # 512 px, 48 samples, about 30 s: look at it while you edit scene.py
-bun assets/icon/build.ts render   # the 1024 px master, icon.png
-bun assets/icon/build.ts derive   # every other file in the table above
-```
-
-`scene.py` ends with `s.cycles.time_limit = 1250`, so a final render stops after about 21
-minutes even if it has not reached 256 samples. The denoiser hides the
-difference, but on a busy machine the master can come out a little noisier.
-
-Lessons from getting here, so an edit does not undo them:
-
-- The glass must let shadow rays through (`base.glass` mixes in a transparent shader for
-  them), or the floor under the key renders black: light through glass is a caustic, and
-  plain path tracing barely finds it.
-- The world has one bright overhead area and is dark elsewhere: glass needs something
-  bright to reflect, and one light keeps the highlights honest.
-- Khronos PBR Neutral, not AgX, keeps the cobalt cobalt; AgX drifts saturated blue
-  toward violet.
-- The dish rings are subdivided on the straight sides too, and the dish is closed with an
-  n-gon, not a triangle fan: fan poles showed as dark specks through the skirt.
-- The floor is concentric rings in an even, shallow dome, not one n-gon. Subdivided, a
-  floor-wide n-gon becomes wedges that each tilt a little differently, and the skirt
-  refracted that as sawtooth teeth along its base. The mint at the base comes from light
-  in the floor's rim (`rim_glow`), not from that rippled reflection.
+| Use                 | Value     |
+| ------------------- | --------- |
+| Tile (flat mark)    | `#1036BE` |
+| Strokes (flat mark) | `#FFFDF3` |

@@ -7,7 +7,7 @@ import { cn } from "cn"
 const indicatorVariants = cva("h-full", {
   variants: {
     tone: {
-      default: "bg-primary",
+      default: "bg-activity",
       quota: "bg-quota-remaining",
       allowance: "bg-allowance-remaining",
       warning: "bg-warning",

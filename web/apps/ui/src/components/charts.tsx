@@ -66,7 +66,7 @@ export type Ink =
 const color = (ink: Ink): string => {
   switch (ink) {
     case "meter":
-      return "var(--primary)"
+      return "var(--activity)"
     case "bad":
       return "var(--destructive)"
     case "warn":
@@ -90,7 +90,7 @@ const fill = cva("", {
       "provider-openai": "bg-provider-openai",
       activity: "bg-activity",
       "provider-anthropic": "bg-provider-anthropic",
-      meter: "bg-primary",
+      meter: "bg-activity",
       bad: "bg-destructive",
       warn: "bg-warning",
       fees: "bg-fees",
@@ -440,7 +440,7 @@ export function TrendChart({ view, zone }: { readonly view: TrendView; readonly 
     <div className={heights({ size: "lg" })}>
       <ChartFrame
         colors={{
-          recorded: "var(--primary)",
+          recorded: "var(--activity)",
           projected: view.dry ? "var(--warning)" : "var(--muted-foreground)",
         }}
         margin={{ top: 12, right: 12, bottom: 0, left: 0 }}

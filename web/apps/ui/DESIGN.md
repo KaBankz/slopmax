@@ -54,10 +54,13 @@ changes focus the destination heading, section, or linked account.
 shadcn's tokens, by shadcn's names: `background`, `foreground`, `card`,
 `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive`, `border`,
 `input`, `ring`, and `chart-1` … `chart-4`, each with its
-`-foreground` where shadcn has one. The workspace pairs ink and blue-gray neutrals with teal
-for remaining quota, active navigation and primary actions. The larger pool
+`-foreground` where shadcn has one. The colors are slopmax.sh's, by day and at dusk: navy
+ink and cobalt on warm paper in light mode, cream ink and peach on midnight
+blue in dark. `primary` marks what you can act on and where you are: actions,
+links, active navigation. Measurements are blue in both themes, so at dusk
+peach never reads as a reading. The larger pool
 meters have fine diagonal stripes and the smaller account meters are solid.
-Amber marks low balances and red marks critical ones. The numbers and
+Amber (yellow at dusk, clear of the peach) marks low balances and red marks critical ones. The numbers and
 labels carry the same information in monochrome.
 The main workspace uses open edges and thin rules to group related data.
 Controls have a 7 px base radius. Raised surfaces are reserved for standalone
@@ -66,8 +69,8 @@ flows and overlays.
 Slopmax adds `success` and `warning` tokens for green and amber status colors.
 Dedicated provider colors give the token series copper, lime, pink, teal,
 cyan, and violet, with deeper shades in light mode. Provider icons and provider-owned
-rows use the same inks across date ranges. The teal `activity` token marks
-aggregate traffic. The neutral `fees` token marks plan fees and estimates drawn against it. Token types and Performance summary trends use gray. Today shows
+rows use the same inks across date ranges. The blue `activity` token marks
+aggregate traffic and single measured series. The neutral `fees` token marks plan fees and estimates drawn against it. Token types use slate. Today shows
 stacked hourly areas and longer ranges show stacked daily bars. The totals
 beside the token chart sum its plotted buckets.
 
