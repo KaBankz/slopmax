@@ -91,6 +91,7 @@
   --color-provider-xai: var(--provider-xai);
   --color-provider-openai: var(--provider-openai);
   --color-activity: var(--activity);
+  --color-fees: var(--fees);
   --color-provider-anthropic: var(--provider-anthropic);
 }
 
@@ -133,6 +134,7 @@
   --provider-xai: #22678a;
   --provider-openai: #ad1658;
   --activity: #087773;
+  --fees: #253f50;
   --provider-anthropic: #62722a;
   --quota-progress-track: #dce7e8;
   --quota-remaining: #0a837c;
@@ -178,6 +180,7 @@
   --provider-xai: #6ac9ee;
   --provider-openai: #ff5296;
   --activity: #6adbd0;
+  --fees: #f4f8fa;
   --provider-anthropic: #b6cf78;
   --quota-progress-track: #293d45;
   --quota-remaining: #50c6b9;

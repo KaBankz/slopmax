@@ -96,7 +96,7 @@ pub struct Data {
     pub link: Link,
     pub report: Option<Report>,
     /// By range: today, 7 days, 30 days.
-    pub history: [Slot<History>; 3],
+    pub history: [Slot<History>; 5],
     pub pools: BTreeMap<Provider, Slot<PoolDetail>>,
     /// The request feed, as Requests asks for it.
     pub requests: Slot<RequestPage>,
@@ -105,7 +105,7 @@ pub struct Data {
     /// The overview's latest requests: today's, whatever their outcome.
     pub latest: Slot<RequestPage>,
     /// The machines' share of each range, by range as `history` is.
-    pub machines: [Slot<Summary>; 3],
+    pub machines: [Slot<Summary>; 5],
     pub agents: Slot<Vec<AgentWiring>>,
     pub doctor: Slot<Vec<Section>>,
     pub settings: Slot<SettingsView>,
@@ -151,6 +151,8 @@ pub fn range_index(range: HistoryRange) -> usize {
         HistoryRange::Today => 0,
         HistoryRange::Week => 1,
         HistoryRange::Month => 2,
+        HistoryRange::Quarter => 3,
+        HistoryRange::All => 4,
     }
 }
 
@@ -466,6 +468,8 @@ pub fn fetch(client: &Client, what: What, tx: &UnboundedSender<Msg>) {
                     HistoryRange::Today => SummaryRange::Today,
                     HistoryRange::Week => SummaryRange::Week,
                     HistoryRange::Month => SummaryRange::Month,
+                    HistoryRange::Quarter => SummaryRange::Quarter,
+                    HistoryRange::All => SummaryRange::All,
                 };
                 let answer = client.usage(span, SummaryBy::Machine).await.map_err(err);
                 Fetched::Machines(range, answer)

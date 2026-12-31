@@ -2,6 +2,7 @@
   "status": 200,
   "body": {
     "range": "7d",
+    "grain": "day",
     "buckets": [
       {
         "label": "<day>",

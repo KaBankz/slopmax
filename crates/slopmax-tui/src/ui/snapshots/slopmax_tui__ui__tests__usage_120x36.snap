@@ -6,7 +6,7 @@ expression: screen
 "  ◆ slopmax               Usage                                                                                   09:30 "
 "  this machine            ───────────────────────────────────────────────────────────────────────────────────────────   "
 "                                                                                                                        "
-"  Overview           1     Today   7 days   30 days                                               Tokens   API value  ┃ "
+"  Overview           1     Today   7 days   30 days   90 days   All time                          Tokens   API value  ┃ "
 "                                                                                                                      ┃ "
 "  ACCOUNTS                ╭───────────────────╮  ╭───────────────────╮  ╭───────────────────╮  ╭────────────────────╮ ┃ "
 "                          │ Processed tokens  │  │ Answered          │  │ API value         │  │ 30-day pace        │ ┃ "

@@ -186,6 +186,24 @@ describe("the web dashboard", () => {
     expect(control("7 days").getAttribute("aria-pressed")).toBe("true")
   })
 
+  test("90 days and all time add averages, records and the subscriptions' value, and only all time looks ahead", async () => {
+    await web("#/usage")
+    await press("90 days")
+    await showsSoon("Averages and estimates")
+    expect(shows("Subscriptions vs. API prices")).toBe(true)
+    expect(shows("Next 12 months at API prices")).toBe(false)
+    await press("All time")
+    await showsSoon("Next 12 months at API prices")
+    expect(shows("The year ahead at API prices")).toBe(true)
+    expect(shows("Longest streak")).toBe(true)
+    expect(shows("Per year")).toBe(true)
+    expect(shows("All time by plan")).toBe(true)
+    // Requests lists a month at most.
+    await press("View requests")
+    await showsSoon("Any outcome")
+    expect(control("30 days").getAttribute("aria-pressed")).toBe("true")
+  })
+
   test("the page scrolls in its own pane, which holds what is positioned in it, so the window never scrolls too", async () => {
     await web("#/requests")
     await press("7 days")

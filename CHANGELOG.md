@@ -4,6 +4,16 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Added
+
+- Usage and Performance have **90 days** and **All time**, in the dashboard and the terminal UI, and `slopmax usage 90d` prints the same span. All time covers every request in the ledger, by day at first, then by week and by month as it grows.
+- Both ranges show what a day, a week, a month and a year come to, in tokens and at API prices: on average, and at the pace of the last 30 whole days. They also show your biggest days, active days and streaks, and what your subscriptions gave at API prices against what the plans have cost since each account joined. The dashboard adds a calendar of every day.
+- All time also estimates the year: where the calendar year ends at this pace and, in the dashboard, the next 12 months and when you reach your next round number of tokens and dollars.
+
+### Changed
+
+- `GET /slopmax/api/usage?range=all` is counted from what the daemon keeps after the first time, instead of reading the whole ledger on each request.
+
 ## [0.29.5] - 2026-12-30
 
 ### Fixed

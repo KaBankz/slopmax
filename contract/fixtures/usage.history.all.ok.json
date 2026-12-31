@@ -1,0 +1,434 @@
+{
+  "status": 200,
+  "body": {
+    "range": "all",
+    "grain": "day",
+    "buckets": [
+      {
+        "label": "<day>",
+        "tokens": [
+          101480.0,
+          50740.0
+        ],
+        "costs": [
+          0.09895,
+          0.02065
+        ],
+        "unpriced": 0,
+        "requests": 3,
+        "failed": 0,
+        "rescued": 0,
+        "sessions": 1,
+        "cost": 0.1196,
+        "cached": 0.9580838084220886,
+        "firstByte": [
+          900.0,
+          900.0
+        ]
+      }
+    ],
+    "providers": [
+      "claude",
+      "codex"
+    ],
+    "total": {
+      "requests": 3,
+      "input": 3600,
+      "output": 1920,
+      "cacheRead": 144000,
+      "cacheWrite": 2700,
+      "cost": 0.1196,
+      "unpriced": 0,
+      "failed": 0
+    },
+    "tokenCosts": {
+      "input": 0.0192,
+      "cacheRead": 0.0312,
+      "cacheWrite": 0.018,
+      "output": 0.0512
+    },
+    "plans": [
+      {
+        "name": "Main",
+        "provider": "claude",
+        "plan": "max 20x",
+        "monthlyFee": 200.0,
+        "fees": 6.570841889117043,
+        "since": "2026-11-01",
+        "totals": {
+          "requests": 2,
+          "input": 2400,
+          "output": 1280,
+          "cacheRead": 96000,
+          "cacheWrite": 1800,
+          "cost": 0.09895,
+          "unpriced": 0,
+          "failed": 0
+        }
+      },
+      {
+        "name": "codex@example.com",
+        "provider": "codex",
+        "plan": "pro",
+        "monthlyFee": 200.0,
+        "fees": 6.570841889117043,
+        "since": "2026-11-01",
+        "totals": {
+          "requests": 1,
+          "input": 1200,
+          "output": 640,
+          "cacheRead": 48000,
+          "cacheWrite": 900,
+          "cost": 0.02065,
+          "unpriced": 0,
+          "failed": 0
+        }
+      },
+      {
+        "name": "Spare",
+        "provider": "claude",
+        "plan": "max 5x",
+        "monthlyFee": 100.0,
+        "fees": 3.2854209445585214,
+        "since": "2026-11-01",
+        "totals": {
+          "requests": 0,
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": 0.0,
+          "unpriced": 0,
+          "failed": 0
+        }
+      }
+    ],
+    "rescued": 0,
+    "unplaced": 0,
+    "billed": 0.0,
+    "left": {
+      "windows": 0,
+      "unused": 0.0,
+      "dollars": 0.0,
+      "unpriced": 0,
+      "accounts": []
+    },
+    "cacheSaved": 0.7368,
+    "cached": 0.9580838084220886,
+    "sessions": 1,
+    "firstByte": 900.0,
+    "activity": [
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "utcOffset": 0,
+    "models": [
+      {
+        "name": "claude-fable-5-1",
+        "provider": "claude",
+        "totals": {
+          "requests": 1,
+          "input": 1200,
+          "output": 640,
+          "cacheRead": 48000,
+          "cacheWrite": 900,
+          "cost": 0.06725,
+          "unpriced": 0,
+          "failed": 0
+        }
+      },
+      {
+        "name": "claude-opus-5-5",
+        "provider": "claude",
+        "totals": {
+          "requests": 1,
+          "input": 1200,
+          "output": 640,
+          "cacheRead": 48000,
+          "cacheWrite": 900,
+          "cost": 0.0317,
+          "unpriced": 0,
+          "failed": 0
+        }
+      },
+      {
+        "name": "gpt-6-sol",
+        "provider": "codex",
+        "totals": {
+          "requests": 1,
+          "input": 1200,
+          "output": 640,
+          "cacheRead": 48000,
+          "cacheWrite": 900,
+          "cost": 0.02065,
+          "unpriced": 0,
+          "failed": 0
+        }
+      }
+    ],
+    "accounts": [
+      {
+        "name": "Main",
+        "provider": "claude",
+        "totals": {
+          "requests": 2,
+          "input": 2400,
+          "output": 1280,
+          "cacheRead": 96000,
+          "cacheWrite": 1800,
+          "cost": 0.09895,
+          "unpriced": 0,
+          "failed": 0
+        }
+      },
+      {
+        "name": "codex@example.com",
+        "provider": "codex",
+        "totals": {
+          "requests": 1,
+          "input": 1200,
+          "output": 640,
+          "cacheRead": 48000,
+          "cacheWrite": 900,
+          "cost": 0.02065,
+          "unpriced": 0,
+          "failed": 0
+        }
+      }
+    ],
+    "agents": [
+      {
+        "name": "Claude Code",
+        "totals": {
+          "requests": 3,
+          "input": 3600,
+          "output": 1920,
+          "cacheRead": 144000,
+          "cacheWrite": 2700,
+          "cost": 0.1196,
+          "unpriced": 0,
+          "failed": 0
+        }
+      }
+    ],
+    "speeds": [
+      {
+        "model": "claude-fable-5-1",
+        "provider": "claude",
+        "tokensPerSecond": 193.792
+      },
+      {
+        "model": "claude-opus-5-5",
+        "provider": "claude",
+        "tokensPerSecond": 193.792
+      },
+      {
+        "model": "gpt-6-sol",
+        "provider": "codex",
+        "tokensPerSecond": 193.792
+      }
+    ],
+    "daily": {
+      "since": "2026-11-01",
+      "days": [
+        {
+          "tokens": 152220,
+          "requests": 3,
+          "cost": 0.1196,
+          "covered": 0.1196,
+          "fees": 16.427105
+        }
+      ],
+      "activeDays": 1,
+      "streak": 1,
+      "longestStreak": 1,
+      "year": {
+        "year": 2026,
+        "tokens": 152220,
+        "cost": 0.1196,
+        "projectedTokens": 152220.0,
+        "projectedCost": 0.1196
+      }
+    }
+  }
+}

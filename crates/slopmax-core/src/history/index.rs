@@ -5,7 +5,9 @@
 //!
 //! The daemon keeps one for the last month ([`Kept`]): built on a blocking
 //! thread the first time a history is asked for, and added to as each
-//! request settles, so `/history` reads no file after that.
+//! request settles, so `/history` reads no file after that. Longer
+//! ranges take the days before that month from [`Older`], read when one is
+//! first asked for.
 //!
 //! Waits and speeds are counted in [`Hist`] bins, exact below 1,024 and
 //! within 0.1% above, so an hour holds a few hundred numbers however busy
@@ -17,9 +19,13 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use slopmax_api::ledger::Grain;
+
+use super::daily::Days;
+use super::older::Older;
 use super::{
-    Bucket, History, Part, Prices, Range, Speed, WARMUP, agent, cached, label, ranked, speed,
-    tokens,
+    Bucket, History, Part, Prices, Range, Speed, WARMUP, agent, cached, grain_over, label, ranked,
+    slot_of, speed, tokens,
 };
 use crate::ledger::Entry;
 use crate::pricing::{self, Price, Pricing};
@@ -34,7 +40,7 @@ const KEPT_DAYS: i64 = 31;
 /// What one span's requests to one account, of one model, from one agent
 /// came to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Cell {
+pub(super) struct Cell {
     provider: ProviderId,
     /// The account's id; empty for a failure that reached none.
     account: Arc<str>,
@@ -133,7 +139,7 @@ impl Sums {
 
 /// A local hour, or a whole day rolled up from its hours.
 #[derive(Debug, Clone, Default)]
-struct Span {
+pub(super) struct Span {
     cells: Vec<(Cell, Sums)>,
     /// The agents' conversations answered in it, hashed, sorted, each once.
     sessions: Vec<u64>,
@@ -181,6 +187,59 @@ impl Span {
         self.settled = self.settled.into_iter().chain(other.settled).max();
     }
 
+    /// Counts `entry`, an answer or a failure, in its `cell`.
+    pub(super) fn count(&mut self, cell: Cell, entry: &Entry) {
+        let (answered, failed) = (entry.answered(), entry.failed());
+        let settled = entry.at + crate::time::SignedDuration::from_millis(entry.ms as i64);
+        self.first = Some(self.first.map_or(entry.at, |f| f.min(entry.at)));
+        self.settled = Some(self.settled.map_or(settled, |s| s.max(settled)));
+        if answered && entry.agent.as_deref() != Some(WARMUP) {
+            self.work[hour_of(entry.at).rem_euclid(24) as usize] += 1;
+        }
+        if answered && let Some(session) = &entry.session {
+            let mut hasher = DefaultHasher::new();
+            session.hash(&mut hasher);
+            let hashed = hasher.finish();
+            if let Err(i) = self.sessions.binary_search(&hashed) {
+                self.sessions.insert(i, hashed);
+            }
+        }
+        if answered {
+            if let Some(ms) = entry.first_byte_ms {
+                self.waits.add(ms);
+            }
+            if let Some(speed) = speed(entry) {
+                self.speeds(&(cell.model.clone(), cell.provider))
+                    .add((speed * 1e3).round() as u64);
+            }
+        }
+        let sums = self.sums(&cell);
+        if failed {
+            sums.failed += 1;
+            return;
+        }
+        sums.answered += 1;
+        sums.input += entry.input;
+        sums.output += entry.output;
+        sums.cache_read += entry.cache_read;
+        sums.cache_write += entry.cache_write;
+        if entry.attempts > 1 {
+            sums.rescued += 1;
+            let moved = &mut sums.rescued_moved;
+            moved.input += entry.input;
+            moved.output += entry.output;
+            moved.cache_read += entry.cache_read;
+            moved.cache_write += entry.cache_write;
+        }
+    }
+
+    /// Moves `other`'s speeds into this one's.
+    pub(super) fn take_speeds(&mut self, other: &mut Span) {
+        for (model, hist) in std::mem::take(&mut other.speeds) {
+            self.speeds(&model).merge(&hist);
+        }
+    }
+
     fn speeds(&mut self, model: &Model) -> &mut Hist {
         let i = match self.speeds.iter().position(|(m, _)| m == model) {
             Some(i) => i,
@@ -190,6 +249,31 @@ impl Span {
             }
         };
         &mut self.speeds[i].1
+    }
+}
+
+/// `name` as the cells hold it, once in `names`.
+fn held(names: &mut HashSet<Arc<str>>, name: &str) -> Arc<str> {
+    if let Some(held) = names.get(name) {
+        return held.clone();
+    }
+    let held: Arc<str> = name.into();
+    names.insert(held.clone());
+    held
+}
+
+/// The cell `entry`, an answer or a failure, counts in.
+pub(super) fn cell(names: &mut HashSet<Arc<str>>, entry: &Entry) -> Cell {
+    Cell {
+        provider: entry.provider,
+        account: held(names, &entry.account),
+        model: entry.model.as_deref().map(|m| held(names, m)),
+        agent: entry.agent.as_deref().map(|a| held(names, a)),
+        machine: entry.machine.as_deref().map(|m| held(names, m)),
+        long: entry.answered()
+            && entry.model.as_deref().is_some_and(|m| {
+                pricing::is_long(m, entry.input + entry.cache_read + entry.cache_write)
+            }),
     }
 }
 
@@ -384,8 +468,8 @@ pub struct Index {
     /// Days before today, by local day, rolled up from their hours.
     days: HashMap<i64, Span>,
     /// What each range's days before today came to together, by the
-    /// range's first day and today.
-    pasts: HashMap<(i64, i64), Past>,
+    /// range, its first day and today.
+    pasts: HashMap<(Range, i64, i64), Past>,
     /// Each name once, shared by the cells that use it.
     names: HashSet<Arc<str>>,
 }
@@ -401,12 +485,22 @@ struct Past {
     first_byte: Vec<Option<(u64, u64)>>,
 }
 
+/// The first hour an index the daemon keeps holds at `now`, in part.
+fn kept_from(now: Timestamp) -> i64 {
+    hour_of(now) - 24 * KEPT_DAYS
+}
+
+/// The first local day `older` does not hold.
+fn held_to(older: Option<&Older>) -> i64 {
+    older.map_or(i64::MIN, Older::upto)
+}
+
 /// An instant's local hour, counted from the epoch.
 pub(crate) fn hour_of(at: Timestamp) -> i64 {
     (at.as_second() + at.local_offset().as_secs()).div_euclid(3_600)
 }
 
-fn day_of(hour: i64) -> i64 {
+pub(super) fn day_of(hour: i64) -> i64 {
     hour.div_euclid(24)
 }
 
@@ -420,81 +514,20 @@ impl Index {
         index
     }
 
-    fn name(&mut self, name: &str) -> Arc<str> {
-        if let Some(held) = self.names.get(name) {
-            return held.clone();
-        }
-        let held: Arc<str> = name.into();
-        self.names.insert(held.clone());
-        held
-    }
-
     /// Counts `entry`: an answer or a failure. An agent's housekeeping, which
     /// moved no tokens, counts in no total and is left out.
     pub fn add(&mut self, entry: &Entry) {
-        let (answered, failed) = (entry.answered(), entry.failed());
-        if !answered && !failed {
+        if !entry.answered() && !entry.failed() {
             return;
         }
-        let cell = Cell {
-            provider: entry.provider,
-            account: self.name(&entry.account),
-            model: entry.model.as_deref().map(|m| self.name(m)),
-            agent: entry.agent.as_deref().map(|a| self.name(a)),
-            machine: entry.machine.as_deref().map(|m| self.name(m)),
-            long: answered
-                && entry.model.as_deref().is_some_and(|m| {
-                    pricing::is_long(m, entry.input + entry.cache_read + entry.cache_write)
-                }),
-        };
+        let cell = cell(&mut self.names, entry);
         let hour = hour_of(entry.at);
         // A late answer changes a day already rolled up, and what the
         // days before today came to.
         if self.days.remove(&day_of(hour)).is_some() {
             self.pasts.clear();
         }
-        let span = self.hours.entry(hour).or_default();
-        let settled = entry.at + crate::time::SignedDuration::from_millis(entry.ms as i64);
-        span.first = Some(span.first.map_or(entry.at, |f| f.min(entry.at)));
-        span.settled = Some(span.settled.map_or(settled, |s| s.max(settled)));
-        if answered && entry.agent.as_deref() != Some(WARMUP) {
-            span.work[hour.rem_euclid(24) as usize] += 1;
-        }
-        if answered && let Some(session) = &entry.session {
-            let mut hasher = DefaultHasher::new();
-            session.hash(&mut hasher);
-            let hashed = hasher.finish();
-            if let Err(i) = span.sessions.binary_search(&hashed) {
-                span.sessions.insert(i, hashed);
-            }
-        }
-        if answered {
-            if let Some(ms) = entry.first_byte_ms {
-                span.waits.add(ms);
-            }
-            if let Some(speed) = speed(entry) {
-                span.speeds(&(cell.model.clone(), cell.provider))
-                    .add((speed * 1e3).round() as u64);
-            }
-        }
-        let sums = span.sums(&cell);
-        if failed {
-            sums.failed += 1;
-            return;
-        }
-        sums.answered += 1;
-        sums.input += entry.input;
-        sums.output += entry.output;
-        sums.cache_read += entry.cache_read;
-        sums.cache_write += entry.cache_write;
-        if entry.attempts > 1 {
-            sums.rescued += 1;
-            let moved = &mut sums.rescued_moved;
-            moved.input += entry.input;
-            moved.output += entry.output;
-            moved.cache_read += entry.cache_read;
-            moved.cache_write += entry.cache_write;
-        }
+        self.hours.entry(hour).or_default().count(cell, entry);
     }
 
     /// What the requests from `since` on that `query` takes came to, what
@@ -594,16 +627,38 @@ impl Index {
         names: &HashMap<String, String>,
         here: &str,
     ) -> summary::Summary {
+        self.summary_with(None, since, by, prices, names, here)
+    }
+
+    /// As [`Index::summary`], with the days `older` holds taken from it.
+    fn summary_with(
+        &self,
+        older: Option<&Older>,
+        since: Timestamp,
+        by: &str,
+        prices: &BTreeMap<String, pricing::Custom>,
+        names: &HashMap<String, String>,
+        here: &str,
+    ) -> summary::Summary {
+        let from = hour_of(since);
+        let spans = older
+            .into_iter()
+            .flat_map(|o| o.days.range(day_of(from)..))
+            .map(|(&day, span)| (day, span))
+            .chain(
+                self.hours
+                    .range(from.max(held_to(older).saturating_mul(24))..)
+                    .map(|(&hour, span)| (day_of(hour), span)),
+            );
         let mut priced: HashMap<Arc<str>, Option<Pricing>, Fast> = HashMap::default();
         let mut rows: BTreeMap<String, Totals> = BTreeMap::new();
         let mut total = Totals::default();
         let mut day = (i64::MIN, String::new());
-        for (&hour, span) in self.hours.range(hour_of(since)..) {
-            if by == "day" && day.0 != day_of(hour) {
+        for (at, span) in spans {
+            if by == "day" && day.0 != at {
                 // The hour's local date, as a ledger summary dates each
                 // request by its own local offset.
-                let (y, m, d) = Timestamp::add_days((1970, 1, 1), day_of(hour));
-                day = (day_of(hour), format!("{y:04}-{m:02}-{d:02}"));
+                day = (at, super::older::iso(at));
             }
             for (cell, sums) in &span.cells {
                 let price = cell.model.as_ref().and_then(|model| {
@@ -644,7 +699,9 @@ impl Index {
     fn keep_from(&mut self, hour: i64) {
         self.hours = self.hours.split_off(&hour);
         self.days.retain(|&day, _| day >= day_of(hour));
-        self.pasts.retain(|&(first, _), _| first >= day_of(hour));
+        // A long range's days left before.
+        self.pasts
+            .retain(|&(range, first, _), _| range.is_long() || first >= day_of(hour));
     }
 
     /// What went through over `range` up to `now`. `names` gives accounts
@@ -656,17 +713,55 @@ impl Index {
         prices: &Prices,
         names: &HashMap<String, String>,
     ) -> History {
-        let since = summary::since(range.key(), now).unwrap_or(now);
-        let (first, last) = (hour_of(since), hour_of(now));
-        let (first_day, today) = (day_of(first), day_of(last));
+        self.history_with(None, range, now, prices, names)
+    }
+
+    /// As [`Index::history`], with the days `older` holds taken from it.
+    fn history_with(
+        &mut self,
+        older: Option<&Older>,
+        range: Range,
+        now: Timestamp,
+        prices: &Prices,
+        names: &HashMap<String, String>,
+    ) -> History {
+        let last = hour_of(now);
+        let today = day_of(last);
+        // The days from here on are this index's own.
+        let own = held_to(older);
+        // The first day with a request from `day` on, or today without one.
+        let used_from = |day: i64| {
+            let first = older
+                .and_then(|o| o.days.range(day..).next().map(|(&day, _)| day))
+                .or_else(|| {
+                    let mut hours = self.hours.range(own.max(day).saturating_mul(24)..);
+                    hours.next().map(|(&hour, _)| day_of(hour))
+                });
+            first.map_or(today, |day| day.min(today))
+        };
+        let first = match range {
+            Range::All => used_from(i64::MIN) * 24,
+            _ => hour_of(summary::since(range.key(), now).unwrap_or(now)),
+        };
+        let first_day = day_of(first);
+        let mut daily = range
+            .is_long()
+            .then(|| Days::over(used_from(first_day), today, prices.accounts));
+        let grain = match range {
+            Range::Today => Grain::Hour,
+            Range::Week | Range::Month | Range::Quarter => Grain::Day,
+            Range::All => grain_over(first_day, today),
+        };
         let count = match range {
             Range::Today => (last - first + 1).max(0) as usize,
             Range::Week => 7,
             Range::Month => 30,
+            Range::Quarter => 90,
+            Range::All => slot_of(grain, first_day, today) + 1,
         };
         // Each bucket's spans: today's hours as they are, and each day
         // before today as one roll-up, made the first time it is read.
-        for day in first_day..today {
+        for day in first_day.max(own)..today {
             if self.days.contains_key(&day) {
                 continue;
             }
@@ -678,14 +773,31 @@ impl Index {
         }
         // The days before today in the range, as one, for what is counted
         // across the whole range.
-        let past = (range != Range::Today).then_some((first_day, today));
+        let rolled = &self.days;
+        let day_span = |day: i64| match older {
+            Some(older) if day < own => older.days.get(&day),
+            _ => rolled.get(&day),
+        };
+        let past = (range != Range::Today).then_some((range, first_day, today));
         if let Some(key) = past {
-            self.pasts.retain(|&(_, to), _| to == today);
-            if !self.pasts.contains_key(&key) {
+            self.pasts.retain(|&(_, _, to), _| to == today);
+            if let std::collections::hash_map::Entry::Vacant(past) = self.pasts.entry(key) {
                 let mut all = Span::default();
                 let mut first_byte = Vec::new();
-                for day in (first_day..today).take(count) {
-                    let span = &self.days[&day];
+                if let Some(older) = older.filter(|_| range == Range::All) {
+                    for (model, hist) in &older.all.speeds {
+                        all.speeds(model).merge(hist);
+                    }
+                }
+                for day in first_day..today {
+                    let slot = slot_of(grain, first_day, day);
+                    if slot >= count {
+                        break;
+                    }
+                    let Some(span) = day_span(day) else {
+                        first_byte.push(None);
+                        continue;
+                    };
                     all.sessions = union(&all.sessions, &span.sessions);
                     all.waits.merge(&span.waits);
                     for (model, hist) in &span.speeds {
@@ -694,7 +806,7 @@ impl Index {
                     let [p50, p95] = percentiles(&[&span.waits], [50, 95]);
                     first_byte.push(p50.zip(p95));
                 }
-                self.pasts.insert(key, Past { all, first_byte });
+                past.insert(Past { all, first_byte });
             }
         }
         let past = past.map(|key| &self.pasts[&key]);
@@ -706,13 +818,14 @@ impl Index {
                     .map(|(&h, span)| ((h - first) as usize, day_of(h), span)),
             ),
             _ => {
-                for day in first_day..today {
-                    spans.push(((day - first_day) as usize, day, &self.days[&day]));
-                }
+                let slot = |day| slot_of(grain, first_day, day);
+                spans.extend(
+                    (first_day..today).filter_map(|day| Some((slot(day), day, day_span(day)?))),
+                );
                 spans.extend(
                     self.hours
                         .range(today * 24..=last)
-                        .map(|(_, span)| ((today - first_day) as usize, today, span)),
+                        .map(|(_, span)| (slot(today), today, span)),
                 );
             }
         }
@@ -789,7 +902,16 @@ impl Index {
             for (hour, n) in span.work.iter().enumerate() {
                 activity[weekday][hour] += n;
             }
+            if let Some(days) = &mut daily
+                && span.work.iter().any(|n| *n > 0)
+            {
+                days.worked(day);
+            }
             match past {
+                // A bucket of days, each before today: its own waits.
+                Some(_) if day < today && matches!(grain, Grain::Week | Grain::Month) => {
+                    bucket.waits.push(&span.waits);
+                }
                 Some(past) if day < today => bucket.first_byte = past.first_byte[slot],
                 _ => {
                     bucket.waits.push(&span.waits);
@@ -822,6 +944,9 @@ impl Index {
                 };
                 if !cell.provider.spec().is_subscription() {
                     billed.merge(&answers);
+                }
+                if let Some(days) = &mut daily {
+                    days.answered(day, &cell.account, cell.provider, &answers);
                 }
                 if let Some(i) = providers.iter().position(|p| *p == cell.provider) {
                     bucket.tokens[i] += tokens(&answers);
@@ -860,7 +985,7 @@ impl Index {
                     p50.zip(p95)
                 });
                 Bucket {
-                    label: label(range, since, i),
+                    label: label(grain, first_day, i),
                     requests: b.totals.requests,
                     failed: b.totals.failed,
                     rescued: b.rescued,
@@ -912,7 +1037,7 @@ impl Index {
         // Match by stable ID before grouping display names. Include idle
         // subscriptions, since they still contribute to the current fee.
         let mut plans = Vec::new();
-        if range == Range::Month {
+        if range == Range::Month || range.is_long() {
             for account in prices
                 .accounts
                 .iter()
@@ -927,11 +1052,14 @@ impl Index {
                     .plan
                     .as_deref()
                     .and_then(|plan| pricing::plan_monthly(account.provider, plan, prices.plans));
+                let joined = daily.as_mut().map(|days| days.pay(account, monthly_fee));
                 plans.push(slopmax_api::ledger::PlanUsage {
                     name: account.name(),
                     provider: crate::api::provider(account.provider),
                     plan: account.plan.clone(),
                     monthly_fee,
+                    fees: joined.as_ref().and_then(|j| j.fees),
+                    since: joined.map(|j| j.since),
                     totals,
                 });
             }
@@ -951,6 +1079,7 @@ impl Index {
         let [first_byte] = percentiles(&waits, [50]);
         History {
             range,
+            grain,
             buckets,
             providers,
             monthly: match range {
@@ -974,6 +1103,7 @@ impl Index {
             accounts: ranked(by_account),
             agents,
             speeds,
+            daily: daily.map(|days| days.finish(range == Range::All)),
         }
     }
 }
@@ -995,6 +1125,9 @@ pub struct Kept {
     /// Held through a build, so a second caller waits for the first's
     /// rather than reading the ledger again.
     building: Mutex<()>,
+    /// The days before the kept month, once a long range is asked for. Taken
+    /// before `stage`, and never by a request that settles.
+    older: Mutex<Older>,
 }
 
 #[derive(Debug, Default)]
@@ -1025,6 +1158,22 @@ impl Stage {
 }
 
 impl Kept {
+    /// The days before the kept month, as of `now`: those that left it
+    /// since they were last asked for are read from the ledger. Blocks,
+    /// the first time for as long as the whole ledger takes to read; only
+    /// what asks for a long range waits for it.
+    fn older(
+        &self,
+        usage: &Path,
+        windows: &Path,
+        now: Timestamp,
+    ) -> std::sync::MutexGuard<'_, Older> {
+        let mut older = self.older.lock().unwrap_or_else(|p| p.into_inner());
+        // The kept month's first day is there only in part.
+        older.read_to(usage, windows, day_of(kept_from(now)) + 1);
+        older
+    }
+
     /// The index, with what settled while it was held counted first.
     fn stage(&self) -> std::sync::MutexGuard<'_, Stage> {
         let mut stage = self.stage.lock().unwrap_or_else(|p| p.into_inner());
@@ -1169,33 +1318,38 @@ impl Kept {
         let Stage::Ready(ready) = &mut *stage else {
             unreachable!("a kept index stays kept");
         };
-        ready.index.keep_from(hour_of(now) - 24 * KEPT_DAYS);
+        ready.index.keep_from(kept_from(now));
         Some((ready.index.requests(query, since, prices), lengths))
     }
 
     /// The history over `range`, when the index is kept; else `None`, and
-    /// [`Kept::build`] is due.
+    /// [`Kept::build`] is due. A long range takes the days before the kept
+    /// month from the ledger in `usage` and the windows in `windows`.
     pub fn history(
         &self,
+        usage: &Path,
+        windows: &Path,
         range: Range,
         now: Timestamp,
         prices: &Prices,
         names: &HashMap<String, String>,
     ) -> Option<History> {
+        let older = range.is_long().then(|| self.older(usage, windows, now));
+        let older = older.as_deref();
         let mut stage = self.stage();
         let Stage::Ready(ready) = &mut *stage else {
             return None;
         };
-        ready.index.keep_from(hour_of(now) - 24 * KEPT_DAYS);
+        ready.index.keep_from(kept_from(now));
         let since = summary::since(range.key(), now).unwrap_or(now);
         ready.lapses.retain(|r| {
             r.ended_at >= now - crate::time::SignedDuration::from_hours(24 * KEPT_DAYS)
         });
-        let mut history = ready.index.history(range, now, prices, names);
+        let mut history = ready.index.history_with(older, range, now, prices, names);
         let before = match range {
             Range::Today => Some(crate::time::SignedDuration::from_hours(24)),
             Range::Week => Some(crate::time::SignedDuration::from_hours(24 * 7)),
-            Range::Month => None,
+            Range::Month | Range::Quarter | Range::All => None,
         };
         if let Some(before) = before {
             let earlier = ready.index.history(range, now - before, prices, names);
@@ -1205,10 +1359,12 @@ impl Kept {
                 sessions: earlier.sessions,
             });
         }
+        // A window kept both here and there counts once.
         let lapsed: Vec<crate::waste::Record> = crate::waste::once(
-            ready
-                .lapses
-                .iter()
+            older
+                .into_iter()
+                .flat_map(|o| &o.lapses)
+                .chain(&ready.lapses)
                 .filter(|r| r.ended_at >= since)
                 .cloned()
                 .collect(),
@@ -1218,10 +1374,14 @@ impl Kept {
     }
 
     /// The usage from `since` on grouped `by` something, as
-    /// [`Index::summary`] counts it, when the index is kept and holds
-    /// `since`; else `None`: a build is due, or the ledger is to be read.
+    /// [`Index::summary`] counts it, when the index is kept; else `None`:
+    /// a build is due. Days before the kept month are read as for
+    /// [`Kept::history`].
+    #[allow(clippy::too_many_arguments)]
     pub fn summary(
         &self,
+        usage: &Path,
+        windows: &Path,
         since: Timestamp,
         now: Timestamp,
         by: &str,
@@ -1229,22 +1389,24 @@ impl Kept {
         names: &HashMap<String, String>,
         here: &str,
     ) -> Option<summary::Summary> {
-        if !Self::holds(since, now) {
-            return None;
-        }
+        let older = (!Self::holds(since, now)).then(|| self.older(usage, windows, now));
         let mut stage = self.stage();
         let Stage::Ready(ready) = &mut *stage else {
             return None;
         };
-        ready.index.keep_from(hour_of(now) - 24 * KEPT_DAYS);
-        Some(ready.index.summary(since, by, prices, names, here))
+        ready.index.keep_from(kept_from(now));
+        Some(
+            ready
+                .index
+                .summary_with(older.as_deref(), since, by, prices, names, here),
+        )
     }
 
     /// Whether the index, once kept, holds every request from `since` on:
     /// it keeps the last [`KEPT_DAYS`] days, the first of its hours only
     /// in part.
-    pub fn holds(since: Timestamp, now: Timestamp) -> bool {
-        hour_of(since) > hour_of(now) - 24 * KEPT_DAYS
+    fn holds(since: Timestamp, now: Timestamp) -> bool {
+        hour_of(since) > kept_from(now)
     }
 }
 
@@ -1451,7 +1613,8 @@ mod tests {
             plans: &plans,
             accounts: &[],
         };
-        kept.history(Range::Month, now, &prices, &HashMap::new())
+        let none = Path::new("/nonexistent");
+        kept.history(none, none, Range::Month, now, &prices, &HashMap::new())
             .unwrap()
             .total
             .requests
@@ -1706,31 +1869,196 @@ mod tests {
         }
     }
 
-    #[test]
-    fn usage_beyond_the_kept_month_is_left_to_the_ledger() {
-        let now = Timestamp::now();
-        let (kept, _dir) = kept_ready(now);
-        let usage = |range| {
-            let since = summary::since(range, now).unwrap();
-            let (prices, names) = (BTreeMap::new(), HashMap::new());
-            kept.summary(since, now, "day", &prices, &names, summary::HERE_LOCAL)
-        };
-        assert!(usage("30d").is_some());
-        assert!(usage("all").is_none());
-        let cold = Kept::default();
-        let since = summary::since("today", now).unwrap();
-        let (prices, names) = (BTreeMap::new(), HashMap::new());
-        let counted = cold.summary(since, now, "day", &prices, &names, summary::HERE_LOCAL);
-        assert!(counted.is_none(), "a build is due first");
+    /// Answers for the last `days` days, a few each, as a ledger holds them.
+    fn long_ledger(now: Timestamp, days: i64) -> Vec<Entry> {
+        (0..days * 3)
+            .map(|i| Entry {
+                at: now - crate::time::SignedDuration::from_mins(i * 8 * 60 + i % 50),
+                account: format!("claude-{}", i % 2),
+                provider: ProviderId::Claude,
+                model: Some(["claude-opus-5-5", "claude-haiku-5-5"][i as usize % 2].into()),
+                status: if i % 11 == 0 { 500 } else { 200 },
+                input: 1_000 + i as u64,
+                output: 300,
+                cache_read: 50_000,
+                cache_write: 10,
+                ms: 9_000 + i as u64 * 7,
+                first_byte_ms: Some(400 + i as u64 * 3),
+                attempts: 1,
+                agent: Some("claude".into()),
+                session: Some(format!("s{}", i / 4)),
+                end: None,
+                machine: (i % 5 == 0).then(|| "mac".into()),
+            })
+            .collect()
     }
-}
 
-#[cfg(test)]
-mod timing {
-    use super::*;
+    /// A home whose ledger holds `entries`, and an index kept of it.
+    fn kept_of(entries: &[Entry], now: Timestamp) -> (Kept, crate::testkit::TempDir) {
+        let dir = crate::testkit::temp_dir("kept-long");
+        let ledger = crate::ledger::Ledger::at(dir.join("usage"));
+        for entry in entries.iter().rev() {
+            ledger.record(entry);
+        }
+        let kept = Kept::default();
+        kept.build(&dir.join("usage"), &dir.join("windows"), now, |start| {
+            ledger.mark(start)
+        });
+        (kept, dir)
+    }
 
-    /// A heavy month: 10 agents' worth of answers, about 1.3 million, from
-    /// 8 accounts and 4 models. `cargo test --release -- --ignored`.
+    /// `history` with its dollars to a micro-dollar: days are summed in
+    /// another order here and there.
+    fn comparable(history: &History) -> serde_json::Value {
+        fn round(value: &mut serde_json::Value) {
+            use serde_json::Value;
+            match value {
+                Value::Number(n) if n.is_f64() => {
+                    let n = n.as_f64().unwrap();
+                    *value = ((n * 1e6).round() / 1e6).into();
+                }
+                Value::Array(all) => all.iter_mut().for_each(round),
+                Value::Object(all) => all.values_mut().for_each(round),
+                _ => {}
+            }
+        }
+        let mut value = serde_json::to_value(history).unwrap();
+        round(&mut value);
+        value
+    }
+
+    #[test]
+    fn long_ranges_read_the_same_across_the_kept_month_and_the_ledger() {
+        let now = Timestamp::now();
+        let (models, plans) = (BTreeMap::new(), BTreeMap::new());
+        let prices = Prices {
+            models: &models,
+            plans: &plans,
+            accounts: &[],
+        };
+        let names = HashMap::new();
+        // By day, by week, and by month.
+        for days in [50, 200, 800] {
+            let entries = long_ledger(now, days);
+            let (kept, dir) = kept_of(&entries, now);
+            let (usage, windows) = (dir.join("usage"), dir.join("windows"));
+            for range in Range::ALL {
+                let read = || {
+                    kept.history(&usage, &windows, range, now, &prices, &names)
+                        .unwrap()
+                };
+                let whole = Index::of(&entries).history(range, now, &prices, &names);
+                let first = read();
+                let mut fresh = comparable(&whole);
+                // Only the kept index looks at the span before.
+                fresh["previous"] = comparable(&first)["previous"].clone();
+                assert_eq!(comparable(&first), fresh, "{days} days, {range:?}");
+                assert_eq!(comparable(&read()), fresh, "{days} days, {range:?}, again");
+            }
+            for range in ["90d", "all"] {
+                let since = summary::since(range, now).unwrap();
+                for by in ["day", "model", "account", "machine"] {
+                    let here = summary::HERE_LOCAL;
+                    let counted = kept
+                        .summary(&usage, &windows, since, now, by, &models, &names, here)
+                        .unwrap();
+                    let summed = summary::build(&usage, since, by, &models, &names, here);
+                    let rows = |s: &summary::Summary| {
+                        s.rows
+                            .iter()
+                            .map(|(k, t)| (k.clone(), t.requests, t.failed, tokens(t)))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(rows(&counted), rows(&summed), "{range} by {by}");
+                    assert!((counted.total.cost - summed.total.cost).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_day_that_leaves_the_kept_month_is_still_counted_once() {
+        let now = Timestamp::now();
+        let (models, plans) = (BTreeMap::new(), BTreeMap::new());
+        let prices = Prices {
+            models: &models,
+            plans: &plans,
+            accounts: &[],
+        };
+        let entries = long_ledger(now, 60);
+        let (kept, dir) = kept_of(&entries, now);
+        let requests = |now| {
+            let (usage, windows) = (dir.join("usage"), dir.join("windows"));
+            let h = kept
+                .history(&usage, &windows, Range::All, now, &prices, &HashMap::new())
+                .unwrap();
+            (
+                h.total.requests + h.total.failed,
+                h.daily.unwrap().days.len(),
+            )
+        };
+        let (all, days) = requests(now);
+        assert_eq!(all, entries.len() as u64);
+        for later in [1, 2, 9, 40] {
+            let now = now + crate::time::SignedDuration::from_hours(24 * later);
+            let (counted, listed) = requests(now);
+            assert_eq!(counted, all, "{later} days on");
+            assert!(
+                listed.abs_diff(days + later as usize) <= 1,
+                "{listed} {later}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_that_reset_before_the_kept_month_count_in_all_time() {
+        let now = Timestamp::now();
+        let (kept, dir) = kept_of(&long_ledger(now, 60), now);
+        let ledger = crate::ledger::Ledger::at(dir.join("usage"));
+        let window = |days: i64| crate::waste::Record {
+            ended_at: now - crate::time::SignedDuration::from_hours(24 * days),
+            account: "claude-1".into(),
+            provider: ProviderId::Claude,
+            plan: Some("max".into()),
+            span: "7d".into(),
+            model: None,
+            used: 40.0,
+        };
+        let (old, new) = (window(45), window(3));
+        ledger.record_windows(&[old.clone(), old]);
+        kept.lapsed(&[new]);
+        let (models, plans) = (BTreeMap::new(), BTreeMap::new());
+        let prices = Prices {
+            models: &models,
+            plans: &plans,
+            accounts: &[],
+        };
+        let windows = |range| {
+            let (usage, windows) = (dir.join("usage"), dir.join("windows"));
+            kept.history(&usage, &windows, range, now, &prices, &HashMap::new())
+                .unwrap()
+                .left
+                .windows
+        };
+        assert_eq!(windows(Range::Month), 1);
+        assert_eq!(windows(Range::Quarter), 2);
+        assert_eq!(windows(Range::All), 2);
+    }
+
+    #[test]
+    fn nothing_is_read_before_the_index_is_kept() {
+        let now = Timestamp::now();
+        let none = Path::new("/nonexistent");
+        let cold = Kept::default();
+        let (prices, names) = (BTreeMap::new(), HashMap::new());
+        for range in ["today", "all"] {
+            let since = summary::since(range, now).unwrap();
+            let here = summary::HERE_LOCAL;
+            let counted = cold.summary(none, none, since, now, "day", &prices, &names, here);
+            assert!(counted.is_none(), "a build is due first");
+        }
+    }
+
     #[test]
     #[ignore = "measures; run by hand"]
     fn a_heavy_month_reads_in_well_under_a_millisecond_a_day() {

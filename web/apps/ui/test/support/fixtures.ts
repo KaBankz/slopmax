@@ -8,6 +8,9 @@ import {
   AccountView,
   AgentWiring,
   Condition,
+  Daily,
+  DailyRate,
+  DayTotals,
   Finding,
   History,
   HistoryBucket,
@@ -22,6 +25,7 @@ import {
   Note,
   Notice,
   PoolView,
+  PlanUsage,
   PoolWindow,
   PreviousTotals,
   type ProviderId,
@@ -32,6 +36,7 @@ import {
   UpdateView,
   Usage,
   Window,
+  YearToDate,
 } from "@slopmax/client"
 import { DateTime } from "effect"
 import { type FixtureRequest, fixtureRange } from "./requests.ts"
@@ -289,9 +294,57 @@ const namedTotals = (rows: ReadonlyArray<FixtureRequest>, label: (item: FixtureR
     .map(([name, entries]) => new NamedTotals({ name, totals: summarize(entries) }))
     .toSorted((a, b) => b.totals.tokens - a.totals.tokens)
 
+/** What a day of `days` comes to on average. */
+const rateOf = (days: ReadonlyArray<DayTotals>): DailyRate => {
+  const mean = (pick: (day: DayTotals) => number) => days.reduce((total, day) => total + pick(day), 0) / days.length
+  return new DailyRate({
+    days: days.length,
+    tokens: mean((day) => day.tokens),
+    requests: mean((day) => day.requests),
+    cost: mean((day) => day.cost),
+    unpriced: 0,
+  })
+}
+
+/** Days with what `pick` gives each of `n`, the first on `since`; as the daemon sums them up. */
+export const fixtureDaily = (since: string, n: number, pick: (day: number) => Partial<DayTotals>): Daily => {
+  const days = Array.from(
+    { length: n },
+    (_, i) => new DayTotals({ tokens: 0, requests: 0, cost: 0, unpriced: 0, covered: 0, fees: 0, ...pick(i) }),
+  )
+  const whole = days.slice(0, -1)
+  const cost = days.reduce((total, day) => total + day.cost, 0)
+  const tokens = days.reduce((total, day) => total + day.tokens, 0)
+  const pace = whole.length === 0 ? undefined : rateOf(whole.slice(-30))
+  return new Daily({
+    since,
+    days,
+    activeDays: days.filter((day) => day.requests > 0).length,
+    streak: 12,
+    longestStreak: 18,
+    ...(pace === undefined ? {} : { average: rateOf(whole), pace }),
+    year: new YearToDate({
+      year: Number(since.slice(0, 4)),
+      tokens,
+      cost,
+      unpriced: 0,
+      projectedTokens: tokens + (pace?.tokens ?? 0) * 40,
+      projectedCost: cost + (pace?.cost ?? 0) * 40,
+    }),
+  })
+}
+
+/** As a range short of all time has them: the calendar year may begin before it. */
+const withoutYear = ({ year: _year, ...daily }: Daily): Daily => new Daily(daily)
+
+/** How many days each range charts; the fixture ledger itself holds 30. */
+const daysIn: { readonly [K in Exclude<HistoryRange, "today">]: number } = { "7d": 7, "30d": 30, "90d": 90, all: 30 }
+
 /** Every view uses this same fixture ledger. Quota resets are sampled separately. */
 export const fixtureHistory = (range: HistoryRange, now: DateTime.Utc): History => {
-  const { since, rows } = fixtureRange(now, range)
+  const long = range === "90d" || range === "all"
+  const { since: from, rows } = fixtureRange(now, long ? "30d" : range)
+  const since = range === "90d" ? DateTime.subtract(from, { days: 60 }) : from
   const zone = DateTime.zoneMakeLocal()
   const local = (at: DateTime.Utc) => DateTime.setZone(at, zone)
   const hourOf = (at: DateTime.Utc) => DateTime.getPart(local(at), "hour")
@@ -300,7 +353,7 @@ export const fixtureHistory = (range: HistoryRange, now: DateTime.Utc): History 
   const labels =
     range === "today"
       ? Array.from({ length: hourOf(now) + 1 }, (_, hour) => hourLabel(hour))
-      : Array.from({ length: range === "7d" ? 7 : 30 }, (_, index) =>
+      : Array.from({ length: daysIn[range] }, (_, index) =>
           bucketLabel(DateTime.toUtc(DateTime.add(local(since), { days: index }))),
         )
   const providers = (["claude", "codex", "anthropic"] as const).filter((provider) =>
@@ -338,11 +391,41 @@ export const fixtureHistory = (range: HistoryRange, now: DateTime.Utc): History 
     const hour = at.getHours()
     if (day !== undefined) day[hour] = (day[hour] ?? 0) + 1
   }
+  const subscriptions = accounts.filter((entry) => entry.provider === "claude" || entry.provider === "codex")
+  const daily = fixtureDaily(DateTime.formatIsoDate(local(from)), 30, (i) => {
+    const entries = grouped.get(bucketLabel(DateTime.toUtc(DateTime.add(local(from), { days: i })))) ?? []
+    const day = summarize(entries)
+    return {
+      tokens: day.tokens,
+      requests: day.requests,
+      cost: day.cost,
+      covered: sum(entries, ({ row }) => (row.record.provider === "anthropic" ? 0 : (row.cost ?? 0))),
+      fees: (subscriptions.length * 20 * 12) / 365.25,
+    }
+  })
   return new History({
     range,
     buckets,
     providers,
     total,
+    ...(long
+      ? {
+          grain: "day" as const,
+          daily: range === "all" ? daily : withoutYear(daily),
+          plans: subscriptions.map(
+            (entry) =>
+              new PlanUsage({
+                name: entry.name,
+                provider: entry.provider,
+                plan: "pro",
+                monthlyFee: 20,
+                fees: (30 * 20 * 12) / 365.25,
+                since: daily.since,
+                totals: summarize(rows.filter(({ row }) => row.record.account === entry.id)),
+              }),
+          ),
+        }
+      : {}),
     rescued: rows.filter(({ rescued }) => rescued).length,
     unplaced: rows.filter(({ failed, row }) => failed && row.record.account === undefined).length,
     billed: sum(rows, ({ row }) => (row.record.provider === "anthropic" ? (row.cost ?? 0) : 0)),
@@ -364,7 +447,7 @@ export const fixtureHistory = (range: HistoryRange, now: DateTime.Utc): History 
     sessions: sessionsIn(rows),
     ...(firstByte === undefined ? {} : { firstByte }),
     ...(range === "7d" ? { monthly: total.cost * (30 / 7) } : {}),
-    ...(range === "30d"
+    ...(range === "30d" || long
       ? {}
       : {
           previous: new PreviousTotals({

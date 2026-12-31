@@ -12,7 +12,7 @@ use crate::pricing::{self, Custom};
 use crate::time::Timestamp;
 
 /// The periods a summary covers, counted in local days.
-pub const RANGES: &[&str] = &["today", "7d", "30d", "all"];
+pub const RANGES: &[&str] = &["today", "7d", "30d", "90d", "all"];
 /// The row, by account, of failures no account could take.
 pub const NO_ACCOUNT: &str = "(no account free)";
 
@@ -123,6 +123,7 @@ pub fn since(range: &str, now: Timestamp) -> Option<Timestamp> {
         "today" => 0,
         "7d" => 6,
         "30d" => 29,
+        "90d" => 89,
         "all" => return Some(Timestamp::UNIX_EPOCH),
         _ => return None,
     };

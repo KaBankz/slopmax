@@ -113,7 +113,7 @@ describe("usage views", () => {
     expect(back).toEqual(summary)
     expect(Schema.decodeUnknownSync(Totals)({})).toEqual(Totals.zero)
     expect(() => Schema.decodeUnknownSync(Summary)({ ...Schema.encodeSync(Summary)(summary), range: "1y" })).toThrow(
-      "range is today, 7d, 30d, or all",
+      "range is today, 7d, 30d, 90d, or all",
     )
   })
 

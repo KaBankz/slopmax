@@ -3,11 +3,11 @@
 // its sheet, the totals line, and the CSV it exports. Pure.
 import {
   agentFacts,
-  type HistoryRange,
   providerFacts,
   type RequestEnd,
   type RequestOutcome,
   type RequestPage,
+  type RequestRange,
   type RequestRecord,
   type RequestRow,
   type RequestSender,
@@ -18,7 +18,7 @@ import { isFailure, secs } from "./live.ts"
 import { count, dollars } from "./words.ts"
 
 /** What the page lists: the live feed, or a range of the ledger. */
-export type Listing = "live" | HistoryRange
+export type Listing = "live" | RequestRange
 
 export interface RequestFilter {
   readonly span: Listing

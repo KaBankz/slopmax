@@ -11,6 +11,7 @@ use slopmax_common::clock::Clock;
 use slopmax_common::time::SignedDuration;
 
 use super::draw;
+use crate::app::RANGES;
 use crate::app::{App, Hit, Input, Modal, Page};
 use crate::data::{LATEST, Link, range_index};
 use crate::format::Now;
@@ -45,7 +46,7 @@ pub fn app(page: Page) -> App {
     data.link = Link::Live("0.14.0".into());
     data.report = Some(fixture("system.status.ok"));
     let at = std::time::Instant::now();
-    for range in [HistoryRange::Today, HistoryRange::Week, HistoryRange::Month] {
+    for range in RANGES {
         let mut history: History = fixture("usage.history.ok");
         history.range = range;
         data.history[range_index(range)].finish(Ok(history), at);
@@ -954,6 +955,109 @@ fn usage_ranks_the_same_models_by_volume_or_value_and_inspects_each_day() {
     press(&mut app, KeyCode::Char('r'));
     assert_eq!(app.usage_bucket, None);
     assert_eq!(app.range, HistoryRange::Month);
+}
+
+/// All time over `days` days since November 15th, busier on weekdays.
+fn all_time(app: &mut App, days: usize) {
+    use slopmax_client::api::ledger::{Daily, DailyRate, DayTotals, Grain, YearToDate};
+    app.range = HistoryRange::All;
+    let slot = &mut app.data.history[range_index(HistoryRange::All)];
+    let history = slot.value.as_mut().unwrap();
+    let day = |i: usize| DayTotals {
+        tokens: if i % 7 < 2 { 40_000_000 } else { 900_000_000 },
+        requests: 100,
+        cost: if i % 7 < 2 { 20. } else { 400. },
+        covered: if i % 7 < 2 { 20. } else { 400. },
+        fees: 17.5,
+        unpriced: 0,
+    };
+    let of_day = history.buckets.last().unwrap().clone();
+    let split = history.providers.len();
+    history.range = HistoryRange::All;
+    history.grain = Some(Grain::Day);
+    history.buckets = (0..days)
+        .map(|i| {
+            let mut bucket = of_day.clone();
+            let part = |whole: f64| {
+                (0..split)
+                    .map(|k| if k == 0 { whole } else { 0. })
+                    .collect()
+            };
+            bucket.label = format!("D{i}");
+            bucket.requests = 100;
+            bucket.tokens = part(day(i).tokens as f64);
+            bucket.costs = Some(part(day(i).cost));
+            bucket.cost = day(i).cost;
+            bucket
+        })
+        .collect();
+    history.total.input = 0;
+    history.total.output = 0;
+    history.total.cache_write = 0;
+    history.total.cache_read = (0..days).map(|i| day(i).tokens).sum();
+    history.total.requests = 100 * days as u64;
+    history.total.cost = (0..days).map(|i| day(i).cost).sum();
+    let rate = |days| DailyRate {
+        days,
+        tokens: 650e6,
+        requests: 100.,
+        cost: 291.43,
+        unpriced: 0,
+    };
+    history.daily = Some(Box::new(Daily {
+        since: "2026-11-15".into(),
+        days: (0..days).map(day).collect(),
+        active_days: days as u64,
+        streak: 12,
+        longest_streak: 18,
+        average: Some(rate(days as u64 - 1)),
+        pace: Some(rate(30)),
+        year: Some(YearToDate {
+            year: 2026,
+            tokens: 30_000_000_000,
+            cost: 13_698.,
+            projected_tokens: 30_650_000_000.,
+            projected_cost: 13_989.,
+            unpriced: 3,
+        }),
+    }));
+}
+
+#[test]
+fn all_time_adds_averages_records_and_value_against_fees() {
+    let mut shots = Vec::new();
+    for (width, height) in [(120, 70), (64, 90)] {
+        let mut app = app(Page::Usage);
+        all_time(&mut app, 47);
+        let screen = render(&mut app, width, height);
+        for said in [
+            "Averages and estimates",
+            "365 days",
+            "2026 by Dec 31",
+            "Biggest day",
+        ] {
+            assert!(screen.contains(said), "{width}: no {said}\n{screen}");
+        }
+        shots.push((format!("usage_all_time_{width}x{height}"), screen));
+    }
+    snapshots(shots);
+}
+
+#[test]
+fn a_long_chart_in_a_narrow_terminal_keeps_its_last_days() {
+    let mut app = app(Page::Usage);
+    all_time(&mut app, 90);
+    render(&mut app, 60, 60);
+    let buckets: Vec<usize> = app
+        .hits
+        .iter()
+        .filter_map(|(_, hit)| match hit {
+            Hit::Bucket(i) => Some(*i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buckets.len(), 45, "two days to a column");
+    assert!(*buckets.last().unwrap() >= 88);
 }
 
 #[test]

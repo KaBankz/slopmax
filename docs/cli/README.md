@@ -657,7 +657,7 @@ Show token usage and what it would have cost on the API
 ### Arguments
 - **`[RANGE]`** — Which period
 
-  **Choices:** `today`, `7d`, `30d`, `all`
+  **Choices:** `today`, `7d`, `30d`, `90d`, `all`
 
   **Default:** `7d`
 

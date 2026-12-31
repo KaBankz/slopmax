@@ -8,6 +8,7 @@ import {
   HistoryBucket,
   type LeftAccount,
   matchesAny,
+  type PlanUsage,
   providerFacts,
   type ProviderId,
   type Summary,
@@ -15,6 +16,7 @@ import {
 } from "@slopmax/client"
 import { compact, fixed, grouped, hourShifted, providerTitle } from "@slopmax/client/format"
 import { DateTime } from "effect"
+import { feesReturned } from "./daily.ts"
 import { cacheShare, type SparkPoint } from "./charts.ts"
 import { count, dollars, priced } from "./words.ts"
 
@@ -290,14 +292,18 @@ const monthPace = (history: History): Stat => {
       ? { title, value: "—", note: "after a few hours of today" }
       : forecast((cost / hours) * 24 * 30, "30 days at today's hourly rate")
   }
+  // A long range's buckets may be weeks or months: its days are apart.
+  const spent: ReadonlyArray<{ readonly used: number; readonly cost: number }> =
+    history.daily?.days.map((day) => ({ used: day.requests, cost: day.cost })) ??
+    history.buckets.map((day) => ({ used: day.requests + day.failed, cost: day.cost }))
   // The window first, then from its first day of use, so a request older than the 7-day range can't stretch it.
-  const window = history.buckets.slice(0, -1).slice(-paceDays)
-  const first = window.findIndex((day) => day.requests + day.failed > 0)
+  const window = spent.slice(0, -1).slice(-paceDays)
+  const first = window.findIndex((day) => day.used > 0)
   if (first < 0) return { title, value: "—", note: "after a whole day of use" }
   const days = window.slice(first)
   const basis =
     days.length === 1 ? "30 days at the last full day's rate" : `30 days at the last ${days.length} full days' rate`
-  return forecast(perDay(days, (day) => day.cost) * 30, basis)
+  return forecast(perDay(days) * 30, basis)
 }
 
 /** The Performance page's figures. */
@@ -347,9 +353,9 @@ export const performanceStats = (history: History): ReadonlyArray<Stat> => {
   ]
 }
 
-/** What `pick` came to a day over `span`. */
-const perDay = (span: ReadonlyArray<HistoryBucket>, pick: (day: HistoryBucket) => number): number =>
-  span.reduce((sum, day) => sum + pick(day), 0) / span.length
+/** What a day of `span` cost on average. */
+const perDay = (span: ReadonlyArray<{ readonly cost: number }>): number =>
+  span.reduce((sum, day) => sum + day.cost, 0) / span.length
 
 export interface MachineRow {
   readonly name: string
@@ -391,17 +397,33 @@ export const planMultiple = (value: number, fee: number | undefined, unpriced: n
 
 export const planComparison = (history: History) => {
   const accounts = history.plans ?? []
-  const fees = accounts.every((p) => p.monthlyFee !== undefined)
-    ? accounts.reduce((n, p) => n + (p.monthlyFee ?? 0), 0)
+  // A month against the monthly fee; longer, against the fees so far.
+  const long = history.daily !== undefined
+  const feeOf = (p: PlanUsage) => (long ? p.fees : p.monthlyFee)
+  const multipleOf = long ? feesReturned : planMultiple
+  const fees = accounts.every((p) => feeOf(p) !== undefined)
+    ? accounts.reduce((n, p) => n + (feeOf(p) ?? 0), 0)
     : undefined
   const cost = accounts.reduce((n, p) => n + p.totals.cost, 0)
   const unknown = accounts.reduce((n, p) => n + p.totals.unpriced, 0)
   const requests = accounts.reduce((n, p) => n + p.totals.requests, 0)
   return {
     accounts,
+    rows: accounts.map((p) => {
+      const fee = feeOf(p)
+      return {
+        name: p.name,
+        provider: p.provider,
+        plan: p.plan,
+        tokens: compact(p.totals.tokens),
+        fee: fee === undefined ? "—" : dollars(fee),
+        value: priced(p.totals.cost, p.totals.unpriced, p.totals.requests),
+        multiple: multipleOf(p.totals.cost, fee, p.totals.unpriced),
+      }
+    }),
     value: priced(cost, unknown, requests),
     fee: fees === undefined ? "—" : dollars(fees),
-    multiple: planMultiple(cost, fees, unknown),
+    multiple: multipleOf(cost, fees, unknown),
   }
 }
 

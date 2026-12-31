@@ -1315,6 +1315,9 @@ pub enum UsageRange {
     /// Today and the 29 days before
     #[usage(name = "30d")]
     Month,
+    /// Today and the 89 days before
+    #[usage(name = "90d")]
+    Quarter,
     /// Everything recorded
     All,
 }
@@ -1325,6 +1328,7 @@ impl UsageRange {
             Self::Today => "today",
             Self::Week => "7d",
             Self::Month => "30d",
+            Self::Quarter => "90d",
             Self::All => "all",
         }
     }

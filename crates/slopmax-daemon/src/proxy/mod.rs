@@ -493,24 +493,25 @@ impl App {
             let config = app.config();
             let prices = crate::history::Prices::of(&config, &accounts);
             let now = Timestamp::now();
+            let (usage, windows) = (app.home.usage(), app.home.windows());
             app.keep_up();
-            if let Some(history) = app.hours.history(range, now, &prices, &names) {
+            let counted = || {
+                app.hours
+                    .history(&usage, &windows, range, now, &prices, &names)
+            };
+            if let Some(history) = counted() {
                 return history;
             }
             app.hours
-                .build(&app.home.usage(), &app.home.windows(), now, |start| {
-                    app.ledger.mark(start)
-                });
-            app.hours
-                .history(range, now, &prices, &names)
+                .build(&usage, &windows, now, |start| app.ledger.mark(start));
+            counted()
                 .unwrap_or_else(|| crate::history::load(&app.home, range, now, &prices, &names))
         })
         .await
     }
 
     /// The usage from `since` on grouped `by` something, by display name:
-    /// from the index kept of the ledger when it holds `since` (built the
-    /// first time), else read from the ledger. `here` names the machine of
+    /// from the index kept of the ledger, built the first time. `here` names the machine of
     /// the requests sent with the owner key.
     pub async fn usage(
         self: &Arc<Self>,
@@ -527,24 +528,30 @@ impl App {
                 .map(|a| (a.id.clone(), a.name()))
                 .collect();
             let (config, usage) = (app.config(), app.home.usage());
+            let windows = app.home.windows();
             let now = Timestamp::now();
             app.keep_up();
             let counted = || {
-                app.hours
-                    .summary(since, now, by, &config.prices, &names, here)
+                app.hours.summary(
+                    &usage,
+                    &windows,
+                    since,
+                    now,
+                    by,
+                    &config.prices,
+                    &names,
+                    here,
+                )
             };
-            if crate::history::index::Kept::holds(since, now) {
-                let counted = counted().or_else(|| {
-                    app.hours.build(&usage, &app.home.windows(), now, |start| {
-                        app.ledger.mark(start)
-                    });
+            counted()
+                .or_else(|| {
+                    app.hours
+                        .build(&usage, &windows, now, |start| app.ledger.mark(start));
                     counted()
-                });
-                if let Some(summary) = counted {
-                    return summary;
-                }
-            }
-            crate::summary::build(&usage, since, by, &config.prices, &names, here)
+                })
+                .unwrap_or_else(|| {
+                    crate::summary::build(&usage, since, by, &config.prices, &names, here)
+                })
         })
         .await
     }

@@ -2,6 +2,7 @@
 //! follows the peak until the user picks an hour or day.
 use super::*;
 use crate::ui::widgets::column_layout;
+use slopmax_client::api::ledger::Grain;
 
 pub(super) fn draw(app: &App, flow: &mut Flow<'_>, history: &History, now: &Now) {
     let wide = flow.width >= 90;
@@ -21,10 +22,13 @@ pub(super) fn draw(app: &App, flow: &mut Flow<'_>, history: &History, now: &Now)
 fn chart(app: &App, flow: &mut Flow<'_>, history: &History, now: &Now, height: u16) {
     let theme = flow.theme;
     let by_value = app.usage_metric == UsageMetric::Value;
-    let by = if history.range == HistoryRange::Today {
-        "hour"
-    } else {
-        "day"
+    let by = match history.grain {
+        Some(Grain::Hour) => "hour",
+        Some(Grain::Week) => "week",
+        Some(Grain::Month) => "month",
+        Some(Grain::Day) => "day",
+        None if history.range == HistoryRange::Today => "hour",
+        None => "day",
     };
     let name = if by_value { "API value" } else { "Tokens" };
     let split = !by_value
@@ -141,6 +145,24 @@ fn chart(app: &App, flow: &mut Flow<'_>, history: &History, now: &Now, height: u
         })
         .collect();
     let area = inset(flow.take(height));
+    // Too many to have a column each share one, the busiest opening it.
+    let per = per_column(stacks.len(), area.width);
+    let busiest = |column: usize| {
+        let weight = |i: usize| stacks[i].iter().sum::<f64>();
+        (column * per..((column + 1) * per).min(stacks.len()))
+            .max_by(|a, b| weight(*a).total_cmp(&weight(*b)))
+            .unwrap_or(column)
+    };
+    let opens: Vec<usize> = (0..stacks.len().div_ceil(per)).map(busiest).collect();
+    let labels: Vec<String> = labels.into_iter().step_by(per).collect();
+    let stacks: Vec<Vec<f64>> = stacks
+        .chunks(per)
+        .map(|chunk| {
+            (0..styles.len())
+                .map(|k| chunk.iter().filter_map(|s| s.get(k)).sum())
+                .collect()
+        })
+        .collect();
     stacked_columns(flow.buf, area, &stacks, &styles, true);
     let (left, step, width) = column_layout(area, stacks.len(), true);
     let axis = flow.y;
@@ -148,7 +170,7 @@ fn chart(app: &App, flow: &mut Flow<'_>, history: &History, now: &Now, height: u
         format!(" {}", axis_labels(&labels, area.width)),
         theme.muted(),
     )));
-    for i in 0..stacks.len() {
+    for (i, &opens) in opens.iter().enumerate() {
         let x = left + i as u16 * step;
         if x + width > area.right() {
             break;
@@ -160,9 +182,9 @@ fn chart(app: &App, flow: &mut Flow<'_>, history: &History, now: &Now, height: u
                 width: step,
                 ..column
             },
-            Hit::Bucket(i),
+            Hit::Bucket(opens),
         );
-        if focus == i && axis < flow.buf.area.bottom() {
+        if focus / per == i && axis < flow.buf.area.bottom() {
             flow.buf.set_style(column, theme.raised());
             let marker = theme.accent().patch(theme.strong());
             if flow.buf[(x, axis)].symbol().trim().is_empty() {
@@ -210,7 +232,7 @@ pub(super) fn economics(flow: &mut Flow<'_>, history: &History) {
             Line::from(Span::styled(value, theme.strong())),
         );
     }
-    if history.range != HistoryRange::Month {
+    if history.plans.is_empty() {
         flow.gap();
         let top = flow.y;
         flow.line(Line::from(Span::styled(

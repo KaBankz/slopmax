@@ -4,7 +4,7 @@ expression: screen
 ---
 "  3  Performance                                                   ● live 09:30 "
 "  ───────────────────────────────────────────────────────────────────────────   "
-"   Today   7 days   30 days                                                   ┃ "
+"   Today   7 days   30 days   90 days   All time                              ┃ "
 "                                                                              ┃ "
 "  Answered           Saved by failover  From cache         First byte         ┃ "
 "  100.0%             0                  96%                0.90 s             ┃ "

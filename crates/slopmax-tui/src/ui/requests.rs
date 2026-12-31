@@ -7,7 +7,7 @@ use slopmax_client::api::Tone;
 use slopmax_client::api::ledger::{LedgerRecord, RequestEnd, RequestRow};
 
 use super::widgets::{Flow, tabs};
-use crate::app::{App, Hit, OUTCOMES, RANGES, outcome_title, range_title};
+use crate::app::{App, Hit, OUTCOMES, REQUEST_RANGES, outcome_title, range_title};
 use crate::data;
 use crate::format::{self, Now, agent_title};
 use crate::theme::Theme;
@@ -203,7 +203,10 @@ pub fn draw(app: &App, flow: &mut Flow<'_>, now: &Now) {
     let query = &app.data.query;
     let y = flow.y;
     if y < flow.buf.area.bottom() {
-        let ranges: Vec<_> = RANGES.iter().map(|r| (*r, range_title(*r))).collect();
+        let ranges: Vec<_> = REQUEST_RANGES
+            .iter()
+            .map(|r| (*r, range_title(*r)))
+            .collect();
         let x = flow.x + 1;
         let end = tabs(flow, x, y, &ranges, query.range, Hit::Range);
         let outcomes: Vec<_> = OUTCOMES.iter().map(|o| (*o, outcome_title(*o))).collect();

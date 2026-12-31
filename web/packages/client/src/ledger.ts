@@ -80,16 +80,24 @@ export const LedgerRecord = Schema.TaggedUnion({
 export type LedgerRecord = typeof LedgerRecord.Type
 export type RequestRecord = typeof LedgerRecord.cases.Request.Type
 
-export const SummaryRange = Schema.Literals(["today", "7d", "30d", "all"]).annotate({
-  message: "range is today, 7d, 30d, or all",
+export const SummaryRange = Schema.Literals(["today", "7d", "30d", "90d", "all"]).annotate({
+  message: "range is today, 7d, 30d, 90d, or all",
 })
 export type SummaryRange = typeof SummaryRange.Type
 export const SummaryBy = Schema.Literals(["day", "model", "account", "machine"]).annotate({
   message: "by is day, model, account, or machine",
 })
 export type SummaryBy = typeof SummaryBy.Type
-export const HistoryRange = Schema.Literals(["today", "7d", "30d"]).annotate({ message: "range is today, 7d, or 30d" })
+export const HistoryRange = Schema.Literals(["today", "7d", "30d", "90d", "all"]).annotate({
+  message: "range is today, 7d, 30d, 90d, or all",
+})
 export type HistoryRange = typeof HistoryRange.Type
+/** The ranges `GET /requests` lists: up to a month. */
+export const RequestRange = Schema.Literals(["today", "7d", "30d"]).annotate({ message: "range is today, 7d, or 30d" })
+export type RequestRange = typeof RequestRange.Type
+/** What each bucket of a history covers: all time goes by day, then by week and by month as it grows. */
+export const Grain = Schema.Literals(["hour", "day", "week", "month"])
+export type Grain = typeof Grain.Type
 
 const amount = Schema.Finite.pipe(withDefault(0))
 
@@ -165,9 +173,9 @@ export class LeftOnTheTable extends Schema.Class<LeftOnTheTable>("LeftOnTheTable
   })
 }
 
-/** One bar of the history chart: an hour of today, or a day of the week or month. */
+/** One bar of the history chart: an hour of today, a day, or a week or month of a long ledger. */
 export class HistoryBucket extends Schema.Class<HistoryBucket>("HistoryBucket")({
-  /** `14:00`, or `Oct 31`. */
+  /** `14:00`, `Oct 31`, `Oct 26, 2026` for the week from that Monday, or `Oct 2026`. */
   label: Schema.String,
   /** Tokens per provider, in the order of `History.providers`. */
   tokens: Schema.Array(Schema.Number),
@@ -225,12 +233,71 @@ export class PlanUsage extends Schema.Class<PlanUsage>("PlanUsage")({
   provider: ProviderId,
   plan: Schema.optionalKey(Schema.String),
   monthlyFee: Schema.optionalKey(Schema.Number),
+  /** Past 30 days: the fee from `since` through today, by the day. */
+  fees: Schema.optionalKey(Schema.Number),
+  /** Past 30 days: the local day the account joined, or the first counted when it joined before that. */
+  since: Schema.optionalKey(Schema.String),
   totals: Totals,
+}) {}
+
+/** What one local day came to, beside what the plans cost for it. */
+export class DayTotals extends Schema.Class<DayTotals>("DayTotals")({
+  tokens: count,
+  requests: count,
+  /** Dollars at API prices, for the answers with a known price. */
+  cost: amount,
+  unpriced: count,
+  /** The part of `cost` the current subscriptions answered. */
+  covered: amount,
+  /** What those subscriptions' plans cost for the day. */
+  fees: amount,
+}) {}
+
+/** What a day comes to on average, over whole days (today is not over). */
+export class DailyRate extends Schema.Class<DailyRate>("DailyRate")({
+  /** The days averaged, idle ones included. */
+  days: NonNegativeInt,
+  tokens: Schema.Number,
+  requests: Schema.Number,
+  cost: Schema.Number,
+  /** Answers in those days without a known price, left out of `cost`. */
+  unpriced: count,
+}) {}
+
+/** The calendar year under way, and what it ends at if its remaining days keep the recent pace. */
+export class YearToDate extends Schema.Class<YearToDate>("YearToDate")({
+  year: Schema.Int,
+  tokens: count,
+  cost: amount,
+  unpriced: count,
+  projectedTokens: Schema.Number,
+  projectedCost: Schema.Number,
+}) {}
+
+/** Every day of a long range since its first with a request, and what they say together. */
+export class Daily extends Schema.Class<Daily>("Daily")({
+  /** The local day of the first of `days`: `2026-11-15`. */
+  since: Schema.String,
+  /** Every local day through today, idle ones included. */
+  days: Schema.Array(DayTotals),
+  /** Days an agent was answered on. */
+  activeDays: NonNegativeInt,
+  /** Active days in a row up to today, or to yesterday while today has none yet. */
+  streak: NonNegativeInt,
+  longestStreak: NonNegativeInt,
+  /** Over every whole day. Absent on the first day. */
+  average: Schema.optionalKey(DailyRate),
+  /** Over the last 30 whole days, or as many as there are: what the projections go by. */
+  pace: Schema.optionalKey(DailyRate),
+  /** Over all time only. */
+  year: Schema.optionalKey(YearToDate),
 }) {}
 
 /** `GET /history`: what went through slopmax over a range, shaped for the dashboard's charts. */
 export class History extends Schema.Class<History>("History")({
   range: HistoryRange,
+  /** What each bucket covers. Absent from daemons before 0.30: hours for today, else days. */
+  grain: Schema.optionalKey(Grain),
   buckets: Schema.Array(HistoryBucket),
   /** Providers that answered anything in the range, in registry order. */
   providers: Schema.Array(ProviderId),
@@ -268,6 +335,8 @@ export class History extends Schema.Class<History>("History")({
   agents: Schema.Array(NamedTotals),
   /** Fastest first. */
   speeds: Schema.Array(Speed),
+  /** Day by day, and the averages and projections from it: past 30 days only. */
+  daily: Schema.optionalKey(Daily),
 }) {}
 
 /** How a streamed answer ended, when not by completing. */
@@ -295,7 +364,7 @@ export class RequestFacets extends Schema.Class<RequestFacets>("RequestFacets")(
 
 /** `GET /requests`: a page of the ledger's requests, newest first, and the totals of every match. */
 export class RequestPage extends Schema.Class<RequestPage>("RequestPage")({
-  range: HistoryRange,
+  range: RequestRange,
   since: Instant,
   rows: Schema.Array(RequestRow),
   offset: NonNegativeInt,

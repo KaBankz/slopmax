@@ -33,6 +33,7 @@ import {
   HistoryRange,
   RequestOutcome,
   RequestPage,
+  RequestRange,
   RequestSender,
   Summary,
   SummaryBy,
@@ -408,7 +409,7 @@ export class UsageGroup extends HttpApiGroup.make("usage")
   .add(
     HttpApiEndpoint.get("requests", "/requests", {
       query: {
-        range: HistoryRange.pipe(withDefault("today")),
+        range: RequestRange.pipe(withDefault("today")),
         account: Schema.optionalKey(AccountId),
         model: Schema.optionalKey(Schema.String),
         agent: Schema.optionalKey(RequestSender),

@@ -179,7 +179,16 @@ impl UsageMetric {
     }
 }
 
-pub const RANGES: [HistoryRange; 3] =
+/// The ranges Usage and Performance show.
+pub const RANGES: [HistoryRange; 5] = [
+    HistoryRange::Today,
+    HistoryRange::Week,
+    HistoryRange::Month,
+    HistoryRange::Quarter,
+    HistoryRange::All,
+];
+/// The ranges Requests lists: up to a month.
+pub const REQUEST_RANGES: [HistoryRange; 3] =
     [HistoryRange::Today, HistoryRange::Week, HistoryRange::Month];
 pub const OUTCOMES: [RequestOutcome; 4] = [
     RequestOutcome::All,
@@ -193,6 +202,8 @@ pub fn range_title(range: HistoryRange) -> &'static str {
         HistoryRange::Today => "Today",
         HistoryRange::Week => "7 days",
         HistoryRange::Month => "30 days",
+        HistoryRange::Quarter => "90 days",
+        HistoryRange::All => "All time",
     }
 }
 
@@ -1033,7 +1044,7 @@ impl App {
                 return self.load();
             }
             (Page::Requests, KeyCode::Char('r')) => {
-                let range = next(&RANGES, self.data.query.range);
+                let range = next(&REQUEST_RANGES, self.data.query.range);
                 return self.ask(|q| q.range = range);
             }
             (Page::Requests, KeyCode::Char('o')) => {

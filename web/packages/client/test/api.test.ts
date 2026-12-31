@@ -306,17 +306,24 @@ describe("SlopmaxApi", () => {
       expect(JSON.parse(plain.body)).toMatchObject({ range: "7d", by: "day" })
       const bad = yield* call("/slopmax/api/usage?range=1y", { headers: { authorization: `Bearer ${ownerKey}` } })
       expect(bad.status).toBe(400)
-      expect(JSON.parse(bad.body)).toEqual({ _tag: "BadRequest", message: "range: range is today, 7d, 30d, or all" })
+      expect(JSON.parse(bad.body)).toEqual({
+        _tag: "BadRequest",
+        message: "range: range is today, 7d, 30d, 90d, or all",
+      })
       const by = yield* call("/slopmax/api/usage?by=week", { headers: { authorization: `Bearer ${ownerKey}` } })
       expect(JSON.parse(by.body).message).toBe("by: by is day, model, account, or machine")
       const machines = yield* call("/slopmax/api/usage?by=machine", {
         headers: { authorization: `Bearer ${ownerKey}` },
       })
       expect(JSON.parse(machines.body)).toMatchObject({ range: "7d", by: "machine" })
-      const history = yield* call("/slopmax/api/history?range=all", {
+      const history = yield* call("/slopmax/api/history?range=1y", {
         headers: { authorization: `Bearer ${ownerKey}` },
       })
-      expect(JSON.parse(history.body).message).toBe("range: range is today, 7d, or 30d")
+      expect(JSON.parse(history.body).message).toBe("range: range is today, 7d, 30d, 90d, or all")
+      const requests = yield* call("/slopmax/api/requests?range=all", {
+        headers: { authorization: `Bearer ${ownerKey}` },
+      })
+      expect(JSON.parse(requests.body).message).toBe("range: range is today, 7d, or 30d")
     }),
   )
 

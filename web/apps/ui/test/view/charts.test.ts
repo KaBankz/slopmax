@@ -12,6 +12,8 @@ import {
   levels,
   linearPath,
   monotonePath,
+  inProgress,
+  moneyAxis,
   moneyTick,
   nearest,
   places,
@@ -73,6 +75,22 @@ describe("value axes", () => {
     expect(labelEvery("today")).toBe(3)
     expect(labelEvery("7d")).toBe(1)
     expect(labelEvery("30d")).toBe(5)
+    expect(labelEvery("90d", 90)).toBe(13)
+    expect(labelEvery("all", 3)).toBe(1)
+  })
+})
+
+describe("long axes", () => {
+  test("dollars read in thousands once there are some", () => {
+    expect(moneyAxis(25_000)).toBe("$25k")
+    expect(moneyAxis(2_500)).toBe("$2.5k")
+    expect(moneyAxis(500)).toBe("$500")
+  })
+
+  test("a history says what its last bucket covers, older daemons by range", () => {
+    expect(inProgress({ range: "today" })).toBe("Current hour in progress")
+    expect(inProgress({ range: "30d" })).toBe("Today in progress")
+    expect(inProgress({ range: "all", grain: "week" })).toBe("This week in progress")
   })
 })
 

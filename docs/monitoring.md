@@ -41,7 +41,7 @@ qwen3-coder            96     88.1k     41.7k       12.0M            0          
 total                 508    398.3k    229.7k      114.4M         2.9M    $39.98+
 ```
 
-`API cost` is what the same tokens would cost on the pay-as-you-go API, at Anthropic's, OpenAI's and xAI's list prices and any you set under `[prices]` in the config. Requests to models without a price are counted apart and marked `+`. Group `--by day`, `model`, `account`, or `machine`, over `today`, `7d`, `30d`, or `all`, or print `--json`. `slopmax requests` lists the requests themselves, newest first (`--failed`, `--account`, `--model`, `-n`).
+`API cost` is what the same tokens would cost on the pay-as-you-go API, at Anthropic's, OpenAI's and xAI's list prices and any you set under `[prices]` in the config. Requests to models without a price are counted apart and marked `+`. Group `--by day`, `model`, `account`, or `machine`, over `today`, `7d`, `30d`, `90d`, or `all`, or print `--json`. `slopmax requests` lists the requests themselves, newest first (`--failed`, `--account`, `--model`, `-n`).
 
 On a [hub](hub.md), `--by machine` shows which of your machines sent what. A machine is named by its client key, or by its name on your tailnet. The hub's own agents show as `this machine`, or as `hub` when another machine asks.
 
@@ -52,6 +52,8 @@ In the TUI, press `2` for Usage and `r` to change the range. Press `m` to switch
 The two shares beside each model show how much of your token volume and estimated API value it accounts for. Both use the entire range. Processed tokens include fresh input, cache reads, cache writes and output. The rate per million blends those categories. A `+` marks a partial estimate. Value shares use known prices, and a dash marks unavailable rates.
 
 The cache read discount compares cached reads with fresh input at the same model and prompt tier. It excludes the extra cost of cache writes. API value already uses the discounted read price.
+
+**90 days** and **All time** add the long view. They show what a day, a week, a month and a year come to, on average and at the pace of the last 30 whole days, with your records and streaks. They also add up what your subscriptions gave at API prices against what the plans have cost since each account joined. **All time** covers every request in the ledger, by day at first, then by week and by month as it grows. It also estimates the next 12 months and where the calendar year will end. These are estimates from your recent pace, never a bill. Long ranges mark a multiple with a `+` when some answers had no price, as the real one can only be higher. **Requests** still lists up to 30 days.
 
 Select **30 days** to compare each current subscription’s API value with its monthly fee. A ratio of **2.00×** means the same usage at API prices would cost twice the current fee. This benchmark includes idle accounts and only counts usage Slopmax observed on current subscriptions. It excludes direct API keys, paid extras, removed accounts and historical fee changes. Use `[plan_prices]` to set the fees you pay. Missing prices or a zero denominator leave the ratio unavailable.
 
@@ -69,7 +71,7 @@ Left on the table: $39.74, 20% unused on average, across 16 weekly windows
 
 ## Terminal UI
 
-`slopmax` at a terminal (or `slopmax tui`) opens the dashboard's pages in the terminal: the overview, each provider's pool with its forecast and every account's windows, usage and performance over a day, a week or a month, the requests as they are answered, and the agents, keys, diagnostics and settings. It keeps itself up to date from the proxy's event stream, like the dashboard, and works against this machine's proxy (starting it if needed) or the hub this machine uses.
+`slopmax` at a terminal (or `slopmax tui`) opens the dashboard's pages in the terminal: the overview, each provider's pool with its forecast and every account's windows, usage and performance from a day to all time, the requests as they are answered, and the agents, keys, diagnostics and settings. It keeps itself up to date from the proxy's event stream, like the dashboard, and works against this machine's proxy (starting it if needed) or the hub this machine uses.
 
 **Overview** groups accounts by provider. The meters show how much of each limit the provider’s accounts have left together. The first reset frees capacity only on accounts due then. Below the meters, each account has its own row showing the plan, status and remaining allowances. A dash means there is no current reading for that account and limit. Select a row to open the account and its forecast.
 
@@ -130,7 +132,7 @@ The dashboard's data is available as JSON under `/slopmax/api`, with the slopmax
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET status`, `POST refresh`                   | every account's condition, windows, usage credits, limit resets and notes, and each provider's pool (the usage the agents see)                        |
 | `GET events`                                   | server-sent events: the report whenever it changes, each request as it is answered, notices, and sign-in progress                      |
-| `GET history?range=today\|7d\|30d`             | tokens, cost, failovers, caching, and speed over time, by account, model, and agent                                                    |
+| `GET history?range=today\|7d\|30d\|90d\|all`             | tokens, cost, failovers, caching, and speed over time, by account, model, and agent                                                    |
 | `GET usage?range=…&by=…`                       | totals by day, model, account, or machine                                                                                              |
 | `GET`, `PATCH settings`                        | the settings; `PATCH` takes the live ones as JSON, such as `{"strategy": "round-robin"}`, writes config.toml, and applies them at once |
 | `PATCH`, `DELETE accounts/<id>`                | change an account's label, priority, order or whether it is on, or remove it                                                           |

@@ -272,6 +272,8 @@ pub fn history_range(range: api::ledger::HistoryRange) -> crate::history::Range 
         api::ledger::HistoryRange::Today => crate::history::Range::Today,
         api::ledger::HistoryRange::Week => crate::history::Range::Week,
         api::ledger::HistoryRange::Month => crate::history::Range::Month,
+        api::ledger::HistoryRange::Quarter => crate::history::Range::Quarter,
+        api::ledger::HistoryRange::All => crate::history::Range::All,
     }
 }
 
@@ -285,6 +287,7 @@ pub fn history(
     };
     api::ledger::History {
         range,
+        grain: Some(h.grain),
         buckets: h
             .buckets
             .iter()
@@ -376,6 +379,7 @@ pub fn history(
                 tokens_per_second: s.tokens_per_second,
             })
             .collect(),
+        daily: h.daily.clone().map(Box::new),
     }
 }
 

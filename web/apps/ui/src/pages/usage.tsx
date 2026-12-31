@@ -3,7 +3,7 @@
 // the table)
 // and the Performance page (reliability, cache, speed, first byte).
 import { useAtomRefresh, useAtomSet, useAtomValue } from "@effect/atom-react"
-import type { History, HistoryRange } from "@slopmax/client"
+import type { Daily, History, HistoryRange } from "@slopmax/client"
 import { compact, grouped, providerTitle } from "@slopmax/client/format"
 import { Option } from "effect"
 import { AsyncResult } from "effect/reactivity"
@@ -11,7 +11,9 @@ import { ChevronRight } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { go, groupsAtom, historyAtom, machinesAtom, rangeAtom, requestFilterAtom, requestLimitAtom } from "../atoms.ts"
 import {
+  Calendar,
   Columns,
+  Growth,
   Heatmap,
   type Ink,
   Legend,
@@ -44,7 +46,10 @@ import {
   cacheTip,
   countTick,
   firstByteTip,
+  grainOf,
+  inProgress,
   labelEvery,
+  moneyAxis,
   moneyTick,
   percentTick,
   reliabilityTip,
@@ -53,6 +58,7 @@ import {
   usageTip,
   zeroAxis,
 } from "../view/charts.ts"
+import { calendar, feesView, outlook, rates, records, yearAhead } from "../view/daily.ts"
 import { Pages } from "../view/pages.ts"
 import { pageSize } from "../view/requests.ts"
 import {
@@ -66,7 +72,6 @@ import {
   perRequest,
   performanceStats,
   planComparison,
-  planMultiple,
   routeValues,
   shareLabel,
   previousMetric,
@@ -77,7 +82,7 @@ import {
   usageMetrics,
   usageStats,
 } from "../view/usage.ts"
-import { dollars, leftLine, priced } from "../view/words.ts"
+import { dollars, leftLine, priced, rangeTitle } from "../view/words.ts"
 
 // Alternate shades so adjacent token segments stay distinguishable.
 const mixInks: ReadonlyArray<Ink> = ["chart-1", "chart-4", "chart-3", "chart-2"]
@@ -247,29 +252,30 @@ function Distribution({
 }
 
 function PlanComparison({ history }: { readonly history: History }) {
-  const { accounts, fee, value, multiple } = planComparison(history)
-  if (accounts.length === 0) return null
+  const { rows, fee, value, multiple } = planComparison(history)
+  if (rows.length === 0) return null
+  const long = history.daily !== undefined
   return (
     <ChartPanel
-      title="30 days vs. current plans"
+      title={long ? `${rangeTitle(history.range)} by plan` : "30 days vs. current plans"}
       legend={
         <span className="text-sm font-medium tabular-nums">
           {value} at API prices / {fee} in fees {multiple !== "—" && <strong className="ms-2">{multiple}</strong>}
         </span>
       }
     >
-      <Table aria-label="Subscription value over 30 days">
+      <Table aria-label={`Subscription value over ${long ? rangeTitle(history.range).toLowerCase() : "30 days"}`}>
         <TableHeader>
           <TableRow>
             <TableHead>Account</TableHead>
             <TableHead className="hidden text-right @lg:table-cell">Tokens</TableHead>
-            <TableHead className="text-right">Fee / mo</TableHead>
+            <TableHead className="text-right">{long ? "Fees" : "Fee / mo"}</TableHead>
             <TableHead className="text-right">API value</TableHead>
             <TableHead className="text-right">Value / fee</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {accounts.map((p, i) => (
+          {rows.map((p, i) => (
             <TableRow key={[p.provider, p.name, i].join("/")}>
               <TableCell className="w-full whitespace-normal wrap-anywhere">
                 {p.name}
@@ -278,24 +284,25 @@ function PlanComparison({ history }: { readonly history: History }) {
                 </span>
               </TableCell>
               <TableCell className="hidden @lg:table-cell">
-                <TableNumber>{compact(p.totals.tokens)}</TableNumber>
+                <TableNumber>{p.tokens}</TableNumber>
               </TableCell>
               <TableCell>
-                <TableNumber>{p.monthlyFee === undefined ? "—" : dollars(p.monthlyFee)}</TableNumber>
+                <TableNumber>{p.fee}</TableNumber>
               </TableCell>
               <TableCell>
-                <TableNumber>{priced(p.totals.cost, p.totals.unpriced, p.totals.requests)}</TableNumber>
+                <TableNumber>{p.value}</TableNumber>
               </TableCell>
               <TableCell>
-                <TableNumber>{planMultiple(p.totals.cost, p.monthlyFee, p.totals.unpriced)}</TableNumber>
+                <TableNumber>{p.multiple}</TableNumber>
               </TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
       <p className="mt-3 text-xs text-muted-foreground">
-        Observed usage through Slopmax at API prices, compared with current monthly fees. Fees exclude paid extras and
-        past plan changes.
+        {long
+          ? "Observed usage through Slopmax at API prices, compared with today's plan fees by the day since each account joined. Fees exclude paid extras and past plan changes."
+          : "Observed usage through Slopmax at API prices, compared with current monthly fees. Fees exclude paid extras and past plan changes."}
       </p>
     </ChartPanel>
   )
@@ -308,7 +315,7 @@ function RouteValues({ history }: { readonly history: History }) {
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-medium">At API prices</h3>
-        {history.range !== "30d" && (
+        {(history.range === "today" || history.range === "7d") && (
           <Button size="sm" variant="ghost" onClick={() => range("30d")}>
             Compare plans over 30 days <ChevronRight aria-hidden data-icon="inline-end" />
           </Button>
@@ -654,14 +661,12 @@ function UsageTrend({
   const figures = { tokens, requests, value }
   const selected = figures[metric]
   const comparison = previousMetric(history, metric)
-  const partialPeriod = range === "today" ? "Current hour in progress" : "Today in progress"
+  const partialPeriod = inProgress(history)
   const providersShown =
     (metric === "tokens" || (metric === "value" && hasCostSeries(history))) && history.providers.length > 0
   const chartTitle =
     metric === "tokens"
-      ? range === "today"
-        ? "Hourly tokens"
-        : "Daily tokens"
+      ? `${{ hour: "Hourly", day: "Daily", week: "Weekly", month: "Monthly" }[grainOf(history)]} tokens`
       : metric === "requests"
         ? "Request outcomes"
         : history.total.unpriced > 0
@@ -678,7 +683,8 @@ function UsageTrend({
           variant="outline"
           size="sm"
           onClick={() => {
-            setFilter({ span: range, outcome: "all" })
+            // Requests lists up to a month.
+            setFilter({ span: range === "90d" || range === "all" ? "30d" : range, outcome: "all" })
             setLimit(pageSize)
             go(Pages.requests)
           }}
@@ -759,6 +765,163 @@ function UsageTrend({
   )
 }
 
+/** What the subscriptions gave for their fees: the multiple, beside both adding up. */
+function FeesReturned({ history, daily }: { readonly history: History; readonly daily: Daily }) {
+  const view = feesView(history, daily)
+  if (view === undefined) return null
+  return (
+    <ChartPanel
+      title="Subscriptions vs. API prices"
+      legend={
+        <Legend
+          items={[
+            { ink: "activity", title: "API value" },
+            { ink: "fees", title: "Plan fees" },
+          ]}
+        />
+      }
+    >
+      <div className="grid min-w-0 gap-5 @3xl:grid-cols-[minmax(12rem,1fr)_minmax(0,2.5fr)] @3xl:gap-x-8">
+        <div className="flex min-w-0 flex-col gap-4">
+          <div className="flex flex-col gap-2">
+            <strong className="font-display text-display-number font-normal tracking-tight lining-nums">
+              {view.multiple}
+            </strong>
+            <span className="text-xs text-muted-foreground">what your plans cost, back in API value</span>
+          </div>
+          <dl className="grid grid-cols-2 gap-x-4 @3xl:grid-cols-1">
+            {view.facts.map((fact) => (
+              <div key={fact.title} className="flex flex-wrap items-baseline justify-between gap-x-2 border-t py-2">
+                <dt className="text-xs text-muted-foreground">{fact.title}</dt>
+                <dd className="text-sm font-medium tabular-nums">{fact.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <Growth
+          steps={view.steps}
+          labels={view.labels}
+          tips={view.tips}
+          tick={moneyAxis}
+          series={[
+            { ink: "activity", look: "area", values: view.value },
+            { ink: "fees", look: "line", values: view.fees },
+          ]}
+        />
+      </div>
+    </ChartPanel>
+  )
+}
+
+/** Where the recent pace leads, over all time. */
+function Outlook({ history, daily }: { readonly history: History; readonly daily: Daily }) {
+  const stats = outlook(history, daily)
+  const view = yearAhead(daily)
+  if (stats.length === 0) return null
+  return (
+    <Section title="On track for">
+      <Stats stats={stats} />
+      {view !== undefined && (
+        <ChartPanel
+          title="The year ahead at API prices"
+          legend={
+            <Legend
+              items={[
+                { ink: "activity", title: "So far" },
+                { ink: "fees", title: "At this pace" },
+              ]}
+            />
+          }
+        >
+          <Growth
+            steps={view.steps}
+            labels={view.labels}
+            tips={view.tips}
+            tick={moneyAxis}
+            series={[
+              { ink: "activity", look: "area", values: view.soFar },
+              { ink: "fees", look: "dashed", values: view.ahead },
+            ]}
+          />
+        </ChartPanel>
+      )}
+    </Section>
+  )
+}
+
+/** The averages and estimates by day, week, month and year. */
+function Rates({ daily }: { readonly daily: Daily }) {
+  const table = rates(daily)
+  if (table === undefined) return null
+  return (
+    <ChartPanel title="Averages and estimates">
+      <div className={table.groups.length > 1 ? "grid gap-x-8 gap-y-6 @3xl:grid-cols-2" : "grid"}>
+        {table.groups.map((group, g) => (
+          <Table key={group} aria-label={group}>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-full whitespace-normal">{group}</TableHead>
+                <TableHead className="text-right">Tokens</TableHead>
+                <TableHead className="hidden text-right @md:table-cell">Requests</TableHead>
+                <TableHead className="text-right">API value</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {table.rows.map((row) => (
+                <TableRow key={row.title}>
+                  <TableCell>
+                    Per {row.title.toLowerCase()}
+                    {row.note !== undefined && <span className="text-xs text-muted-foreground"> · {row.note}</span>}
+                  </TableCell>
+                  <TableCell>
+                    <TableNumber>{row.cells[g]?.tokens}</TableNumber>
+                  </TableCell>
+                  <TableCell className="hidden @md:table-cell">
+                    <TableNumber muted>{row.cells[g]?.requests}</TableNumber>
+                  </TableCell>
+                  <TableCell>
+                    <TableNumber>{row.cells[g]?.value}</TableNumber>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        ))}
+      </div>
+      <p className="mt-3 text-xs text-muted-foreground">Whole days only: today is not over.</p>
+    </ChartPanel>
+  )
+}
+
+/** The records, and every day as a contribution graph. */
+function Records({
+  history,
+  daily,
+  metric,
+}: {
+  readonly history: History
+  readonly daily: Daily
+  readonly metric: UsageMetric
+}) {
+  const by = metric === "tokens" ? "tokens" : metric === "requests" ? "answered requests" : "API value"
+  return (
+    <ChartPanel title="Every day" legend={<span className="text-xs text-muted-foreground">By {by}</span>}>
+      <div className="flex flex-col gap-6">
+        <Calendar view={calendar(daily, metric)} label={`Each day since the first, by ${by}`} />
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-5 @3xl:grid-cols-3">
+          {records(history, daily).map((record) => (
+            <div key={record.title} className="flex min-w-0 flex-col gap-1">
+              <dt className="text-xs text-muted-foreground">{record.title}</dt>
+              <dd className="text-lg font-medium tabular-nums">{record.value}</dd>
+              <dd className="text-xs text-muted-foreground">{record.note}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </ChartPanel>
+  )
+}
+
 const hasCostSeries = (history: History) =>
   history.providers.length > 0 && history.buckets.every((b) => b.costs?.length === history.providers.length)
 function UsagePlot({ history, metric }: { readonly history: History; readonly metric: UsageMetric }) {
@@ -775,7 +938,7 @@ function UsagePlot({ history, metric }: { readonly history: History; readonly me
     return (
       <Columns
         size="lg"
-        every={labelEvery(history.range)}
+        every={labelEvery(history.range, history.buckets.length)}
         scale={zeroAxis(most, 0.01)}
         tick={moneyTick}
         buckets={history.buckets.map((bucket) => ({
@@ -803,14 +966,14 @@ function UsagePlot({ history, metric }: { readonly history: History; readonly me
         }))}
         scale={zeroAxis(most, 1)}
         tick={tokensTick}
-        every={labelEvery(history.range)}
+        every={labelEvery(history.range, history.buckets.length)}
       />
     )
   }
   return (
     <Columns
       size="lg"
-      every={labelEvery(history.range)}
+      every={labelEvery(history.range, history.buckets.length)}
       scale={zeroAxis(most, 1)}
       tick={tokensTick}
       buckets={history.buckets.map((bucket) => ({
@@ -839,6 +1002,14 @@ function UsageBody({
   return (
     <>
       <UsageTrend history={history} range={range} metric={metric} select={select} />
+      {history.daily !== undefined && (
+        <>
+          <FeesReturned history={history} daily={history.daily} />
+          <Outlook history={history} daily={history.daily} />
+          <Rates daily={history.daily} />
+          <Records history={history} daily={history.daily} metric={metric} />
+        </>
+      )}
       <RouteValues history={history} />
       <PlanComparison history={history} />
       <Distribution title="Models" rows={modelRows(history, metric)} metric={metric} />
@@ -872,7 +1043,7 @@ export function QuotaHistoryPage() {
 }
 
 function PerformanceBody({ history, range }: { readonly history: History; readonly range: HistoryRange }) {
-  const every = labelEvery(range)
+  const every = labelEvery(range, history.buckets.length)
   const labels = history.buckets.map((b) => b.label)
   const cached = history.buckets.map((b) => (b.cached === undefined ? undefined : b.cached * 100))
   const slowest = Math.max(0, ...history.buckets.map((b) => (b.firstByte?.[1] ?? 0) / 1000))
@@ -901,9 +1072,7 @@ function PerformanceBody({ history, range }: { readonly history: History; readon
             />
           }
         >
-          <p className="mb-2 text-right text-xs text-muted-foreground">
-            {range === "today" ? "Current hour in progress" : "Today in progress"}
-          </p>
+          <p className="mb-2 text-right text-xs text-muted-foreground">{inProgress(history)}</p>
           <Columns
             size="sm"
             grouped

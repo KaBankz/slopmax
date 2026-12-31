@@ -884,7 +884,7 @@ async fn usage(app: &Arc<App>, query: &str, here: bool) -> Answer {
         query,
         "range",
         SummaryRange::Week,
-        "range is today, 7d, 30d, or all",
+        "range is today, 7d, 30d, 90d, or all",
     )?;
     let by = param(
         query,
@@ -896,6 +896,7 @@ async fn usage(app: &Arc<App>, query: &str, here: bool) -> Answer {
         SummaryRange::Today => "today",
         SummaryRange::Week => "7d",
         SummaryRange::Month => "30d",
+        SummaryRange::Quarter => "90d",
         SummaryRange::All => "all",
     };
     let by_text = match by {
@@ -931,15 +932,16 @@ fn whole(query: &str, name: &str, default: usize) -> Result<usize, ApiError> {
     }
 }
 
+const REQUESTS_RANGE: &str = "range is today, 7d, or 30d";
+
 /// The ledger's requests over a range, filtered, newest first, a page at a
 /// time.
 async fn requests(app: &Arc<App>, query: &str) -> Answer {
-    let range = param(
-        query,
-        "range",
-        HistoryRange::Today,
-        "range is today, 7d, or 30d",
-    )?;
+    let range = param(query, "range", HistoryRange::Today, REQUESTS_RANGE)?;
+    // The index the page is counted from holds a month.
+    if matches!(range, HistoryRange::Quarter | HistoryRange::All) {
+        return Err(ApiError::bad_request(REQUESTS_RANGE));
+    }
     let outcome = param(
         query,
         "outcome",
@@ -970,7 +972,7 @@ async fn history(app: &Arc<App>, query: &str) -> Answer {
         query,
         "range",
         HistoryRange::Week,
-        "range is today, 7d, or 30d",
+        "range is today, 7d, 30d, or all",
     )?;
     let built = app.history(api::history_range(range)).await;
     ok(&api::history(&built, range))

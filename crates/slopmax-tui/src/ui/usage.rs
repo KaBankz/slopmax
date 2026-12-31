@@ -18,6 +18,7 @@ use crate::app::{App, Hit, Page, RANGES, UsageMetric, range_title};
 use crate::format::{self, Now};
 
 mod breakdown;
+mod daily;
 mod trend;
 
 /// What a history's cache reads come to: `96% from cache`.
@@ -181,13 +182,21 @@ pub fn month_pace(history: &History) -> (String, String) {
     }
     // The window first, then from its first day of use, so a request
     // older than the 7-day range can't stretch it.
-    let whole = &history.buckets[..history.buckets.len().saturating_sub(1)];
+    // A long range's buckets may be weeks or months: its days are apart.
+    let days: Vec<(u64, f64)> = match &history.daily {
+        Some(daily) => daily.days.iter().map(|d| (d.requests, d.cost)).collect(),
+        None => {
+            let day = |b: &HistoryBucket| (b.requests + b.failed, b.cost);
+            history.buckets.iter().map(day).collect()
+        }
+    };
+    let whole = &days[..days.len().saturating_sub(1)];
     let window = &whole[whole.len().saturating_sub(PACE_DAYS)..];
-    let Some(first) = window.iter().position(|d| d.requests + d.failed > 0) else {
+    let Some(first) = window.iter().position(|(requests, _)| *requests > 0) else {
         return ("—".into(), "needs a full day".into());
     };
-    let days: &[HistoryBucket] = &window[first..];
-    let per_day = days.iter().map(|d| d.cost).sum::<f64>() / days.len() as f64;
+    let days = &window[first..];
+    let per_day = days.iter().map(|(_, cost)| cost).sum::<f64>() / days.len() as f64;
     let note = format!("based on {}", format::count(days.len() as u64, "day"));
     (format::dollars(per_day * 30.0), note)
 }
@@ -427,6 +436,7 @@ pub fn draw_usage(app: &App, flow: &mut Flow<'_>, now: &Now) {
 
     trend::draw(app, flow, history, now);
     flow.gap();
+    daily::draw(flow, history);
     breakdown::draw(app.usage_metric, flow, history);
     if let Some(summary) = &app.data.machines(app.range).value {
         let rows: Vec<NamedTotals> = summary
@@ -513,6 +523,17 @@ fn unused(flow: &mut Flow<'_>, history: &History) {
         bar_list(flow, &bars);
         flow.gap();
     }
+}
+
+/// How many buckets share a column, so all of them fit `width`: 90 days in
+/// a narrow terminal go two or more to a column.
+fn per_column(buckets: usize, width: u16) -> usize {
+    buckets.div_ceil(usize::from(width).max(1)).max(1)
+}
+
+/// `values` summed `per` to a column.
+fn folded(values: &[f64], per: usize) -> Vec<f64> {
+    values.chunks(per).map(|c| c.iter().sum()).collect()
 }
 
 /// An area with a column's margin on the left.
@@ -714,9 +735,17 @@ pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
         ])),
     );
     // The three on one scale, so a failure or two stays a sliver.
-    let answered: Vec<f64> = history.buckets.iter().map(|b| b.requests as f64).collect();
-    let failed: Vec<f64> = history.buckets.iter().map(|b| b.failed as f64).collect();
-    let rescued: Vec<f64> = history.buckets.iter().map(|b| b.rescued as f64).collect();
+    let per = per_column(history.buckets.len(), flow.width.saturating_sub(1));
+    let columns = |pick: fn(&HistoryBucket) -> u64| {
+        let values: Vec<f64> = history.buckets.iter().map(|b| pick(b) as f64).collect();
+        folded(&values, per)
+    };
+    let (answered, failed, rescued) = (
+        columns(|b| b.requests),
+        columns(|b| b.failed),
+        columns(|b| b.rescued),
+    );
+    let column_labels: Vec<String> = labels.iter().step_by(per).cloned().collect();
     let most = answered
         .iter()
         .chain(&failed)
@@ -738,7 +767,7 @@ pub fn draw_performance(app: &App, flow: &mut Flow<'_>, now: &Now) {
     let warn = theme.tone(Tone::Warn);
     scaled_columns(flow.buf, row, &rescued, most, |_| warn, true);
     flow.line(Line::from(Span::styled(
-        format!(" {}", axis_labels(&labels, area.width)),
+        format!(" {}", axis_labels(&column_labels, area.width)),
         theme.muted(),
     )));
     flow.gap();

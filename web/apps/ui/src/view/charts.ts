@@ -1,7 +1,7 @@
 // The arithmetic behind the hand-drawn charts: round value axes, how often a
 // bucket is labeled, the cache and first-byte axes, and the words of every
 // axis label and tooltip. The SVG itself is in components/charts.tsx.
-import type { History, HistoryBucket, HistoryRange } from "@slopmax/client"
+import type { Grain, History, HistoryBucket, HistoryRange } from "@slopmax/client"
 import { compact, fixed, grouped, hourOfDay, providerTitle } from "@slopmax/client/format"
 import { count, dollars, priced } from "./words.ts"
 
@@ -67,8 +67,22 @@ export const cacheAxis = (values: ReadonlyArray<number>): Axis => {
 export const tickValues = (scale: Axis): ReadonlyArray<number> =>
   Array.from({ length: scale.ticks }, (_, i) => scale.bottom + ((scale.top - scale.bottom) * i) / (scale.ticks - 1))
 
-/** Every how-many-th bucket is named beneath a chart, so labels never crowd. */
-export const labelEvery = (range: HistoryRange): number => (range === "today" ? 3 : range === "7d" ? 1 : 5)
+/** Every how-many-th of `buckets` is named beneath a chart, so labels never crowd. */
+export const labelEvery = (range: HistoryRange, buckets = 0): number =>
+  range === "today" ? 3 : range === "7d" ? 1 : range === "30d" ? 5 : Math.max(1, Math.ceil(buckets / 7))
+
+/** What a history's buckets cover, told by its range where an older daemon does not say. */
+export const grainOf = (history: Pick<History, "grain" | "range">): Grain =>
+  history.grain ?? (history.range === "today" ? "hour" : "day")
+
+/** The last bucket, which is not over. */
+export const inProgress = (history: Pick<History, "grain" | "range">): string =>
+  ({
+    hour: "Current hour in progress",
+    day: "Today in progress",
+    week: "This week in progress",
+    month: "This month in progress",
+  })[grainOf(history)]
 
 /** Token counts on an axis: compact, without a trailing `.0`. */
 export const tokensTick = (value: number): string => compact(value).replace(".0", "")
@@ -79,6 +93,9 @@ export const countTick = (value: number): string => grouped(value)
 /** Dollars on an axis: `$5` when whole, else `$2.50`. */
 export const moneyTick = (value: number): string =>
   Number.isInteger(value) ? `$${grouped(value)}` : `$${fixed(value, 2)}`
+
+/** Dollars on an axis that runs to thousands: `$25k`. */
+export const moneyAxis = (value: number): string => (value >= 1000 ? `$${tokensTick(value)}` : moneyTick(value))
 
 /** A share on an axis: `90%`. */
 export const percentTick = (value: number): string => `${fixed(value, 0)}%`

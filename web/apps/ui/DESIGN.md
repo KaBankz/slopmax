@@ -23,7 +23,10 @@ control the chart and the order of model and agent rows. Paired bars show
 each row’s share of tokens and known API value across the whole range. Each
 bar uses the same zero to 100% scale. The 30-day view compares usage on
 current subscriptions with their monthly fees, including idle accounts.
-Monthly pace stays separate as a projection. Connections brings coding agents, client keys, and other machines
+Monthly pace stays separate as a projection. The 90-day and all-time views
+add the subscriptions' API value against their fees so far, averages and
+estimates by day, week, month and year, and a calendar of every day with the
+records under it. All time alone looks ahead, with the estimate dashed. Connections brings coding agents, client keys, and other machines
 onto one page with jump links to each section. Requests keeps the date range
 and outcome visible. Account, model, and agent filters open together, and
 the request detail sheet leads with the outcome.
@@ -64,7 +67,7 @@ Slopmax adds `success` and `warning` tokens for green and amber status colors.
 Dedicated provider colors give the token series copper, lime, pink, teal,
 cyan, and violet, with deeper shades in light mode. Provider icons and provider-owned
 rows use the same inks across date ranges. The teal `activity` token marks
-aggregate traffic. Token types and Performance summary trends use gray. Today shows
+aggregate traffic. The neutral `fees` token marks plan fees and estimates drawn against it. Token types and Performance summary trends use gray. Today shows
 stacked hourly areas and longer ranges show stacked daily bars. The totals
 beside the token chart sum its plotted buckets.
 
@@ -170,7 +173,7 @@ In `src/components/`, each built from shadcn's components:
 | File             | What                                                                                                                                                                                                                          |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `parts.tsx`      | `Panel` (Card, flush), `Section`, `Row`, `SettingRow` (Item), `Stats` (one Card with `Spark` trends), `Empty`, `Skeleton`, `Failed` (Alert), `Loaded`, `RemainingMeter` and `SegmentedBar` (Progress), `Label`, `Dot`, `Logo` |
-| `charts.tsx`     | `Columns`, `Lines`, `TrendChart`, `Spark` (on `ChartFrame`), `Share` (on `ChartMeter`); `Heatmap` (a contribution graph) and `SplitBar`; `Legend`, `Swatch`                                                                   |
+| `charts.tsx`     | `Columns`, `Lines`, `TrendChart`, `Growth`, `Spark` (on `ChartFrame`), `Share` (on `ChartMeter`); `Heatmap` and `Calendar` (contribution graphs) and `SplitBar`; `Legend`, `Swatch`                                           |
 | `forecast.tsx`   | `PoolForecast` (Card, Segmented, TrendChart, figures in the CardFooter), `ResetLanes` (Card, account timeline and expandable reset times), `HealthStrip` (a status strip with a visible summary)                              |
 | `navigation.tsx` | The sidebar, contextual page links, and the Diagnostics status link. Uses shadcn ButtonLink variants.                                                                                                                         |
 | `tip.tsx`        | `Tip`, a Tooltip on one control in a line                                                                                                                                                                                     |

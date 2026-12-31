@@ -9,13 +9,17 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
+use slopmax_api::ledger::Grain;
+
 use crate::ledger::{self, Entry};
 use crate::pricing::Custom;
 use crate::provider::ProviderId;
 use crate::summary::{self, Totals};
-use crate::time::{SignedDuration, Timestamp};
+use crate::time::Timestamp;
 
+mod daily;
 pub mod index;
+mod older;
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -27,17 +31,26 @@ const SPEED_MIN_OUTPUT: u64 = 64;
 const WARMUP: &str = "slopmax";
 
 /// The span a history covers, counted in local days.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Range {
     Today,
     #[default]
     Week,
     Month,
+    Quarter,
+    /// Since the ledger's first day.
+    All,
 }
 
 impl Range {
-    pub const ALL: [Range; 3] = [Range::Today, Range::Week, Range::Month];
+    pub const ALL: [Range; 5] = [
+        Range::Today,
+        Range::Week,
+        Range::Month,
+        Range::Quarter,
+        Range::All,
+    ];
 
     /// The name `summary` knows it by.
     pub fn key(self) -> &'static str {
@@ -45,15 +58,36 @@ impl Range {
             Range::Today => "today",
             Range::Week => "7d",
             Range::Month => "30d",
+            Range::Quarter => "90d",
+            Range::All => "all",
         }
     }
+
+    /// Whether it goes back past the month kept by the hour.
+    pub fn is_long(self) -> bool {
+        matches!(self, Range::Quarter | Range::All)
+    }
+}
+
+/// The date of local day `day`, counted from January 1st 1970.
+fn date_of(day: i64) -> (i64, u32, u32) {
+    Timestamp::add_days((1970, 1, 1), day)
+}
+
+/// When local day `day` began.
+fn midnight_of(day: i64) -> Timestamp {
+    let (y, m, d) = date_of(day);
+    Timestamp::local_midnight(y, m, d).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// What went through slopmax over a range.
 #[derive(Debug, Clone, Serialize)]
 pub struct History {
     pub range: Range,
-    /// Hours for today, days otherwise, oldest first, empty ones included.
+    /// What each bucket covers.
+    pub grain: Grain,
+    /// Hours for today, days otherwise, and weeks or months once all time
+    /// is long; oldest first, empty ones included.
     pub buckets: Vec<Bucket>,
     /// The providers that answered, in the order each bucket lists its
     /// tokens.
@@ -103,6 +137,8 @@ pub struct History {
     pub agents: Vec<Part>,
     /// Each model's median output speed, fastest first.
     pub speeds: Vec<Speed>,
+    /// Day by day, over a long range only.
+    pub daily: Option<slopmax_api::ledger::Daily>,
 }
 
 /// What the span before a history's came to.
@@ -116,7 +152,8 @@ pub struct Previous {
 /// One hour or day.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Bucket {
-    /// `09:00`, or `Oct 3`.
+    /// `09:00`, `Oct 3`, `Oct 5, 2026` for the week from that Monday, or
+    /// `Oct 2026`.
     pub label: String,
     /// Tokens answered by each of `History::providers`, in that order.
     pub tokens: Vec<u64>,
@@ -230,15 +267,64 @@ fn agent(id: Option<&str>) -> &'static str {
     }
 }
 
-/// `09:00` for an hour of today, `Oct 3` for a day.
-fn label(range: Range, since: Timestamp, i: usize) -> String {
-    match range {
-        Range::Today => format!("{i:02}:00"),
-        _ => {
-            // Midday of the day, clear of any daylight saving shift.
-            let noon = since + SignedDuration::from_hours(24 * i as i64 + 12);
-            let (_, month, date) = noon.date(noon.local_offset());
-            format!("{} {date}", MONTHS[month as usize - 1])
+/// All time by day while it is this short, then by week up to
+/// [`WEEKS_UP_TO`] days, then by month, so the columns stay wide enough to
+/// read.
+const DAYS_UP_TO: i64 = 92;
+const WEEKS_UP_TO: i64 = 2 * 366;
+
+/// How all time from local day `first` to `today` is bucketed.
+fn grain_over(first: i64, today: i64) -> Grain {
+    let days = today - first + 1;
+    if days <= DAYS_UP_TO {
+        Grain::Day
+    } else if days <= WEEKS_UP_TO {
+        Grain::Week
+    } else {
+        Grain::Month
+    }
+}
+
+/// The Monday of local day `day`'s week: January 1st 1970 was a Thursday.
+fn monday(day: i64) -> i64 {
+    day - (day + 3).rem_euclid(7)
+}
+
+/// Which bucket local day `day` falls in, of those that start with `first`'s.
+fn slot_of(grain: Grain, first: i64, day: i64) -> usize {
+    let n = match grain {
+        Grain::Hour | Grain::Day => day - first,
+        Grain::Week => (monday(day) - monday(first)) / 7,
+        Grain::Month => {
+            let ((y0, m0, _), (y, m, _)) = (date_of(first), date_of(day));
+            (y - y0) * 12 + i64::from(m) - i64::from(m0)
+        }
+    };
+    n.max(0) as usize
+}
+
+/// Bucket `i`'s label, of those that start with local day `first`'s.
+fn label(grain: Grain, first: i64, i: usize) -> String {
+    let n = i as i64;
+    let month = |m: u32| MONTHS[m as usize - 1];
+    match grain {
+        Grain::Hour => format!("{i:02}:00"),
+        Grain::Day => {
+            let (_, m, d) = date_of(first + n);
+            format!("{} {d}", month(m))
+        }
+        Grain::Week => {
+            let (y, m, d) = date_of(monday(first) + 7 * n);
+            format!("{} {d}, {y}", month(m))
+        }
+        Grain::Month => {
+            let (y, m, _) = date_of(first);
+            let months = i64::from(m) - 1 + n;
+            format!(
+                "{} {}",
+                MONTHS[months.rem_euclid(12) as usize],
+                y + months.div_euclid(12)
+            )
         }
     }
 }
@@ -260,6 +346,7 @@ fn ranked(groups: BTreeMap<(String, ProviderId), Totals>) -> Vec<Share> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::SignedDuration;
 
     /// The history of `entries` over `range`, as the index reads it.
     fn build(

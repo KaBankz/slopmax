@@ -428,6 +428,33 @@ pub fn read(dir: &Path, since: Timestamp) -> Vec<Entry> {
     entries
 }
 
+/// Each line of the month files from `from`'s to `until`'s, but for the
+/// requests that say first they arrived before `from` or from `until` on,
+/// which are skipped unparsed; one written another way is given all the same. For days long written: no lock is taken and no length kept.
+pub fn lines_between(dir: &Path, from: Timestamp, until: Timestamp, mut each: impl FnMut(&str)) {
+    let (first, last) = (file_for(dir, from), file_for(dir, until));
+    let Ok(listing) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = listing
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|ext| ext == "jsonl") && *p >= first && *p <= last)
+        .collect();
+    files.sort();
+    let (floor, ceiling) = (Floor::of(from), Floor::of(until));
+    for path in files {
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        for line in text_lines(BufReader::new(file)) {
+            if floor.before(&line) || ceiling.at_or_after(&line) {
+                continue;
+            }
+            each(&line);
+        }
+    }
+}
+
 /// How long after a request ends its line may be written: a request is
 /// written as it ends, so its line lands in the order requests end.
 const WRITTEN_WITHIN: SignedDuration = SignedDuration::from_mins(2);
@@ -556,9 +583,20 @@ impl Floor {
 
     /// Whether `line` is a request from a whole second before the floor.
     fn before(&self, line: &str) -> bool {
+        self.tells(line, |at, floor| at < floor)
+    }
+
+    /// Whether `line` is a request from the floor's second on.
+    fn at_or_after(&self, line: &str) -> bool {
+        self.tells(line, |at, floor| at >= floor)
+    }
+
+    /// Whether `line` names its time first and `is` holds of it: never of a
+    /// line that must be parsed to tell.
+    fn tells(&self, line: &str, is: impl Fn(&str, &str) -> bool) -> bool {
         line.strip_prefix("{\"at\":\"")
             .and_then(|rest| rest.get(..19))
-            .is_some_and(|at| self.0.len() == 19 && at < self.0.as_str())
+            .is_some_and(|at| self.0.len() == 19 && is(at, &self.0))
     }
 }
 
@@ -589,6 +627,25 @@ mod tests {
 
     fn temp_dir() -> PathBuf {
         std::env::temp_dir().join(format!("slopmax-ledger-{}", crate::ids::token()))
+    }
+
+    #[test]
+    fn a_line_written_another_way_is_read_between_two_times_too() {
+        let dir = crate::testkit::temp_dir("ledger-between");
+        let line = |at| serde_json::to_string(&entry(at, "m")).unwrap();
+        // Compact, as slopmax writes them, and one with a space.
+        let lines = [
+            line("2026-10-01T00:00:00Z"),
+            line("2026-10-05T00:00:00Z"),
+            line("2026-10-06T00:00:00Z").replace("\"at\":", "\"at\": "),
+            line("2026-10-20T00:00:00Z"),
+        ];
+        fs::write(dir.join("2026-10.jsonl"), lines.join("\n")).unwrap();
+        let mut read = Vec::new();
+        let at = |text: &str| text.parse().unwrap();
+        let (from, until) = (at("2026-10-04T00:00:00Z"), at("2026-10-10T00:00:00Z"));
+        lines_between(&dir, from, until, |line| read.push(line.to_owned()));
+        assert_eq!(read, lines[1..3]);
     }
 
     #[test]

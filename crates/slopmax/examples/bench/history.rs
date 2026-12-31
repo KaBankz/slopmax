@@ -227,7 +227,7 @@ pub fn serve(home: &str, rounds: usize, out: &str, settle: u64) -> Result<()> {
     let mut conn = connect(listen)?;
     std::thread::sleep(Duration::from_secs(settle));
     std::fs::create_dir_all(out)?;
-    for range in ["today", "7d", "30d"] {
+    for range in ["today", "7d", "30d", "90d", "all"] {
         let path = format!("/slopmax/api/history?range={range}");
         let started = Instant::now();
         let body = conn.get(&path)?;
@@ -272,7 +272,7 @@ pub fn serve(home: &str, rounds: usize, out: &str, settle: u64) -> Result<()> {
         ("requests", range, what, path)
     });
     // And the usage by machine the dashboard and the TUI show beside them.
-    let usage = ["today", "7d", "30d"].map(|range| {
+    let usage = ["today", "7d", "30d", "90d", "all"].map(|range| {
         let path = format!("/slopmax/api/usage?range={range}&by=machine");
         ("usage", range, "machine", path)
     });

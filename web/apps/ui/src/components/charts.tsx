@@ -13,6 +13,7 @@ import {
   axis,
   columnSlots,
   countTick,
+  grainOf,
   labelEvery,
   type Level,
   levelScale,
@@ -28,6 +29,7 @@ import {
   weekdays,
   zeroAxis,
 } from "../view/charts.ts"
+import type { CalendarView } from "../view/daily.ts"
 import { tickLabel, type TrendView } from "../view/forecast.ts"
 import { Button } from "./ui/button.tsx"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx"
@@ -58,6 +60,7 @@ export type Ink =
   | "meter"
   | "bad"
   | "warn"
+  | "fees"
 
 /** The CSS color of an ink, which follows the theme. */
 const color = (ink: Ink): string => {
@@ -90,6 +93,7 @@ const fill = cva("", {
       meter: "bg-primary",
       bad: "bg-destructive",
       warn: "bg-warning",
+      fees: "bg-fees",
     },
   },
 })
@@ -260,12 +264,10 @@ export function RequestColumns({ history, size }: { readonly history: History; r
   const most = Math.max(0, ...history.buckets.map((bucket) => bucket.requests + bucket.failed))
   return (
     <figure>
-      <figcaption className="sr-only">
-        Answered and failed requests by {history.range === "today" ? "hour" : "day"}
-      </figcaption>
+      <figcaption className="sr-only">Answered and failed requests by {grainOf(history)}</figcaption>
       <Columns
         size={size}
-        every={labelEvery(history.range)}
+        every={labelEvery(history.range, history.buckets.length)}
         scale={zeroAxis(most, 1)}
         tick={countTick}
         buckets={history.buckets.map((bucket) => ({
@@ -350,6 +352,72 @@ export function Lines({
             )
           })
         }}
+      </ChartFrame>
+    </div>
+  )
+}
+
+/** One line of a {@link Growth} chart. */
+export interface GrowthSeries {
+  readonly ink: Ink
+  readonly values: ReadonlyArray<number | undefined>
+  /** Filled for what was measured, a line beside it, dashed for what is only estimated. */
+  readonly look: "area" | "line" | "dashed"
+}
+
+/**
+ * Totals adding up over days, each day an equal step across: what came to
+ * pass filled or a line, what is ahead dashed. `steps` gives each point's
+ * day, and `labels` the days named beneath.
+ */
+export function Growth({
+  steps,
+  series,
+  labels,
+  tips,
+  tick,
+}: {
+  readonly steps: ReadonlyArray<number>
+  readonly series: ReadonlyArray<GrowthSeries>
+  readonly labels: ReadonlyArray<{ readonly step: number; readonly label: string }>
+  readonly tips: ReadonlyArray<string>
+  readonly tick: (value: number) => string
+}) {
+  const most = Math.max(0, ...series.flatMap((line) => line.values.map((value) => value ?? 0)))
+  const scale = zeroAxis(most, 0.01)
+  const end = Math.max(1, steps.at(-1) ?? 1)
+  const at = (plot: Plot) => (step: number) => plot.left + (step / end) * (plot.right - plot.left)
+  return (
+    <div className={heights({ size: "lg" })}>
+      <ChartFrame
+        colors={colorsFor(series.map((line) => line.ink))}
+        margin={{ top: 8, right: 20, bottom: 0, left: 8 }}
+        domain={[scale.bottom, scale.top]}
+        ticks={tickValues(scale)}
+        format={tick}
+        labels={(plot) => labels.map(({ step, label }) => ({ x: at(plot)(step), label }))}
+        gap={10}
+        place={(plot) => steps.map(at(plot))}
+        tips={tips}
+        cursor
+      >
+        {({ plot, y, xs, active }) =>
+          series.map((line, k) => {
+            const { lines, fills } = curves(line.values, xs, y, () => plot.bottom, false)
+            const dots = activeDot(line.values, xs, y, active)
+            return line.look === "area" ? (
+              <ChartArea key={k} dataKey={`s${k}`} plot={plot} lines={lines} fills={fills} dots={dots} />
+            ) : (
+              <ChartLine
+                key={k}
+                dataKey={`s${k}`}
+                lines={lines}
+                dots={dots}
+                {...(line.look === "dashed" ? { dash: "5 4" } : {})}
+              />
+            )
+          })
+        }
       </ChartFrame>
     </div>
   )
@@ -544,12 +612,8 @@ export function Heatmap({ activity }: { readonly activity: ReadonlyArray<Readonl
             </span>
           ))}
         </div>
-        <div aria-hidden className="flex items-center justify-end gap-1 text-xs text-muted-foreground">
-          <span className="mr-1">Less</span>
-          {levelScale.map((level) => (
-            <span key={level} aria-hidden className={`size-3 ${cell({ level })}`} />
-          ))}
-          <span className="ml-1">More</span>
+        <div className="self-end">
+          <LevelKey />
         </div>
         {facts.length > 0 && (
           <Collapsible>
@@ -575,6 +639,58 @@ export function Heatmap({ activity }: { readonly activity: ReadonlyArray<Readonl
           ))}
         </dl>
       )}
+    </div>
+  )
+}
+
+/** The grid's key: its levels from least to most. */
+function LevelKey() {
+  return (
+    <div aria-hidden className="flex items-center gap-1 text-xs text-muted-foreground">
+      <span className="mr-1">Less</span>
+      {levelScale.map((level) => (
+        <span key={level} className={`size-3 ${cell({ level })}`} />
+      ))}
+      <span className="ml-1">More</span>
+    </div>
+  )
+}
+
+/**
+ * Each day as a contribution graph has it: a column a week, Monday at the
+ * top, in four levels by how much the day came to. It scrolls sideways
+ * where the weeks do not fit, opening on the latest.
+ */
+export function Calendar({ view, label }: { readonly view: CalendarView; readonly label: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <div
+        role="img"
+        aria-label={label}
+        className="flex w-fit max-w-full flex-row-reverse gap-0.75 overflow-x-auto pb-1"
+      >
+        {view.weeks.toReversed().map((week) => (
+          <div key={week.key} className="flex w-3.5 shrink-0 flex-col gap-0.75">
+            <span className="h-4 text-xs whitespace-nowrap text-muted-foreground">{week.month}</span>
+            {week.days.map((day, i) =>
+              day === undefined ? (
+                <span key={i} className="size-3.5" />
+              ) : (
+                <span key={i} title={day.tip} className={`size-3.5 ${cell({ level: day.level })}`} />
+              ),
+            )}
+          </div>
+        ))}
+        <div className="sticky left-0 flex w-8 shrink-0 flex-col gap-0.75 bg-card text-xs leading-none text-muted-foreground">
+          <span className="h-4" />
+          {weekdays.map((day, i) => (
+            <span key={day} className="flex h-3.5 items-center">
+              {i % 2 === 0 ? day : ""}
+            </span>
+          ))}
+        </div>
+      </div>
+      <LevelKey />
     </div>
   )
 }

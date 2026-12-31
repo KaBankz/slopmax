@@ -4,7 +4,7 @@
 // filter by. Every time is relative to `now`; the wobble repeats.
 import {
   AccountId,
-  type HistoryRange,
+  type RequestRange,
   LedgerRecord,
   RequestFacets,
   type RequestOutcome,
@@ -104,10 +104,10 @@ const fixtureRequests = (now: DateTime.Utc): ReadonlyArray<FixtureRequest> => {
   return kept
 }
 
-const days: { readonly [K in HistoryRange]: number } = { today: 0, "7d": 6, "30d": 29 }
+const days: { readonly [K in RequestRange]: number } = { today: 0, "7d": 6, "30d": 29 }
 
 /** The same local ranges that the proxy queries, with one ledger for every view. */
-export const fixtureRange = (now: DateTime.Utc, range: HistoryRange, quiet = false) => {
+export const fixtureRange = (now: DateTime.Utc, range: RequestRange, quiet = false) => {
   const zone = DateTime.zoneMakeLocal()
   const since = DateTime.subtract(DateTime.startOf(DateTime.setZone(now, zone), "day"), { days: days[range] })
   const rows = quiet
@@ -121,7 +121,7 @@ export const fixtureRequestPage = (
   now: DateTime.Utc,
   quiet: boolean,
   query: {
-    readonly range: HistoryRange
+    readonly range: RequestRange
     readonly account?: string
     readonly model?: string
     readonly agent?: RequestSender

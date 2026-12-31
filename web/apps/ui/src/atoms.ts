@@ -9,6 +9,7 @@ import {
   agentFacts,
   type Event,
   type HistoryRange,
+  type RequestRange,
   type LivePatch,
   type LoginEvent,
   type NewKey,
@@ -481,7 +482,7 @@ export const requestFilterAtom = Atom.make<RequestFilter>(allRequests).pipe(Atom
 export const requestLimitAtom = Atom.make(pageSize).pipe(Atom.keepAlive)
 
 /** The query a filter and a row count ask of `GET /requests`. */
-const requestQuery = (filter: RequestFilter, range: HistoryRange, limit: number, offset = 0) => ({
+const requestQuery = (filter: RequestFilter, range: RequestRange, limit: number, offset = 0) => ({
   range,
   outcome: filter.outcome,
   ...(filter.account === undefined ? {} : { account: AccountId.make(filter.account) }),
@@ -516,11 +517,11 @@ export const requestPageAtom = Atom.family((key: string) =>
 /** What each key of `requestPageAtom` asks for. */
 const requestQueries = new Map<
   string,
-  { readonly filter: RequestFilter; readonly range: HistoryRange; readonly limit: number }
+  { readonly filter: RequestFilter; readonly range: RequestRange; readonly limit: number }
 >()
 
 /** The key of `requestPageAtom` for a filter over a range and a row count. */
-export const requestPageKey = (filter: RequestFilter, range: HistoryRange, limit: number): string => {
+export const requestPageKey = (filter: RequestFilter, range: RequestRange, limit: number): string => {
   const key = JSON.stringify({ filter, range, limit })
   requestQueries.set(key, { filter, range, limit })
   return key
@@ -857,7 +858,7 @@ const exportMost = 100_000
 
 /** Saves every request a filter takes over a range as CSV, a thousand at a time. */
 export const exportRequests = act(
-  (input: { readonly filter: RequestFilter; readonly range: HistoryRange }, store) =>
+  (input: { readonly filter: RequestFilter; readonly range: RequestRange }, store) =>
     Effect.gen(function* () {
       const client = yield* Api
       const host = yield* Host

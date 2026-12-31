@@ -14,7 +14,8 @@ use slopmax_core::summary::{self, Totals};
 use slopmax_core::time::Timestamp;
 use slopmax_core::{human, waste};
 
-/// Prints usage since the start of `range` (`today`, `7d`, `30d`, `all`),
+/// Prints usage since the start of `range` (`today`, `7d`, `30d`, `90d`,
+/// `all`),
 /// grouped `by` day, model, account, or machine: the hub's, on a machine
 /// that uses one, else this machine's.
 pub async fn run(config: &Config, store: &Store, range: &str, by: &str, json: bool) -> Result<()> {
@@ -28,7 +29,7 @@ pub async fn run(config: &Config, store: &Store, range: &str, by: &str, json: bo
 async fn hub(config: &Config, range: &str, by: &str, json: bool) -> Result<()> {
     let word = |w: &str| serde_json::Value::String(w.to_owned());
     let Ok(span) = serde_json::from_value::<SummaryRange>(word(range)) else {
-        bail!("unknown range {range:?}; use today, 7d, 30d, or all");
+        bail!("unknown range {range:?}; use today, 7d, 30d, 90d, or all");
     };
     let grouped: SummaryBy = serde_json::from_value(word(by))?;
     let Some(client) = super::daemon(config).await? else {
@@ -66,7 +67,7 @@ async fn hub(config: &Config, range: &str, by: &str, json: bool) -> Result<()> {
 /// This machine's usage, from its ledger.
 fn local(config: &Config, store: &Store, range: &str, by: &str, json: bool) -> Result<()> {
     let Some(since) = summary::since(range, Timestamp::now()) else {
-        bail!("unknown range {range:?}; use today, 7d, 30d, or all");
+        bail!("unknown range {range:?}; use today, 7d, 30d, 90d, or all");
     };
     let names: HashMap<String, String> = store
         .list()

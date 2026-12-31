@@ -6,7 +6,7 @@ expression: screen
 "  ◆ slopmax               Performance                                                                             09:30 "
 "  this machine            ───────────────────────────────────────────────────────────────────────────────────────────   "
 "                                                                                                                        "
-"  Overview           1     Today   7 days   30 days                                                                   ┃ "
+"  Overview           1     Today   7 days   30 days   90 days   All time                                              ┃ "
 "                                                                                                                      ┃ "
 "  ACCOUNTS                ╭───────────────────╮  ╭───────────────────╮  ╭───────────────────╮  ╭────────────────────╮ ┃ "
 "                          │ Answered          │  │ Saved by failover │  │ From cache        │  │ First byte         │ ┃ "

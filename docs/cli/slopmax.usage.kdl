@@ -347,6 +347,7 @@ cmd usage help_heading=Activity help="Show token usage and what it would have co
             choice today help="Since midnight"
             choice "7d" help="Today and the 6 days before"
             choice "30d" help="Today and the 29 days before"
+            choice "90d" help="Today and the 89 days before"
             choice all help="Everything recorded"
         }
     }

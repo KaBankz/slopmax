@@ -575,7 +575,13 @@ fn a_range_change_while_machines_load_fetches_the_new_range_and_keeps_each_apart
     let cmds = press(&mut app, KeyCode::Char('r'));
     assert_eq!(app.range, HistoryRange::Month);
     assert!(cmds.contains(&Cmd::Fetch(What::Machines(HistoryRange::Month))));
-    // Month is still on its way; Today is asked all the same.
+    // Month is still on its way; the next are asked all the same, round to
+    // Today.
+    for next in [HistoryRange::Quarter, HistoryRange::All] {
+        let cmds = press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.range, next);
+        assert!(cmds.contains(&Cmd::Fetch(What::Machines(next))));
+    }
     let cmds = press(&mut app, KeyCode::Char('r'));
     assert_eq!(app.range, HistoryRange::Today);
     assert!(cmds.contains(&Cmd::Fetch(What::Machines(HistoryRange::Today))));

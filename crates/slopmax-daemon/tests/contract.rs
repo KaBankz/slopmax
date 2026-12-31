@@ -249,6 +249,11 @@ fn steady(value: &mut Value, home: &str) {
                     // What depends on the day and hour the test runs.
                     "label" if value.is_string() => *value = "<day>".into(),
                     "monthly" => *value = 0.into(),
+                    // An instant elsewhere, a local date in a long history.
+                    "since" if value.as_str().is_some_and(|s| s.len() == 10) => {
+                        *value = "2026-11-01".into();
+                    }
+                    "year" if value.is_i64() => *value = 2026.into(),
                     // The zone the test runs in.
                     "utcOffset" => *value = 0.into(),
                     // Which half hour a request falls in.
@@ -651,6 +656,17 @@ async fn every_endpoint_answers_as_its_fixture_says() {
         )
         .await;
     assert_eq!(history["total"]["requests"], 3);
+    let all = call
+        .send(
+            "usage.history.all.ok",
+            Method::GET,
+            "/history?range=all",
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(all["total"], history["total"]);
+    assert_eq!(all["daily"]["days"][0]["requests"], 3);
     // The owner key's requests are this machine's own, read here.
     let machines = call
         .send(
@@ -729,6 +745,15 @@ async fn every_endpoint_answers_as_its_fixture_says() {
         "usage.requests.badRequest",
         Method::GET,
         "/requests?outcome=maybe",
+        None,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    // The requests listed go back a month at most.
+    call.send(
+        "usage.requests.long.badRequest",
+        Method::GET,
+        "/requests?range=all",
         None,
         StatusCode::BAD_REQUEST,
     )

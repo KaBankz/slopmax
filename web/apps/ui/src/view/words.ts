@@ -116,10 +116,10 @@ export const patterns = (text: string): ReadonlyArray<string> => text.split(/[\s
 
 /** What each history range is called. */
 export const rangeTitle = (range: HistoryRange): string =>
-  range === "today" ? "Today" : range === "7d" ? "7 days" : "30 days"
+  ({ today: "Today", "7d": "7 days", "30d": "30 days", "90d": "90 days", all: "All time" })[range]
 
 /** Every range the usage pages offer, in order. */
-export const ranges: ReadonlyArray<HistoryRange> = ["today", "7d", "30d"]
+export const ranges: ReadonlyArray<HistoryRange> = ["today", "7d", "30d", "90d", "all"]
 
 /** The range the usage pages open on. */
 export const defaultRange: HistoryRange = "7d"

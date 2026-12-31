@@ -2,6 +2,7 @@
 //! model may be cheap, so keep volume and dollar shares side by side.
 use super::*;
 use crate::ui::widgets::bar;
+use slopmax_client::api::ledger::PlanUsage;
 
 pub(super) fn per_million(value: Option<f64>, count: u64, partial: bool) -> String {
     match value {
@@ -388,7 +389,10 @@ fn distribution(
 
 pub(super) fn plans(flow: &mut Flow<'_>, history: &History) {
     let theme = flow.theme;
-    let fees: Option<f64> = history.plans.iter().map(|p| p.monthly_fee).sum();
+    // A month against the monthly fee; longer, against the fees so far.
+    let long = history.daily.is_some();
+    let fee_of = |p: &PlanUsage| if long { p.fees } else { p.monthly_fee };
+    let fees: Option<f64> = history.plans.iter().map(fee_of).sum();
     let value: f64 = history.plans.iter().map(|p| p.totals.cost).sum();
     let unpriced = history.plans.iter().map(|p| p.totals.unpriced).sum::<u64>();
     let requests = history.plans.iter().map(|p| p.totals.requests).sum::<u64>();
@@ -403,7 +407,11 @@ pub(super) fn plans(flow: &mut Flow<'_>, history: &History) {
         fees.map_or_else(|| "—".into(), money)
     );
     flow.section(
-        "30 days vs. current plans",
+        match history.range {
+            HistoryRange::Quarter => "90 days vs. plan fees",
+            HistoryRange::All => "All time vs. plan fees",
+            _ => "30 days vs. current plans",
+        },
         Some(Line::from(Span::styled(summary, theme.strong()))),
     );
     let width = flow.width as usize;
@@ -452,7 +460,7 @@ pub(super) fn plans(flow: &mut Flow<'_>, history: &History) {
         "Account",
         "Plan",
         "Tokens",
-        "Fee / mo",
+        if long { "Fees" } else { "Fee / mo" },
         "API value",
         "Value/fee",
         true,
@@ -479,8 +487,8 @@ pub(super) fn plans(flow: &mut Flow<'_>, history: &History) {
                 Line::from(Span::styled(plan.clone(), theme.muted())),
             );
         }
-        let fee = p.monthly_fee.map(money).unwrap_or_else(|| "—".into());
-        let ratio = multiple(t.cost, p.monthly_fee, t.unpriced > 0);
+        let fee = fee_of(p).map(money).unwrap_or_else(|| "—".into());
+        let ratio = multiple(t.cost, fee_of(p), t.unpriced > 0);
         flow.line(line(
             &p.name,
             &plan,
@@ -492,7 +500,11 @@ pub(super) fn plans(flow: &mut Flow<'_>, history: &History) {
         ));
     }
     flow.wrapped(
-        "Current fees exclude paid extras and past plan changes.",
+        if long {
+            "Fees run by the day since each account joined, at today's plan prices. They exclude paid extras and past plan changes."
+        } else {
+            "Current fees exclude paid extras and past plan changes."
+        },
         theme.muted(),
         0,
     );

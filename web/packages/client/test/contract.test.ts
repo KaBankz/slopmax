@@ -60,10 +60,10 @@ describe("errors", () => {
   })
 
   it("are encoded with their tag and message, and decode back to the same error", () => {
-    const error = new BadRequest({ message: "range is today, 7d, 30d, or all" })
+    const error = new BadRequest({ message: "range is today, 7d, 30d, 90d, or all" })
     expect(Schema.encodeSync(BadRequest)(error)).toEqual({
       _tag: "BadRequest",
-      message: "range is today, 7d, 30d, or all",
+      message: "range is today, 7d, 30d, 90d, or all",
     })
     expect(roundTrip(BadRequest, error)).toBeInstanceOf(BadRequest)
     expect(roundTrip(NotFound, NotFound.of({ what: "key" })).message).toBe("no such key")
