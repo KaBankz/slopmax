@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::ir::{Answer, Event, Message, Part, Request, Role, ToolChoice, ToolKind};
+use super::ir::{Answer, Event, Failure, Message, Part, Request, Role, ToolChoice, ToolKind};
 use super::{Dialect, chat, messages, responses};
 
 /// Whether an API speaking `upstream` can serve a client speaking `client`
@@ -174,14 +174,20 @@ impl Encoder {
     }
 }
 
-/// A whole answer to `request` in the client's format.
-pub fn whole(client: Dialect, request: &Request, answer: &Answer, model: &str) -> Value {
-    match client {
+/// A whole answer to `request` in the client's format, or why a summary
+/// the client asked for cannot stand in for its history.
+pub fn whole(
+    client: Dialect,
+    request: &Request,
+    answer: &Answer,
+    model: &str,
+) -> Result<Value, Failure> {
+    Ok(match client {
         Dialect::Messages => messages::reply::whole(answer, model),
-        Dialect::Responses if request.compact => responses::reply::compacted(answer, model),
+        Dialect::Responses if request.compact => responses::reply::compacted(answer, model)?,
         Dialect::Responses => responses::reply::whole(answer, model),
         Dialect::Chat => chat::reply::whole(answer, model),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -226,7 +232,7 @@ mod tests {
 
         let answer = Answer::collect(events);
         assert_eq!(answer.stop(), Stop::ToolUse);
-        let message = whole(Dialect::Messages, &request, &answer, "gpt-6-sol");
+        let message = whole(Dialect::Messages, &request, &answer, "gpt-6-sol").unwrap();
         assert_eq!(message["content"][0]["input"]["command"], "ls");
     }
 
@@ -356,6 +362,64 @@ mod tests {
             panic!("expected the summary first");
         };
         assert!(summary.ends_with("Fixed a.rs; tests pass."), "{summary}");
+    }
+
+    /// A summary that is empty, cut off or a tool call instead fails the
+    /// compaction, streamed or whole, rather than replace Codex's history.
+    #[test]
+    fn a_summary_that_is_not_one_fails_the_compaction() {
+        use crate::ir::{Call, Stop};
+        let body = br#"{"model":"grok-4","stream":true,
+            "input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"fix a.rs"}]},
+                     {"type":"compaction_trigger"}]}"#;
+        let request = decode(Dialect::Responses, body).unwrap();
+        let call = Call {
+            id: "call_1".into(),
+            name: "shell".into(),
+            input: "{}".into(),
+            kind: ToolKind::Function,
+        };
+        let done = |stop| Event::Done {
+            stop,
+            usage: Default::default(),
+        };
+        for events in [
+            vec![done(Stop::End)],
+            vec![Event::Text("Fixed a.rs and".into()), done(Stop::Length)],
+            vec![
+                Event::Text("Let me check.".into()),
+                Event::Call(call.clone()),
+                done(Stop::ToolUse),
+            ],
+            vec![Event::Call(call.clone()), done(Stop::End)],
+        ] {
+            let mut encoder = Encoder::for_request(Dialect::Responses, &request, "grok-4", false);
+            let mut out = Vec::new();
+            for event in &events {
+                encoder.event(event, &mut out);
+            }
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("event: response.failed"), "{text}");
+            assert!(text.contains(r#""code":"invalid_prompt""#), "{text}");
+            assert!(!text.contains("encrypted_content"), "{text}");
+            assert!(!text.contains("response.completed"), "{text}");
+
+            let answer = Answer::collect(events);
+            let failure = whole(Dialect::Responses, &request, &answer, "grok-4").unwrap_err();
+            assert_eq!(failure.status, 502);
+        }
+        let broken = Failure {
+            status: 502,
+            message: "stream cut".into(),
+        };
+        let answer = Answer::collect([Event::Text("Fixed a".into()), Event::Error(broken.clone())]);
+        assert_eq!(
+            whole(Dialect::Responses, &request, &answer, "grok-4"),
+            Err(broken)
+        );
+        let answer = Answer::collect([Event::Text("Fixed a.rs.".into()), done(Stop::End)]);
+        let reply = whole(Dialect::Responses, &request, &answer, "grok-4").unwrap();
+        assert_eq!(reply["output"][0]["type"], "compaction");
     }
 
     /// `codex exec --output-schema` sets a schema for the answer; the

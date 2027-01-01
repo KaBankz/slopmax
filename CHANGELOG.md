@@ -4,6 +4,10 @@ Every version has a signed tag and a GitHub release, whose notes come from this 
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex compacting its conversation on a model reached by translation no longer loses the history when the model's summary comes back empty, or as a tool call instead of a summary. slopmax sealed it anyway and Codex replaced the history with it, so the model forgot what it had done and could repeat the same steps. Now the compaction fails with the reason, and the conversation stays as it was. A summary stopped by a content filter, or cut off at the model's output limit, fails the same way.
+
 ## [0.31.0] - 2026-12-31
 
 ### Added

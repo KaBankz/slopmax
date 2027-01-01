@@ -11,6 +11,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 
+use crate::ir::{Failure, Stop};
+
 /// Marks compaction content slopmax sealed.
 const SEAL: &str = "slopmax1:";
 
@@ -33,6 +35,26 @@ pub fn seal(summary: &str) -> String {
 pub fn open(content: &str) -> Option<String> {
     let encoded = content.strip_prefix(SEAL)?;
     String::from_utf8(STANDARD.decode(encoded).ok()?).ok()
+}
+
+/// Why the model's answer to the summary prompt cannot stand in for the
+/// history, if it cannot: Codex drops the history for whatever summary it
+/// gets back, so an empty, cut-off or filtered one would lose the
+/// conversation. Failing the compaction keeps it. `called` is whether the
+/// model called a tool, which it was told not to.
+pub fn unfit(summary: &str, stop: Stop, called: bool) -> Option<Failure> {
+    let reason = match stop {
+        Stop::Length => "the summary was cut off at the model's output limit",
+        Stop::Filtered => "a content filter stopped the summary",
+        Stop::ToolUse => "the model called a tool instead of writing a summary",
+        _ if called => "the model called a tool instead of writing a summary",
+        _ if summary.trim().is_empty() => "the model wrote no summary",
+        Stop::End | Stop::Sequence => return None,
+    };
+    Some(Failure {
+        status: 502,
+        message: format!("slopmax could not compact the conversation: {reason}"),
+    })
 }
 
 /// Whether a Responses request needs compaction done by slopmax on an API
@@ -82,6 +104,24 @@ mod tests {
         ));
         assert!(!involved(br#"{"input":"compaction"}"#));
         assert!(!involved(br#"{"input":[]}"#));
+    }
+
+    #[test]
+    fn only_a_finished_written_summary_replaces_the_history() {
+        assert_eq!(unfit("Fixed a.rs.", Stop::End, false), None);
+        assert_eq!(unfit("Fixed a.rs.", Stop::Sequence, false), None);
+        for (summary, stop, called, why) in [
+            ("", Stop::End, false, "wrote no summary"),
+            (" \n", Stop::End, false, "wrote no summary"),
+            ("Fixed a", Stop::Length, false, "cut off"),
+            ("Fixed", Stop::Filtered, false, "content filter"),
+            ("", Stop::ToolUse, false, "called a tool"),
+            ("Let me look.", Stop::End, true, "called a tool"),
+        ] {
+            let failure = unfit(summary, stop, called).expect(why);
+            assert_eq!(failure.status, 502);
+            assert!(failure.message.contains(why), "{}", failure.message);
+        }
     }
 
     #[test]

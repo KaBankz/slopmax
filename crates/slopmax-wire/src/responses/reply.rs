@@ -29,6 +29,8 @@ pub struct Reply {
     output: Vec<Value>,
     /// Compacting: the answer's text is gathered into one compaction item.
     summary: Option<String>,
+    /// Compacting: the model called a tool instead of only writing.
+    called: bool,
 }
 
 impl Reply {
@@ -42,6 +44,7 @@ impl Reply {
             open: None,
             output: Vec::new(),
             summary: None,
+            called: false,
         }
     }
 
@@ -79,8 +82,21 @@ impl Reply {
                     summary.push_str(text);
                     return;
                 }
-                Event::Done { .. } => {
+                Event::Call(_) => {
+                    self.called = true;
+                    return;
+                }
+                Event::Done { stop, .. } => {
                     let summary = std::mem::take(summary);
+                    if let Some(failure) = super::compaction::unfit(&summary, *stop, self.called) {
+                        // Codex retries a server error five times, each
+                        // resending the whole history for a summary that
+                        // would likely come back the same; this it takes
+                        // as final, and shows the message.
+                        let error = json!({"code": "invalid_prompt", "message": failure.message});
+                        self.fail(out, error);
+                        return;
+                    }
                     let item = compaction_item(&summary);
                     let index = self.output.len();
                     self.send(
@@ -139,13 +155,15 @@ impl Reply {
                 };
                 self.send(out, kind, json!({"response": response}));
             }
-            Event::Error(failure) => {
-                self.close(out);
-                let mut response = self.response("failed");
-                response["error"] = error_json(failure);
-                self.send(out, "response.failed", json!({"response": response}));
-            }
+            Event::Error(failure) => self.fail(out, error_json(failure)),
         }
+    }
+
+    fn fail(&mut self, out: &mut Vec<u8>, error: Value) {
+        self.close(out);
+        let mut response = self.response("failed");
+        response["error"] = error;
+        self.send(out, "response.failed", json!({"response": response}));
     }
 
     fn open_message(&mut self, out: &mut Vec<u8>) {
@@ -289,13 +307,22 @@ fn compaction_item(summary: &str) -> Value {
         "encrypted_content": super::compaction::seal(summary)})
 }
 
-/// A whole compaction answer: one compaction item.
-pub fn compacted(answer: &Answer, model: &str) -> Value {
+/// A whole compaction answer: one compaction item, or why the answer
+/// cannot be one.
+pub fn compacted(answer: &Answer, model: &str) -> Result<Value, Failure> {
+    // An answer that broke off holds part of a summary at most.
+    if let Some(failure) = &answer.error {
+        return Err(failure.clone());
+    }
+    let called = !answer.calls.is_empty();
+    if let Some(failure) = super::compaction::unfit(&answer.text, answer.stop(), called) {
+        return Err(failure);
+    }
     let mut reply = Reply::new(model);
     reply.output.push(compaction_item(&answer.text));
     let mut response = reply.response("completed");
     response["usage"] = usage_json(&answer.usage);
-    response
+    Ok(response)
 }
 
 /// A whole answer as one response.

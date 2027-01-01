@@ -1430,15 +1430,16 @@ async fn translate_back(
     tap.feed(&bytes);
     let first_byte = Some(Instant::now());
     let answer = Answer::collect(transcode::events(decoder, json, &bytes, watch));
+    let failed = |failure: &ir::Failure| {
+        let status = StatusCode::from_u16(failure.status).unwrap_or(StatusCode::BAD_GATEWAY);
+        error(Some(client), status, &failure.message)
+    };
     let response = match &answer.error {
-        Some(failure) if answer.text.is_empty() && answer.calls.is_empty() => {
-            let status = StatusCode::from_u16(failure.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            error(Some(client), status, &failure.message)
-        }
-        _ => json_reply(
-            StatusCode::OK,
-            &translate::whole(client, request, &answer, &model),
-        ),
+        Some(failure) if answer.text.is_empty() && answer.calls.is_empty() => failed(failure),
+        _ => match translate::whole(client, request, &answer, &model) {
+            Ok(reply) => json_reply(StatusCode::OK, &reply),
+            Err(failure) => failed(&failure),
+        },
     };
     settle.record(tap.finish(), first_byte, End::Complete, response.status());
     response
